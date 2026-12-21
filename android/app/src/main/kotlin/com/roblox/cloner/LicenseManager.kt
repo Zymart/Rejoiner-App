@@ -400,7 +400,24 @@ object LicenseManager {
         }
     }
 
+    private val selfUpdateInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
     fun installSelfUpdate(
+        ctx: Context,
+        customUrl: String?,
+        onProgress: (Int, String) -> Unit
+    ): Map<String, Any?> {
+        if (!selfUpdateInFlight.compareAndSet(false, true)) {
+            return mapOf("ok" to false, "message" to "Update already downloading — please wait...")
+        }
+        try {
+            return installSelfUpdateLocked(ctx, customUrl, onProgress)
+        } finally {
+            selfUpdateInFlight.set(false)
+        }
+    }
+
+    private fun installSelfUpdateLocked(
         ctx: Context,
         customUrl: String?,
         onProgress: (Int, String) -> Unit

@@ -176,48 +176,58 @@ object DeltaDriveDownloader {
             val etag = activeConn.getHeaderField("ETag")?.trim().orEmpty().ifBlank { probe.etag }
 
             val hdrOutFile = File(targetDir, resolvedName)
-            val hdrPartFile = File(targetDir, "$resolvedName.part")
-            hdrPartFile.delete()
+            // Use a unique temp file per download attempt so overlapping polls/taps can NEVER clobber each other's .part file!
+            val uniqueTag = "${System.currentTimeMillis()}_${java.lang.Thread.currentThread().id}"
+            val hdrPartFile = File(targetDir, "$resolvedName.$uniqueTag.part")
+            if (hdrPartFile.exists()) hdrPartFile.delete()
 
             var downloaded = 0L
-            activeConn.inputStream.use { inp ->
-                FileOutputStream(hdrPartFile).use { out ->
-                    val buf = ByteArray(65536)
-                    var checkedMagic = false
-                    var lastUiMs = 0L
-                    while (true) {
-                        val r = inp.read(buf)
-                        if (r <= 0) break
-                        if (!checkedMagic) {
-                            checkedMagic = true
-                            // Every valid APK is a ZIP archive starting with 'PK\x03\x04'
-                            if (r < 4 || buf[0] != 0x50.toByte() || buf[1] != 0x4B.toByte()) {
-                                throw IllegalStateException("Link returned a webpage instead of an APK. Check Drive sharing ('Anyone with the link').")
+            try {
+                activeConn.inputStream.use { inp ->
+                    FileOutputStream(hdrPartFile).use { out ->
+                        val buf = ByteArray(65536)
+                        var checkedMagic = false
+                        var lastUiMs = 0L
+                        while (true) {
+                            val r = inp.read(buf)
+                            if (r <= 0) break
+                            if (!checkedMagic) {
+                                checkedMagic = true
+                                // Every valid APK is a ZIP archive starting with 'PK\x03\x04'
+                                if (r < 4 || buf[0] != 0x50.toByte() || buf[1] != 0x4B.toByte()) {
+                                    throw IllegalStateException("Link returned a webpage instead of an APK. Check Drive sharing ('Anyone with the link').")
+                                }
+                            }
+                            out.write(buf, 0, r)
+                            downloaded += r
+                            val now = System.currentTimeMillis()
+                            if (now - lastUiMs >= 200L) {
+                                lastUiMs = now
+                                val mbDown = downloaded / (1024 * 1024)
+                                val mbTot = if (totalLen > 0L) totalLen / (1024 * 1024) else 0L
+                                val pct = if (totalLen > 0L) (8 + ((downloaded * 90L) / totalLen).toInt()).coerceIn(8, 98) else 50
+                                val msg = if (mbTot > 0L) {
+                                    "Downloading $resolvedName... $mbDown / $mbTot MB"
+                                } else {
+                                    "Downloading $resolvedName... $mbDown MB"
+                                }
+                                onProgress(pct, msg)
                             }
                         }
-                        out.write(buf, 0, r)
-                        downloaded += r
-                        val now = System.currentTimeMillis()
-                        if (now - lastUiMs >= 200L) {
-                            lastUiMs = now
-                            val mbDown = downloaded / (1024 * 1024)
-                            val mbTot = if (totalLen > 0L) totalLen / (1024 * 1024) else 0L
-                            val pct = if (totalLen > 0L) (8 + ((downloaded * 90L) / totalLen).toInt()).coerceIn(8, 98) else 50
-                            val msg = if (mbTot > 0L) {
-                                "Downloading $resolvedName... $mbDown / $mbTot MB"
-                            } else {
-                                "Downloading $resolvedName... $mbDown MB"
-                            }
-                            onProgress(pct, msg)
-                        }
+                        out.flush()
+                        runCatching { out.fd.sync() }
                     }
                 }
+            } catch (t: Throwable) {
+                hdrPartFile.delete()
+                throw t
             }
             activeConn.disconnect()
 
-            if (!hdrPartFile.exists() || hdrPartFile.length() < 5L * 1024L * 1024L) {
+            val diskSize = if (hdrPartFile.exists()) hdrPartFile.length() else -1L
+            if (diskSize < 5L * 1024L * 1024L) {
                 hdrPartFile.delete()
-                throw IllegalStateException("Downloaded APK is incomplete (${downloaded} bytes)")
+                throw IllegalStateException("Downloaded APK is incomplete (stream=$downloaded bytes, disk=$diskSize bytes)")
             }
 
             hdrOutFile.delete()
