@@ -265,27 +265,32 @@ object RobloxInspector {
     fun computeSlotBounds(ctx: Context, slotIndex: Int, totalSlots: Int): Rect {
         val dm = ctx.resources.displayMetrics
         val density = dm.density
-        val landW = max(640, max(dm.widthPixels, dm.heightPixels))
-        val landH = max(360, min(dm.widthPixels, dm.heightPixels))
-        val headerH = max(26, (40f * density).roundToInt())
+        val liveW = max(360, dm.widthPixels)
+        val liveH = max(360, dm.heightPixels)
+        val headerH = max(28, (38f * density).roundToInt())
         val statusBarH = max(18, (24f * density).roundToInt())
-        val minW = max(180, (160f * density).roundToInt())
-        val minH = max(130, (120f * density).roundToInt())
+        val minW = max(200, (180f * density).roundToInt())
+        val minH = max(150, (130f * density).roundToInt())
 
         val total = totalSlots.coerceAtLeast(1)
         val idx = slotIndex.coerceAtLeast(0)
-        val gap = max(4, (4f * density).roundToInt())
-        val topEdge = statusBarH + 2
-        val bottomEdge = landH - gap
-        val usableH = max(headerH + minH, bottomEdge - topEdge)
+        val gap = max(6, (6f * density).roundToInt())
+        val topEdge = statusBarH + gap
+        val bottomEdge = liveH - max(16, (28f * density).roundToInt())
 
-        val cols = when {
-            total <= 1 -> 1
-            total <= 4 -> 2
-            else -> 3
+        if (total <= 1) {
+            val w = max(minW, (liveW * 0.78f).roundToInt())
+            val h = max(minH, ((bottomEdge - topEdge - headerH) * 0.72f).roundToInt())
+            val l = max(gap, (liveW - w) / 2)
+            val t = max(topEdge + headerH, (liveH - h) / 2)
+            return Rect(l, t, l + w, t + h)
         }
+
+        val isLandscape = liveW >= liveH
+        val cols = if (isLandscape) (if (total <= 4) 2 else 3) else (if (total <= 2) 1 else 2)
         val rows = (total + cols - 1) / cols
-        val cellW = max(minW, (landW - gap * (cols + 1)) / cols)
+        val usableH = max(headerH + minH, bottomEdge - topEdge)
+        val cellW = max(minW, (liveW - gap * (cols + 1)) / cols)
         val rowTotalH = max(headerH + minH, (usableH - gap * (rows - 1)) / rows)
 
         val r = (idx / cols) % rows
