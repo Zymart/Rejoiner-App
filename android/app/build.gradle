@@ -1,0 +1,144 @@
+plugins {
+    id "com.android.application"
+    id "kotlin-android"
+    id "dev.flutter.flutter-gradle-plugin"
+}
+
+def localProperties = new Properties()
+def localPropertiesFile = rootProject.file("local.properties")
+if (localPropertiesFile.exists()) {
+    localPropertiesFile.withReader("UTF-8") { reader ->
+        localProperties.load(reader)
+    }
+}
+
+def flutterVersionCode = localProperties.getProperty("flutter.versionCode") ?: "1"
+def flutterVersionName = localProperties.getProperty("flutter.versionName") ?: "1.0.0"
+
+android {
+    namespace = "com.roblox.cloner"
+    compileSdk = 34
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    sourceSets {
+        main.java.srcDirs += "src/main/kotlin"
+    }
+
+    defaultConfig {
+        applicationId = "com.roblox.cloner"
+        minSdk = 24
+        targetSdk = 34
+        versionCode = flutterVersionCode.toInteger()
+        versionName = flutterVersionName
+    }
+
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.debug
+            minifyEnabled = false
+            shrinkResources = false
+        }
+    }
+}
+
+flutter {
+    source = "../.."
+}
+
+dependencies {
+    implementation "androidx.core:core-ktx:1.13.1"
+    implementation "com.android.tools.build:apksig:8.5.2"
+    testImplementation "junit:junit:4.13.2"
+}
+
+// Compile :clone-runtime pure Java classes into `assets/clone_runtime.dex` using SDK d8
+tasks.register("buildCloneRuntimeDex") {
+    def runtimeProj = project(":clone-runtime")
+    dependsOn("${runtimeProj.path}:compileReleaseJavaWithJavac")
+
+    def outAssetsDir = file("src/main/assets")
+    def outDexFile = new File(outAssetsDir, "clone_runtime.dex")
+    outputs.file(outDexFile)
+
+    doLast {
+        outAssetsDir.mkdirs()
+        def javacOutDir = new File(runtimeProj.buildDir, "intermediates/javac/release/classes")
+        if (!javacOutDir.exists()) {
+            javacOutDir = new File(runtimeProj.buildDir, "intermediates/javac/release/compileReleaseJavaWithJavac/classes")
+        }
+        def classFiles = fileTree(javacOutDir).matching { include "**/*.class" }.files
+        if (classFiles.isEmpty()) {
+            throw new GradleException("No compiled :clone-runtime classes found in " + runtimeProj.buildDir)
+        }
+
+        def sdkDir = android.sdkDirectory
+        def buildToolsDir = new File(sdkDir, "build-tools")
+        def btVerDir = buildToolsDir.listFiles()?.findAll { new File(it, "lib/d8.jar").exists() }?.sort { a, b -> b.name <=> a.name }?.first()
+        if (btVerDir == null) {
+            throw new GradleException("Android SDK build-tools with lib/d8.jar not found in " + buildToolsDir)
+        }
+        def d8Jar = new File(btVerDir, "lib/d8.jar")
+        def androidJar = new File(sdkDir, "platforms/android-${android.compileSdkVersion.replaceAll('[^0-9]', '')}/android.jar")
+        if (!androidJar.exists()) {
+            androidJar = new File(sdkDir, "platforms/android-34/android.jar")
+        }
+
+        def tmpDexDir = new File(buildDir, "tmp/clone_runtime_dex")
+        tmpDexDir.deleteDir()
+        tmpDexDir.mkdirs()
+
+        def cmdArgs = [
+            "--release",
+            "--min-api", "24",
+            "--lib", androidJar.absolutePath,
+            "--output", tmpDexDir.absolutePath
+        ]
+        cmdArgs.addAll(classFiles.collect { it.absolutePath })
+
+        javaexec {
+            classpath = files(d8Jar)
+            mainClass.set("com.android.tools.r8.D8")
+            args = cmdArgs
+        }
+
+        def builtClassesDex = new File(tmpDexDir, "classes.dex")
+        if (!builtClassesDex.exists()) {
+            throw new GradleException("d8 failed to generate classes.dex in " + tmpDexDir)
+        }
+        outDexFile.bytes = builtClassesDex.bytes
+        println("Built clone_runtime.dex (" + outDexFile.length() + " bytes) via " + btVerDir.name)
+
+        // Ensure cloner_key.p12 exists for on-device v1/v2/v3 APK signing
+        def p12File = new File(outAssetsDir, "cloner_key.p12")
+        if (!p12File.exists()) {
+            def keytoolExe = org.gradle.internal.os.OperatingSystem.current().isWindows() ? "keytool.exe" : "keytool"
+            def javaHome = System.getProperty("java.home")
+            def kt = new File(javaHome, "bin/" + keytoolExe)
+            exec {
+                commandLine(
+                    kt.exists() ? kt.absolutePath : keytoolExe,
+                    "-genkeypair", "-v",
+                    "-keystore", p12File.absolutePath,
+                    "-storetype", "PKCS12",
+                    "-storepass", "cloner123",
+                    "-keypass", "cloner123",
+                    "-alias", "robloxcloner",
+                    "-keyalg", "RSA",
+                    "-keysize", "2048",
+                    "-validity", "10950",
+                    "-dname", "CN=Delta Cloner, OU=Roblox, O=DeltaCloner, L=Cyber, C=US"
+                )
+            }
+        }
+    }
+}
+
+preBuild.dependsOn("buildCloneRuntimeDex")

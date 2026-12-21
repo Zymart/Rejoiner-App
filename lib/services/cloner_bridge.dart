@@ -1,0 +1,87 @@
+import 'package:flutter/services.dart';
+import '../models/clone_models.dart';
+
+class ClonerBridge {
+  static const MethodChannel _method = MethodChannel('com.roblox.cloner/engine');
+  static const EventChannel _progress = EventChannel('com.roblox.cloner/progress');
+
+  static Stream<CloneProgressEvent> progressStream() {
+    return _progress.receiveBroadcastStream().map((ev) {
+      if (ev is Map) return CloneProgressEvent.fromMap(ev);
+      return const CloneProgressEvent(stage: 'patch', percent: 0, detail: '');
+    });
+  }
+
+  static Future<SystemReadiness> getSystemReadiness() async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('getSystemReadiness');
+    return SystemReadiness.fromMap(res ?? const {});
+  }
+
+  static Future<List<SourceApkInfo>> scanInstalledSources() async {
+    final list = await _method.invokeMethod<List<dynamic>>('scanInstalledSources') ?? const [];
+    return list.whereType<Map>().map(SourceApkInfo.fromInstalledMap).toList();
+  }
+
+  static Future<List<SourceApkInfo>> scanStorageApks() async {
+    final list = await _method.invokeMethod<List<dynamic>>('scanStorageApks') ?? const [];
+    return list.whereType<Map>().map(SourceApkInfo.fromStorageMap).toList();
+  }
+
+  static Future<SourceApkInfo?> inspectApkFile(String path) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('inspectApkFile', {'path': path});
+    if (res == null || res['ok'] != true) return null;
+    return SourceApkInfo.fromStorageMap(res);
+  }
+
+  static Future<SourceApkInfo?> pickApkFile() async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('pickApkFile');
+    if (res == null) return null;
+    return SourceApkInfo(
+      sourceType: 'uri',
+      sourceValue: res['uri']?.toString() ?? '',
+      pkg: 'com.roblox.client',
+      label: res['name']?.toString() ?? 'Picked Roblox APK',
+      versionName: 'Picked APK',
+      versionCode: 0,
+      sizeMb: 0,
+      isDelta: (res['name']?.toString().toLowerCase().contains('delta') ?? false),
+    );
+  }
+
+  static Future<List<InstalledClone>> listInstalledClones() async {
+    final list = await _method.invokeMethod<List<dynamic>>('listInstalledClones') ?? const [];
+    return list.whereType<Map>().map(InstalledClone.fromMap).toList();
+  }
+
+  static Future<CloneBuildResult> cloneApk(CloneBuildRequest req) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('cloneApk', req.toMap());
+    return CloneBuildResult.fromMap(res ?? const {'ok': false, 'message': 'No native response'});
+  }
+
+  static Future<bool> launchClone(String pkg) async =>
+      (await _method.invokeMethod<bool>('launchClone', {'pkg': pkg})) == true;
+
+  static Future<bool> stopClone(String pkg) async =>
+      (await _method.invokeMethod<bool>('stopClone', {'pkg': pkg})) == true;
+
+  static Future<bool> clearCloneCache(String pkg) async =>
+      (await _method.invokeMethod<bool>('clearCloneCache', {'pkg': pkg})) == true;
+
+  static Future<bool> uninstallClone(String pkg) async =>
+      (await _method.invokeMethod<bool>('uninstallClone', {'pkg': pkg})) == true;
+
+  static Future<int> applyGridPreset(List<String> pkgs, String preset) async =>
+      (await _method.invokeMethod<int>('applyGridPreset', {'pkgs': pkgs, 'preset': preset})) ?? 0;
+
+  static Future<int> killAllClones(List<String> pkgs) async =>
+      (await _method.invokeMethod<int>('killAllClones', {'pkgs': pkgs})) ?? 0;
+
+  static Future<void> requestOverlayPermission() async =>
+      _method.invokeMethod('requestOverlayPermission');
+
+  static Future<void> requestAllFilesPermission() async =>
+      _method.invokeMethod('requestAllFilesPermission');
+
+  static Future<bool> grantRootPermissions() async =>
+      (await _method.invokeMethod<bool>('grantRootPermissions')) == true;
+}

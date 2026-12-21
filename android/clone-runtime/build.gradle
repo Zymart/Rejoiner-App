@@ -1,0 +1,23 @@
+// Clone Runtime — Zero-dependency pure Android Java hooks injected into cloned Roblox APKs
+plugins {
+    id "com.android.library"
+}
+
+android {
+    namespace 'com.robloxcloner.runtime'
+    compileSdk 34
+
+    defaultConfig {
+        minSdk 24
+        targetSdk 34
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+dependencies {
+    // Intentionally empty: zero external deps avoids duplicate classes inside Roblox APKs.
+}

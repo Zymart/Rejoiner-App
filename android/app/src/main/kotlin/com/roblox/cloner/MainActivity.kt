@@ -1,0 +1,257 @@
+package com.roblox.cloner
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.Executors
+
+class MainActivity : FlutterActivity() {
+    companion object {
+        private const val METHOD_CHANNEL = "com.roblox.cloner/engine"
+        private const val PROGRESS_CHANNEL = "com.roblox.cloner/progress"
+        private const val REQ_PICK_APK = 4109
+    }
+
+    private val ioExec = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var progressSink: EventChannel.EventSink? = null
+    private var pendingPickResult: MethodChannel.Result? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, PROGRESS_CHANNEL).setStreamHandler(
+            object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    progressSink = events
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    progressSink = null
+                }
+            }
+        )
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL).setMethodCallHandler { call, result ->
+            handleMethodCall(call, result)
+        }
+    }
+
+    private fun handleMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            "getSystemReadiness" -> ioExec.execute {
+                val res = RobloxInspector.getSystemReadiness(this)
+                mainHandler.post { result.success(res) }
+            }
+
+            "scanInstalledSources" -> ioExec.execute {
+                val res = RobloxInspector.scanInstalledRobloxSources(this)
+                mainHandler.post { result.success(res) }
+            }
+
+            "scanStorageApks" -> ioExec.execute {
+                val res = RobloxInspector.scanApkFilesOnStorage()
+                mainHandler.post { result.success(res) }
+            }
+
+            "inspectApkFile" -> {
+                val path = call.argument<String>("path").orEmpty()
+                ioExec.execute {
+                    val res = RobloxInspector.inspectApkFile(this, path)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "listInstalledClones" -> ioExec.execute {
+                val res = RobloxInspector.listInstalledClonesWithLiveTelemetry(this)
+                mainHandler.post { result.success(res) }
+            }
+
+            "pickApkFile" -> {
+                if (pendingPickResult != null) {
+                    result.error("BUSY", "File picker already open", null)
+                    return
+                }
+                pendingPickResult = result
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/vnd.android.package-archive", "application/octet-stream"))
+                }
+                startActivityForResult(intent, REQ_PICK_APK)
+            }
+
+            "cloneApk" -> {
+                val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
+                val req = ApkClonerEngine.CloneRequest(
+                    sourceType = args["sourceType"]?.toString() ?: "installed",
+                    sourceValue = args["sourceValue"]?.toString() ?: "com.roblox.client",
+                    targetPkg = args["targetPkg"]?.toString() ?: "com.roblox.clienv",
+                    cloneLabel = args["cloneLabel"]?.toString() ?: "Roblox Delta 1",
+                    slotNumber = (args["slotNumber"] as? Number)?.toInt() ?: 1,
+                    floatingEnabled = args["floatingEnabled"] as? Boolean ?: true,
+                    spoofIdentity = args["spoofIdentity"] as? Boolean ?: true,
+                    keepAwake = args["keepAwake"] as? Boolean ?: true,
+                    badgeColorArgb = (args["badgeColorArgb"] as? Number)?.toInt() ?: 0xFF00F0FF.toInt(),
+                    hueShiftDeg = (args["hueShiftDeg"] as? Number)?.toFloat() ?: 0f,
+                    tileIndex = (args["tileIndex"] as? Number)?.toInt() ?: 0,
+                    tileTotal = (args["tileTotal"] as? Number)?.toInt() ?: 4,
+                    spoofedAndroidId = args["spoofedAndroidId"]?.toString() ?: "",
+                    autoInstall = args["autoInstall"] as? Boolean ?: true,
+                    grantOverlayAfterInstall = args["grantOverlayAfterInstall"] as? Boolean ?: true
+                )
+                ioExec.execute {
+                    val res = ApkClonerEngine.cloneApk(this, req) { stage, pct, detail ->
+                        mainHandler.post {
+                            progressSink?.success(
+                                mapOf(
+                                    "stage" to stage,
+                                    "percent" to pct,
+                                    "detail" to detail
+                                )
+                            )
+                        }
+                    }
+                    mainHandler.post {
+                        result.success(
+                            mapOf(
+                                "ok" to res.ok,
+                                "outputApkPath" to res.outputApkPath,
+                                "targetPkg" to res.targetPkg,
+                                "cloneLabel" to res.cloneLabel,
+                                "installedViaRoot" to res.installedViaRoot,
+                                "launchedSystemInstaller" to res.launchedSystemInstaller,
+                                "message" to res.message
+                            )
+                        )
+                    }
+                }
+            }
+
+            "launchClone" -> {
+                val pkg = call.argument<String>("pkg").orEmpty()
+                ioExec.execute {
+                    val ok = RobloxInspector.launchPackage(this, pkg)
+                    mainHandler.post { result.success(ok) }
+                }
+            }
+
+            "stopClone" -> {
+                val pkg = call.argument<String>("pkg").orEmpty()
+                ioExec.execute {
+                    val ok = RobloxInspector.stopPackage(pkg)
+                    mainHandler.post { result.success(ok) }
+                }
+            }
+
+            "clearCloneCache" -> {
+                val pkg = call.argument<String>("pkg").orEmpty()
+                ioExec.execute {
+                    val ok = RobloxInspector.clearPackageCache(pkg)
+                    mainHandler.post { result.success(ok) }
+                }
+            }
+
+            "uninstallClone" -> {
+                val pkg = call.argument<String>("pkg").orEmpty()
+                ioExec.execute {
+                    val ok = RobloxInspector.uninstallPackage(this, pkg)
+                    mainHandler.post { result.success(ok) }
+                }
+            }
+
+            "applyGridPreset" -> {
+                val pkgs = (call.argument<List<*>>("pkgs") ?: emptyList<Any>()).mapNotNull { it?.toString() }
+                val preset = call.argument<String>("preset") ?: "2x2"
+                ioExec.execute {
+                    val count = RobloxInspector.applyGridPresetAndArrange(this, pkgs, preset)
+                    mainHandler.post { result.success(count) }
+                }
+            }
+
+            "killAllClones" -> {
+                val pkgs = (call.argument<List<*>>("pkgs") ?: emptyList<Any>()).mapNotNull { it?.toString() }
+                ioExec.execute {
+                    var stopped = 0
+                    for (p in pkgs) {
+                        if (RobloxInspector.stopPackage(p)) stopped++
+                    }
+                    mainHandler.post { result.success(stopped) }
+                }
+            }
+
+            "requestOverlayPermission" -> {
+                if (Build.VERSION.SDK_INT >= 23) {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+                result.success(true)
+            }
+
+            "requestAllFilesPermission" -> {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    runCatching {
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                Uri.parse("package:$packageName")
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }.onFailure {
+                        startActivity(
+                            Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+                result.success(true)
+            }
+
+            "grantRootPermissions" -> ioExec.execute {
+                val ok = RobloxInspector.isRootAvailable(forceRecheck = true)
+                if (ok) {
+                    RobloxInspector.execRoot(
+                        "appops set '$packageName' SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1; " +
+                            "appops set '$packageName' MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1; " +
+                            "dumpsys deviceidle whitelist +'$packageName' >/dev/null 2>&1"
+                    )
+                }
+                mainHandler.post { result.success(ok) }
+            }
+
+            else -> result.notImplemented()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_APK) {
+            val res = pendingPickResult
+            pendingPickResult = null
+            if (res == null) return
+            val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri == null) {
+                res.success(null)
+                return
+            }
+            val name = ApkClonerEngine.queryDisplayNameFromUri(this, uri) ?: "picked.apk"
+            res.success(mapOf("uri" to uri.toString(), "name" to name))
+        }
+    }
+}
