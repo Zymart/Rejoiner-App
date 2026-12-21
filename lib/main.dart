@@ -684,15 +684,9 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
           elevation: 0,
           title: Row(
             children: [
-              Container(
-                width: 28,
-                height: 28,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(8),
-                  gradient: const LinearGradient(colors: [CyberColors.cyan, CyberColors.violet]),
-                ),
-                alignment: Alignment.center,
-                child: const Icon(Icons.bolt_rounded, color: CyberColors.bg, size: 18),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.asset('assets/relife_logo.png', width: 28, height: 28, fit: BoxFit.cover),
               ),
               const SizedBox(width: 10),
               const Text(
@@ -1709,14 +1703,9 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
                 children: [
                   Row(
                     children: [
-                      Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(11),
-                          gradient: const LinearGradient(colors: [CyberColors.cyan, CyberColors.emerald]),
-                        ),
-                        child: const Icon(Icons.lock_rounded, color: CyberColors.bg, size: 22),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(11),
+                        child: Image.asset('assets/relife_logo.png', width: 40, height: 40, fit: BoxFit.cover),
                       ),
                       const SizedBox(width: 12),
                       const Expanded(
