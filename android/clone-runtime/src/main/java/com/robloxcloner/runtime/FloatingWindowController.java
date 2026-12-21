@@ -2,6 +2,7 @@ package com.robloxcloner.runtime;
 
 import android.app.Activity;
 import android.app.Application;
+import android.content.ComponentCallbacks;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -31,6 +32,7 @@ import android.view.SearchEvent;
 import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.widget.FrameLayout;
@@ -55,10 +57,14 @@ public final class FloatingWindowController implements Application.ActivityLifec
     private final int headerHeightPx;
     private final int minWinW;
     private final int minWinH;
-    private final int statusBarH;
+    private int statusBarH;
+    private int navBarH;
+    private int insetLeft;
+    private int insetRight;
 
     private int screenW;
     private int screenH;
+    private boolean lastIsLandscape;
 
     private final WindowManager wm;
     private View headerView;
@@ -76,29 +82,69 @@ public final class FloatingWindowController implements Application.ActivityLifec
     private boolean isMinimized = false;
     private boolean isApplyingWindow = false;
     private long lastDragMs = 0L;
+    private long lastAutoApplyMs = 0L;
     private int resumedCount = 0;
+
+    private final Runnable hideOverlaysRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (resumedCount == 0 && !isMinimized) {
+                removeHeaderAndResizeOverlays();
+            }
+        }
+    };
+
+    private final ComponentCallbacks configCallbacks = new ComponentCallbacks() {
+        @Override
+        public void onConfigurationChanged(Configuration newConfig) {
+            if (!CloneBootstrapProvider.floatingEnabled) return;
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    boolean changed = refreshLiveScreenSize();
+                    if (changed) {
+                        handleScreenGeometryChanged();
+                    }
+                }
+            });
+        }
+
+        @Override
+        public void onLowMemory() {
+        }
+    };
 
     public static synchronized void attach(Application application) {
         if (sInstance == null) {
             sInstance = new FloatingWindowController(application);
             application.registerActivityLifecycleCallbacks(sInstance);
+            application.registerComponentCallbacks(sInstance.configCallbacks);
         }
     }
 
     private FloatingWindowController(Application app) {
         this.app = app;
         this.density = app.getResources().getDisplayMetrics().density;
-        this.headerHeightPx = Math.max(28, Math.round(38f * density));
-        this.minWinW = Math.max(200, Math.round(180f * density));
-        this.minWinH = Math.max(150, Math.round(130f * density));
+        this.headerHeightPx = Math.max(26, Math.round(32f * density));
+        this.minWinW = Math.max(180, Math.round(160f * density));
+        this.minWinH = Math.max(110, Math.round(105f * density));
         this.wm = (WindowManager) app.getSystemService(Context.WINDOW_SERVICE);
         this.statusBarH = readStatusBarHeight();
+        this.navBarH = readNavBarHeight(true);
 
         refreshLiveScreenSize();
+        this.lastIsLandscape = this.screenW >= this.screenH;
         loadOrComputeInitialBounds();
     }
 
-    private void refreshLiveScreenSize() {
+    /**
+     * Reads true physical display size + real system bar insets (top/bottom/left/right)
+     * so windows and overlays never shift by statusBarH or clip into the bottom nav bar.
+     * Returns true if screen size or orientation changed.
+     */
+    private boolean refreshLiveScreenSize() {
+        int prevW = this.screenW;
+        int prevH = this.screenH;
         int w = 720;
         int h = 1280;
         try {
@@ -117,15 +163,96 @@ public final class FloatingWindowController implements Application.ActivityLifec
         }
         this.screenW = Math.max(360, w);
         this.screenH = Math.max(360, h);
+        boolean isLand = this.screenW >= this.screenH;
+
+        int top = readStatusBarHeight();
+        int bot = readNavBarHeight(isLand);
+        int left = 0;
+        int right = 0;
+
+        // Refine using live WindowInsets when an Activity decor is attached (exact on gesture/3-button/notch)
+        if (activeActivity != null && activeActivity.getWindow() != null) {
+            try {
+                View decor = activeActivity.getWindow().peekDecorView();
+                if (decor != null && Build.VERSION.SDK_INT >= 23) {
+                    WindowInsets insets = decor.getRootWindowInsets();
+                    if (insets != null) {
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            android.graphics.Insets bars = insets.getInsetsIgnoringVisibility(
+                                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
+                            );
+                            if (bars.top > 0) top = Math.max(top, bars.top);
+                            if (bars.bottom > 0) bot = bars.bottom;
+                            left = Math.max(0, bars.left);
+                            right = Math.max(0, bars.right);
+                        } else {
+                            if (insets.getStableInsetTop() > 0) top = Math.max(top, insets.getStableInsetTop());
+                            if (insets.getStableInsetBottom() >= 0) bot = insets.getStableInsetBottom();
+                            left = Math.max(0, insets.getStableInsetLeft());
+                            right = Math.max(0, insets.getStableInsetRight());
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        // Guard against bogus giant insets
+        this.statusBarH = Math.max(0, Math.min(top, this.screenH / 6));
+        this.navBarH = Math.max(0, Math.min(bot, this.screenH / 5));
+        this.insetLeft = Math.max(0, Math.min(left, this.screenW / 8));
+        this.insetRight = Math.max(0, Math.min(right, this.screenW / 8));
+
+        return (prevW > 0 && prevH > 0) && (prevW != this.screenW || prevH != this.screenH);
     }
 
     private int readStatusBarHeight() {
-        int resId = app.getResources().getIdentifier("status_bar_height", "dimen", "android");
-        if (resId > 0) {
-            int px = app.getResources().getDimensionPixelSize(resId);
-            if (px > 0) return px;
+        try {
+            int resId = app.getResources().getIdentifier("status_bar_height", "dimen", "android");
+            if (resId > 0) {
+                int px = app.getResources().getDimensionPixelSize(resId);
+                if (px > 0) return px;
+            }
+        } catch (Throwable ignored) {
         }
         return Math.max(18, Math.round(24f * density));
+    }
+
+    private int readNavBarHeight(boolean isLandscape) {
+        try {
+            int showId = app.getResources().getIdentifier("config_showNavigationBar", "bool", "android");
+            if (showId > 0 && !app.getResources().getBoolean(showId)) {
+                return 0;
+            }
+            String name = isLandscape ? "navigation_bar_height_landscape" : "navigation_bar_height";
+            int resId = app.getResources().getIdentifier(name, "dimen", "android");
+            if (resId <= 0 && isLandscape) {
+                resId = app.getResources().getIdentifier("navigation_bar_height", "dimen", "android");
+            }
+            if (resId > 0) {
+                int px = app.getResources().getDimensionPixelSize(resId);
+                if (px > 0) return px;
+            }
+        } catch (Throwable ignored) {
+        }
+        return Math.round(48f * density);
+    }
+
+    private void handleScreenGeometryChanged() {
+        boolean nowLand = screenW >= screenH;
+        if (isMaximized) {
+            currentRect = computeMaximizedRect();
+        } else if (nowLand != lastIsLandscape) {
+            currentRect = computeDefaultFloatingTile();
+            originalRect = new Rect(currentRect);
+            saveBoundsToPrefs(currentRect, originalRect);
+        } else if (currentRect != null) {
+            currentRect = clampRect(currentRect);
+            if (originalRect != null) originalRect = clampRect(originalRect);
+        }
+        lastIsLandscape = nowLand;
+        if (activeActivity != null) applyWindowBounds(activeActivity);
+        showOrUpdateOverlays();
     }
 
     private SharedPreferences prefs() {
@@ -134,12 +261,20 @@ public final class FloatingWindowController implements Application.ActivityLifec
 
     private void loadOrComputeInitialBounds() {
         SharedPreferences p = prefs();
-        if (p.contains("app_cloner_current_window_left") && p.contains("app_cloner_current_window_right")) {
+        int savedW = p.getInt("app_cloner_window_screen_w", 0);
+        int savedH = p.getInt("app_cloner_window_screen_h", 0);
+        boolean orientationMatches = (savedW <= 0 || savedH <= 0) || ((savedW >= savedH) == (screenW >= screenH));
+
+        if (orientationMatches && p.contains("app_cloner_current_window_left") && p.contains("app_cloner_current_window_right")) {
             int l = p.getInt("app_cloner_current_window_left", 0);
             int t = p.getInt("app_cloner_current_window_top", statusBarH + headerHeightPx);
             int r = p.getInt("app_cloner_current_window_right", screenW - 40);
-            int b = p.getInt("app_cloner_current_window_bottom", screenH - 80);
-            if ((r - l) >= minWinW && (b - t) >= minWinH) {
+            int b = p.getInt("app_cloner_current_window_bottom", screenH - navBarH - 8);
+            int w = r - l;
+            int h = b - t;
+            // Reject stale portrait-shaped tile on a landscape screen if screen size metadata wasn't present
+            boolean isBadAspect = (savedW <= 0 && screenW >= screenH && CloneBootstrapProvider.tileTotal >= 2 && h > w * 1.15f);
+            if (!isBadAspect && w >= minWinW && h >= minWinH) {
                 currentRect = clampRect(new Rect(l, t, r, b));
             }
         }
@@ -147,7 +282,7 @@ public final class FloatingWindowController implements Application.ActivityLifec
             currentRect = computeDefaultFloatingTile();
             saveBoundsToPrefs(currentRect, currentRect);
         }
-        if (p.contains("app_cloner_original_window_left")) {
+        if (orientationMatches && p.contains("app_cloner_original_window_left")) {
             int l = p.getInt("app_cloner_original_window_left", currentRect.left);
             int t = p.getInt("app_cloner_original_window_top", currentRect.top);
             int r = p.getInt("app_cloner_original_window_right", currentRect.right);
@@ -161,48 +296,98 @@ public final class FloatingWindowController implements Application.ActivityLifec
         }
     }
 
+    private void syncBoundsFromPrefsIfStale() {
+        if (isMaximized || (System.currentTimeMillis() - lastDragMs) < 1500L) return;
+        SharedPreferences p = prefs();
+        if (!p.contains("app_cloner_current_window_left") || !p.contains("app_cloner_current_window_right")) return;
+        int savedW = p.getInt("app_cloner_window_screen_w", 0);
+        int savedH = p.getInt("app_cloner_window_screen_h", 0);
+        if (savedW > 0 && savedH > 0 && (savedW >= savedH) != (screenW >= screenH)) {
+            currentRect = computeDefaultFloatingTile();
+            originalRect = new Rect(currentRect);
+            saveBoundsToPrefs(currentRect, originalRect);
+            return;
+        }
+        int l = p.getInt("app_cloner_current_window_left", currentRect.left);
+        int t = p.getInt("app_cloner_current_window_top", currentRect.top);
+        int r = p.getInt("app_cloner_current_window_right", currentRect.right);
+        int b = p.getInt("app_cloner_current_window_bottom", currentRect.bottom);
+        if ((r - l) >= minWinW && (b - t) >= minWinH) {
+            currentRect = clampRect(new Rect(l, t, r, b));
+        }
+    }
+
+    private int usableLeft() {
+        return insetLeft + Math.max(4, Math.round(4f * density));
+    }
+
+    private int usableRight() {
+        return screenW - insetRight - Math.max(4, Math.round(4f * density));
+    }
+
+    private int usableTop() {
+        return statusBarH + Math.max(4, Math.round(4f * density));
+    }
+
+    private int usableBottom() {
+        return screenH - navBarH - Math.max(4, Math.round(6f * density));
+    }
+
+    private Rect computeMaximizedRect() {
+        int l = insetLeft;
+        int r = Math.max(l + minWinW, screenW - insetRight);
+        int t = statusBarH + headerHeightPx;
+        int b = Math.max(t + minWinH, screenH - navBarH);
+        return new Rect(l, t, r, b);
+    }
+
     private Rect computeDefaultFloatingTile() {
         int total = Math.max(1, CloneBootstrapProvider.tileTotal);
         int idx = Math.max(0, CloneBootstrapProvider.tileIndex);
         int gap = Math.max(6, Math.round(6f * density));
-        int topEdge = statusBarH + gap;
-        int bottomEdge = screenH - Math.max(16, Math.round(28f * density));
+        int leftEdge = usableLeft();
+        int rightEdge = usableRight();
+        int topEdge = usableTop();
+        int bottomEdge = usableBottom();
+        int availW = Math.max(minWinW, rightEdge - leftEdge);
+        int availH = Math.max(headerHeightPx + minWinH, bottomEdge - topEdge);
 
         if (total <= 1) {
-            // Single clone still starts cleanly as a true movable floating window (78% width x 70% height)
-            int w = Math.max(minWinW, Math.round(screenW * 0.78f));
-            int h = Math.max(minWinH, Math.round((bottomEdge - topEdge - headerHeightPx) * 0.72f));
-            int l = Math.max(gap, (screenW - w) / 2);
-            int t = Math.max(topEdge + headerHeightPx, (screenH - h) / 2);
+            int w = Math.max(minWinW, Math.round(availW * 0.78f));
+            int h = Math.max(minWinH, Math.round((availH - headerHeightPx) * 0.76f));
+            int l = leftEdge + Math.max(0, (availW - w) / 2);
+            int t = topEdge + headerHeightPx + Math.max(0, (availH - headerHeightPx - h) / 2);
             return clampRect(new Rect(l, t, l + w, t + h));
         }
 
         boolean isLandscape = screenW >= screenH;
         int cols = isLandscape ? (total <= 4 ? 2 : 3) : (total <= 2 ? 1 : 2);
         int rows = (total + cols - 1) / cols;
-        int usableH = Math.max(headerHeightPx + minWinH, bottomEdge - topEdge);
-        int cellW = Math.max(minWinW, (screenW - gap * (cols + 1)) / cols);
-        int rowTotalH = Math.max(headerHeightPx + minWinH, (usableH - gap * (rows - 1)) / rows);
+        int cellW = Math.max(minWinW, (availW - gap * (cols - 1)) / cols);
+        int rowTotalH = Math.max(headerHeightPx + minWinH, (availH - gap * (rows - 1)) / rows);
 
         int row = (idx / cols) % rows;
         int col = idx % cols;
-        int left = gap + col * (cellW + gap);
+        int left = leftEdge + col * (cellW + gap);
         int cellTop = topEdge + row * (rowTotalH + gap);
         int contentTop = cellTop + headerHeightPx;
-        int right = left + cellW;
-        int bottom = Math.max(contentTop + minWinH, cellTop + rowTotalH);
+        int right = Math.min(rightEdge, left + cellW);
+        int bottom = Math.min(bottomEdge, Math.max(contentTop + minWinH, cellTop + rowTotalH));
         return clampRect(new Rect(left, contentTop, right, bottom));
     }
 
     private Rect clampRect(Rect r) {
-        int maxW = Math.max(minWinW, screenW - 8);
-        int maxH = Math.max(minWinH, screenH - statusBarH - headerHeightPx - 8);
+        int leftEdge = isMaximized ? insetLeft : usableLeft();
+        int rightEdge = isMaximized ? (screenW - insetRight) : usableRight();
+        int minTop = (isMaximized ? statusBarH : usableTop()) + headerHeightPx;
+        int bottomEdge = isMaximized ? (screenH - navBarH) : usableBottom();
+
+        int maxW = Math.max(minWinW, rightEdge - leftEdge);
+        int maxH = Math.max(minWinH, bottomEdge - minTop);
         int w = Math.max(minWinW, Math.min(maxW, r.width()));
         int h = Math.max(minWinH, Math.min(maxH, r.height()));
-        int l = Math.max(4, Math.min(screenW - w - 4, r.left));
-        int minTop = statusBarH + headerHeightPx + 2;
-        int maxTop = Math.max(minTop, screenH - h - 4);
-        int t = Math.max(minTop, Math.min(maxTop, r.top));
+        int l = Math.max(leftEdge, Math.min(rightEdge - w, r.left));
+        int t = Math.max(minTop, Math.min(Math.max(minTop, bottomEdge - h), r.top));
         return new Rect(l, t, l + w, t + h);
     }
 
@@ -215,7 +400,9 @@ public final class FloatingWindowController implements Application.ActivityLifec
                 .putInt("free_form_window_left", cur.left)
                 .putInt("free_form_window_top", cur.top)
                 .putInt("free_form_window_right", cur.right)
-                .putInt("free_form_window_bottom", cur.bottom);
+                .putInt("free_form_window_bottom", cur.bottom)
+                .putInt("app_cloner_window_screen_w", screenW)
+                .putInt("app_cloner_window_screen_h", screenH);
         if (orig != null) {
             ed.putInt("app_cloner_original_window_left", orig.left)
                     .putInt("app_cloner_original_window_top", orig.top)
@@ -258,10 +445,14 @@ public final class FloatingWindowController implements Application.ActivityLifec
             lp.width = currentRect.width();
             lp.height = currentRect.height();
             lp.dimAmount = 0f;
-            lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+            lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
             lp.flags &= ~(WindowManager.LayoutParams.FLAG_FULLSCREEN
-                    | WindowManager.LayoutParams.FLAG_DIM_BEHIND
-                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
+                    | WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            if (Build.VERSION.SDK_INT >= 28) {
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            }
             win.setAttributes(lp);
 
             View decor = win.peekDecorView();
@@ -296,20 +487,22 @@ public final class FloatingWindowController implements Application.ActivityLifec
         decor.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
             @Override
             public void onGlobalLayout() {
-                if (isApplyingWindow || isMinimized || (System.currentTimeMillis() - lastDragMs) < 80L) return;
+                long now = System.currentTimeMillis();
+                if (isApplyingWindow || isMinimized || (now - lastDragMs) < 120L || (now - lastAutoApplyMs) < 120L) return;
                 if (act != activeActivity) return;
                 int curW = decor.getWidth();
                 int curH = decor.getHeight();
                 if (curW > 0 && curH > 0) {
                     int[] loc = new int[2];
                     decor.getLocationOnScreen(loc);
-                    if (Math.abs(curW - currentRect.width()) > 8
-                            || Math.abs(curH - currentRect.height()) > 8
-                            || Math.abs(loc[0] - currentRect.left) > 8
-                            || Math.abs(loc[1] - currentRect.top) > 8) {
+                    if (Math.abs(curW - currentRect.width()) > 10
+                            || Math.abs(curH - currentRect.height()) > 10
+                            || Math.abs(loc[0] - currentRect.left) > 10
+                            || Math.abs(loc[1] - currentRect.top) > 10) {
+                        lastAutoApplyMs = now;
                         applyWindowBounds(act);
-                        updateOverlayPositions();
                     }
+                    updateOverlayPositions();
                 }
             }
         });
@@ -474,9 +667,13 @@ public final class FloatingWindowController implements Application.ActivityLifec
                 headerHeightPx,
                 overlayWindowType(),
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                         | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT
         );
+        if (Build.VERSION.SDK_INT >= 28) {
+            headerLp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
         headerLp.gravity = Gravity.TOP | Gravity.LEFT;
         headerLp.x = currentRect.left;
         headerLp.y = Math.max(statusBarH, currentRect.top - headerHeightPx);
@@ -537,8 +734,10 @@ public final class FloatingWindowController implements Application.ActivityLifec
                         return true;
                     case MotionEvent.ACTION_MOVE:
                         lastDragMs = System.currentTimeMillis();
-                        int newW = Math.max(minWinW, Math.min(screenW - startL - 4, startW + Math.round(ev.getRawX() - downX)));
-                        int newH = Math.max(minWinH, Math.min(screenH - startT - 4, startH + Math.round(ev.getRawY() - downY)));
+                        int maxW = Math.max(minWinW, usableRight() - startL);
+                        int maxH = Math.max(minWinH, usableBottom() - startT);
+                        int newW = Math.max(minWinW, Math.min(maxW, startW + Math.round(ev.getRawX() - downX)));
+                        int newH = Math.max(minWinH, Math.min(maxH, startH + Math.round(ev.getRawY() - downY)));
                         isMaximized = false;
                         currentRect = new Rect(startL, startT, startL + newW, startT + newH);
                         if (activeActivity != null) applyWindowBounds(activeActivity);
@@ -560,12 +759,16 @@ public final class FloatingWindowController implements Application.ActivityLifec
                 gripSize,
                 overlayWindowType(),
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                         | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT
         );
+        if (Build.VERSION.SDK_INT >= 28) {
+            resizeLp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
         resizeLp.gravity = Gravity.TOP | Gravity.LEFT;
-        resizeLp.x = currentRect.right - gripSize;
-        resizeLp.y = currentRect.bottom - gripSize;
+        resizeLp.x = Math.max(insetLeft, Math.min(screenW - insetRight - gripSize, currentRect.right - gripSize));
+        resizeLp.y = Math.max(statusBarH, Math.min(screenH - navBarH - gripSize, currentRect.bottom - gripSize));
         resizeView = grip;
         try {
             wm.addView(resizeView, resizeLp);
@@ -646,10 +849,39 @@ public final class FloatingWindowController implements Application.ActivityLifec
 
     private void updateOverlayPositions() {
         if (wm == null) return;
+        int targetL = currentRect.left;
+        int targetT = currentRect.top;
+        int targetR = currentRect.right;
+        int targetB = currentRect.bottom;
+
+        // Pixel-lock header & resize grip directly to the actual rendered Activity window rect when valid
+        if (activeActivity != null && activeActivity.getWindow() != null) {
+            try {
+                View decor = activeActivity.getWindow().peekDecorView();
+                if (decor != null && decor.isAttachedToWindow()
+                        && decor.getWidth() >= minWinW && decor.getHeight() >= minWinH) {
+                    int[] loc = new int[2];
+                    decor.getLocationOnScreen(loc);
+                    int actualW = decor.getWidth();
+                    int actualH = decor.getHeight();
+                    if (Math.abs(loc[0] - currentRect.left) <= 120
+                            && Math.abs(loc[1] - currentRect.top) <= 140
+                            && actualW <= screenW + 8 && actualH <= screenH + 8) {
+                        targetL = loc[0];
+                        targetT = loc[1];
+                        targetR = loc[0] + actualW;
+                        targetB = loc[1] + actualH;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        int targetW = Math.max(minWinW, targetR - targetL);
         if (headerView != null && headerLp != null) {
-            headerLp.x = currentRect.left;
-            headerLp.y = Math.max(statusBarH, currentRect.top - headerHeightPx);
-            headerLp.width = Math.min(currentRect.width(), screenW - headerLp.x);
+            headerLp.x = Math.max(insetLeft, Math.min(screenW - insetRight - minWinW, targetL));
+            headerLp.y = Math.max(statusBarH, Math.min(screenH - navBarH - headerHeightPx, targetT - headerHeightPx));
+            headerLp.width = Math.max(minWinW, Math.min(targetW, screenW - insetRight - headerLp.x));
             headerLp.height = headerHeightPx;
             try {
                 wm.updateViewLayout(headerView, headerLp);
@@ -658,8 +890,8 @@ public final class FloatingWindowController implements Application.ActivityLifec
         }
         if (resizeView != null && resizeLp != null) {
             resizeView.setVisibility(isMaximized ? View.GONE : View.VISIBLE);
-            resizeLp.x = Math.max(0, currentRect.right - resizeLp.width);
-            resizeLp.y = Math.max(0, currentRect.bottom - resizeLp.height);
+            resizeLp.x = Math.max(insetLeft, Math.min(screenW - insetRight - resizeLp.width, targetR - resizeLp.width));
+            resizeLp.y = Math.max(statusBarH + headerHeightPx, Math.min(screenH - navBarH - resizeLp.height, targetB - resizeLp.height));
             try {
                 wm.updateViewLayout(resizeView, resizeLp);
             } catch (Throwable ignored) {
@@ -671,15 +903,15 @@ public final class FloatingWindowController implements Application.ActivityLifec
         refreshLiveScreenSize();
         if (!isMaximized) {
             originalRect = new Rect(currentRect);
-            currentRect = new Rect(0, statusBarH + headerHeightPx, screenW, screenH);
             isMaximized = true;
+            currentRect = computeMaximizedRect();
             if (maxBtnView != null) maxBtnView.setText("❐");
         } else {
-            Rect target = (originalRect != null && originalRect.width() < screenW - 40)
+            isMaximized = false;
+            Rect target = (originalRect != null && originalRect.width() < screenW - insetLeft - insetRight - 40)
                     ? originalRect
                     : computeDefaultFloatingTile();
             currentRect = clampRect(target);
-            isMaximized = false;
             if (maxBtnView != null) maxBtnView.setText("□");
         }
         saveBoundsToPrefs(currentRect, originalRect);
@@ -778,6 +1010,7 @@ public final class FloatingWindowController implements Application.ActivityLifec
     @Override
     public void onActivityStarted(Activity activity) {
         if (!CloneBootstrapProvider.floatingEnabled) return;
+        mainHandler.removeCallbacks(hideOverlaysRunnable);
         activeActivity = activity;
         mainHandler.post(new Runnable() {
             @Override
@@ -790,32 +1023,48 @@ public final class FloatingWindowController implements Application.ActivityLifec
     @Override
     public void onActivityResumed(Activity activity) {
         if (!CloneBootstrapProvider.floatingEnabled) return;
+        mainHandler.removeCallbacks(hideOverlaysRunnable);
         resumedCount++;
         activeActivity = activity;
         isMinimized = false;
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
+                refreshLiveScreenSize();
+                syncBoundsFromPrefsIfStale();
                 applyWindowBounds(activity);
                 showOrUpdateOverlays();
             }
         });
+        // Re-align after Roblox swaps GL surface / finishes orientation transition
+        mainHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (activity == activeActivity && !isMinimized && resumedCount > 0) {
+                    refreshLiveScreenSize();
+                    applyWindowBounds(activity);
+                    showOrUpdateOverlays();
+                }
+            }
+        }, 200L);
+        mainHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (activity == activeActivity && !isMinimized && resumedCount > 0) {
+                    refreshLiveScreenSize();
+                    applyWindowBounds(activity);
+                    showOrUpdateOverlays();
+                }
+            }
+        }, 600L);
     }
 
     @Override
     public void onActivityPaused(Activity activity) {
         if (!CloneBootstrapProvider.floatingEnabled) return;
         resumedCount = Math.max(0, resumedCount - 1);
-        mainHandler.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                // Only keep bar visible while an Activity of this clone is actively in the foreground;
-                // prevents orphaned title bars lingering over Launcher / Play Store when backgrounded.
-                if (resumedCount == 0 && !isMinimized) {
-                    removeHeaderAndResizeOverlays();
-                }
-            }
-        }, 250L);
+        mainHandler.removeCallbacks(hideOverlaysRunnable);
+        mainHandler.postDelayed(hideOverlaysRunnable, 300L);
     }
 
     @Override

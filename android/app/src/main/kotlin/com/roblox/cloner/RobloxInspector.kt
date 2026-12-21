@@ -264,9 +264,9 @@ object RobloxInspector {
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val batteryExempt = if (Build.VERSION.SDK_INT >= 23) pm?.isIgnoringBatteryOptimizations(ctx.packageName) == true else true
 
-        val dm = ctx.resources.displayMetrics
-        val w = max(dm.widthPixels, dm.heightPixels)
-        val h = min(dm.widthPixels, dm.heightPixels)
+        val m = getRealScreenMetrics(ctx)
+        val w = max(m.width, m.height)
+        val h = min(m.width, m.height)
 
         val deltaDir = File("/storage/emulated/0/Delta")
         val licenseFile = File("/storage/emulated/0/Delta/Internals/Cache/license")
@@ -280,7 +280,7 @@ object RobloxInspector {
             "batteryExempt" to batteryExempt,
             "screenW" to w,
             "screenH" to h,
-            "densityDpi" to dm.densityDpi,
+            "densityDpi" to m.densityDpi,
             "deltaExists" to deltaDir.exists(),
             "deltaLicensed" to (licenseFile.exists() && licenseFile.length() > 8L),
             "autoexecCount" to autoexecCount,
@@ -288,49 +288,107 @@ object RobloxInspector {
         )
     }
 
-    fun computeSlotBounds(ctx: Context, slotIndex: Int, totalSlots: Int): Rect {
+    data class ScreenMetrics(
+        val width: Int,
+        val height: Int,
+        val density: Float,
+        val densityDpi: Int,
+        val statusBarH: Int,
+        val navBarH: Int
+    )
+
+    fun getRealScreenMetrics(ctx: Context): ScreenMetrics {
         val dm = ctx.resources.displayMetrics
         val density = dm.density
-        val liveW = max(360, dm.widthPixels)
-        val liveH = max(360, dm.heightPixels)
-        val headerH = max(28, (38f * density).roundToInt())
-        val statusBarH = max(18, (24f * density).roundToInt())
-        val minW = max(200, (180f * density).roundToInt())
-        val minH = max(150, (130f * density).roundToInt())
+        var w = dm.widthPixels
+        var h = dm.heightPixels
+        runCatching {
+            val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
+            if (wm != null) {
+                val p = android.graphics.Point()
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay.getRealSize(p)
+                if (p.x > 0 && p.y > 0) {
+                    w = p.x
+                    h = p.y
+                }
+            }
+        }
+        val liveW = max(360, w)
+        val liveH = max(360, h)
+        val isLandscape = liveW >= liveH
+
+        val statusBarH = runCatching {
+            val id = ctx.resources.getIdentifier("status_bar_height", "dimen", "android")
+            if (id > 0) ctx.resources.getDimensionPixelSize(id) else 0
+        }.getOrDefault(0).let { if (it > 0) it else max(18, (24f * density).roundToInt()) }
+
+        val navBarH = runCatching {
+            val showId = ctx.resources.getIdentifier("config_showNavigationBar", "bool", "android")
+            if (showId > 0 && !ctx.resources.getBoolean(showId)) return@runCatching 0
+            val name = if (isLandscape) "navigation_bar_height_landscape" else "navigation_bar_height"
+            var id = ctx.resources.getIdentifier(name, "dimen", "android")
+            if (id <= 0 && isLandscape) {
+                id = ctx.resources.getIdentifier("navigation_bar_height", "dimen", "android")
+            }
+            if (id > 0) ctx.resources.getDimensionPixelSize(id) else (48f * density).roundToInt()
+        }.getOrDefault((48f * density).roundToInt()).coerceIn(0, liveH / 5)
+
+        return ScreenMetrics(liveW, liveH, density, dm.densityDpi, statusBarH, navBarH)
+    }
+
+    fun computeSlotBounds(ctx: Context, slotIndex: Int, totalSlots: Int): Rect {
+        val m = getRealScreenMetrics(ctx)
+        val density = m.density
+        val liveW = m.width
+        val liveH = m.height
+        val headerH = max(26, (32f * density).roundToInt())
+        val minW = max(180, (160f * density).roundToInt())
+        val minH = max(110, (105f * density).roundToInt())
 
         val total = totalSlots.coerceAtLeast(1)
         val idx = slotIndex.coerceAtLeast(0)
         val gap = max(6, (6f * density).roundToInt())
-        val topEdge = statusBarH + gap
-        val bottomEdge = liveH - max(16, (28f * density).roundToInt())
+        val leftEdge = max(4, (4f * density).roundToInt())
+        val rightEdge = liveW - max(4, (4f * density).roundToInt())
+        val topEdge = m.statusBarH + max(4, (4f * density).roundToInt())
+        val bottomEdge = liveH - m.navBarH - max(4, (6f * density).roundToInt())
+        val availW = max(minW, rightEdge - leftEdge)
+        val availH = max(headerH + minH, bottomEdge - topEdge)
 
         if (total <= 1) {
-            val w = max(minW, (liveW * 0.78f).roundToInt())
-            val h = max(minH, ((bottomEdge - topEdge - headerH) * 0.72f).roundToInt())
-            val l = max(gap, (liveW - w) / 2)
-            val t = max(topEdge + headerH, (liveH - h) / 2)
+            val w = max(minW, (availW * 0.78f).roundToInt())
+            val h = max(minH, ((availH - headerH) * 0.76f).roundToInt())
+            val l = leftEdge + max(0, (availW - w) / 2)
+            val t = topEdge + headerH + max(0, (availH - headerH - h) / 2)
             return Rect(l, t, l + w, t + h)
         }
 
         val isLandscape = liveW >= liveH
         val cols = if (isLandscape) (if (total <= 4) 2 else 3) else (if (total <= 2) 1 else 2)
         val rows = (total + cols - 1) / cols
-        val usableH = max(headerH + minH, bottomEdge - topEdge)
-        val cellW = max(minW, (liveW - gap * (cols + 1)) / cols)
-        val rowTotalH = max(headerH + minH, (usableH - gap * (rows - 1)) / rows)
+        val cellW = max(minW, (availW - gap * (cols - 1)) / cols)
+        val rowTotalH = max(headerH + minH, (availH - gap * (rows - 1)) / rows)
 
         val r = (idx / cols) % rows
         val c = idx % cols
-        val l = gap + c * (cellW + gap)
-        val t = topEdge + r * (rowTotalH + gap) + headerH
-        val right = l + cellW
-        val bot = max(t + minH, topEdge + r * (rowTotalH + gap) + rowTotalH)
+        val l = leftEdge + c * (cellW + gap)
+        val cellTop = topEdge + r * (rowTotalH + gap)
+        val t = cellTop + headerH
+        val right = min(rightEdge, l + cellW)
+        val bot = min(bottomEdge, max(t + minH, cellTop + rowTotalH))
         return Rect(l, t, right, bot)
     }
 
-    fun writeCloneFloatingBounds(pkg: String, r: Rect) {
+    fun writeCloneFloatingBounds(pkg: String, r: Rect, screenW: Int = 0, screenH: Int = 0) {
         if (!isRootAvailable()) return
         val prefFile = "/data/data/$pkg/shared_prefs/${pkg}_preferences.xml"
+        val sizeLines = if (screenW > 0 && screenH > 0) {
+            """
+              printf '    <int name="app_cloner_window_screen_w" value="$screenW" />\n'
+              printf '    <int name="app_cloner_window_screen_h" value="$screenH" />\n'
+            """.trimIndent()
+        } else ""
         val sh = """
             pref='$prefFile'
             tmp="${'$'}pref.tmp"
@@ -338,7 +396,7 @@ object RobloxInspector {
             {
               printf '<?xml version="1.0" encoding="utf-8" standalone="yes" ?>\n<map>\n'
               if [ -f "${'$'}pref" ]; then
-                grep -vE '<\?xml|<map|</map>|name="(app_cloner_(current|original)_window|free_form_window)_(left|top|right|bottom)"' "${'$'}pref" 2>/dev/null
+                grep -vE '<\?xml|<map|</map>|name="(app_cloner_(current|original)_window|free_form_window)_(left|top|right|bottom)"|name="app_cloner_window_screen_(w|h)"' "${'$'}pref" 2>/dev/null
               fi
               printf '    <int name="app_cloner_current_window_left" value="${r.left}" />\n'
               printf '    <int name="app_cloner_current_window_top" value="${r.top}" />\n'
@@ -352,6 +410,7 @@ object RobloxInspector {
               printf '    <int name="free_form_window_top" value="${r.top}" />\n'
               printf '    <int name="free_form_window_right" value="${r.right}" />\n'
               printf '    <int name="free_form_window_bottom" value="${r.bottom}" />\n'
+$sizeLines
               printf '</map>\n'
             } > "${'$'}tmp" && mv "${'$'}tmp" "${'$'}pref"
             uid=${'$'}(stat -c '%u:%g' "/data/data/$pkg" 2>/dev/null)
@@ -365,6 +424,7 @@ object RobloxInspector {
     fun applyGridPresetAndArrange(ctx: Context, pkgs: List<String>, preset: String): Int {
         if (pkgs.isEmpty()) return 0
         val sorted = pkgs.sorted()
+        val m = getRealScreenMetrics(ctx)
         val total = when (preset) {
             "1x1" -> 1
             "1x2" -> 2
@@ -381,7 +441,7 @@ object RobloxInspector {
             }
             if (isRootAvailable()) {
                 execRoot("am force-stop '$pkg' >/dev/null 2>&1")
-                writeCloneFloatingBounds(pkg, rect)
+                writeCloneFloatingBounds(pkg, rect, m.width, m.height)
                 execRoot("appops set '$pkg' SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1")
                 launchPackage(ctx, pkg)
                 applied++
