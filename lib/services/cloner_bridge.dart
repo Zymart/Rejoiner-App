@@ -84,4 +84,21 @@ class ClonerBridge {
 
   static Future<bool> grantRootPermissions() async =>
       (await _method.invokeMethod<bool>('grantRootPermissions')) == true;
+
+  static Future<UpdateStatusInfo> checkUpdates({bool checkRemote = true}) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('checkUpdates', {'checkRemote': checkRemote});
+    return UpdateStatusInfo.fromMap(res ?? const {});
+  }
+
+  static Future<Map<String, String>?> openDeltaBrowser({String? url}) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'openDeltaBrowser',
+      url != null ? {'url': url} : null,
+    );
+    if (res == null || res['ok'] != true) return null;
+    return {
+      'path': res['path']?.toString() ?? '',
+      'name': res['name']?.toString() ?? 'Delta.apk',
+    };
+  }
 }

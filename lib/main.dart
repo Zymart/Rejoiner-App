@@ -34,6 +34,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
   bool _loading = true;
   bool _cloning = false;
   SystemReadiness? _readiness;
+  UpdateStatusInfo? _updateInfo;
   List<InstalledClone> _clones = const [];
 
   int _cloneDone = 0;
@@ -60,6 +61,10 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
         _clones = results[1] as List<InstalledClone>;
         _loading = false;
       });
+      // Run Auto-Update Detector asynchronously so initial screen renders instantaneously
+      ClonerBridge.checkUpdates(checkRemote: true).then((upd) {
+        if (mounted) setState(() => _updateInfo = upd);
+      }).catchError((_) {});
     } catch (e) {
       if (!mounted) return;
       setState(() => _loading = false);
@@ -123,6 +128,121 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
     if (count == null || count < 1 || count > 9 || !mounted) return;
 
     await _runCloningBatch(chosenApp, count);
+  }
+
+  Future<void> _onDownloadDeltaPressed() async {
+    if (_cloning) return;
+    final dl = await ClonerBridge.openDeltaBrowser();
+    if (dl == null || dl['path'] == null || dl['path']!.isEmpty || !mounted) return;
+    final apkPath = dl['path']!;
+    final apkName = dl['name'] ?? 'Delta.apk';
+    _snack('Downloaded $apkName!');
+    await _refresh();
+    if (!mounted) return;
+
+    final info = await ClonerBridge.inspectApkFile(apkPath);
+    if (info == null || !mounted) return;
+
+    if (_clones.isNotEmpty) {
+      await _updateOutdatedClonesFromApk(info, _clones.map((c) => c.pkg).toList());
+    } else {
+      final count = await showModalBottomSheet<int>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (ctx) => _PickCountSheet(app: info),
+      );
+      if (count != null && count >= 1 && count <= 9 && mounted) {
+        await _runCloningBatch(info, count);
+      }
+    }
+  }
+
+  Future<void> _updateOutdatedClonesFromApk(SourceApkInfo apk, List<String> targetPkgs) async {
+    if (targetPkgs.isEmpty || _cloning) return;
+    setState(() {
+      _cloning = true;
+      _cloneDone = 0;
+      _cloneTotal = targetPkgs.length;
+      _stepPercent = 5;
+      _statusText = 'Updating ${targetPkgs.length} clone(s) in-place with ${apk.label}...';
+    });
+
+    final sub = ClonerBridge.progressStream().listen((ev) {
+      if (!mounted) return;
+      setState(() {
+        _stepPercent = ev.percent;
+        _statusText = ev.detail;
+      });
+    });
+
+    int okCount = 0;
+    String lastErr = '';
+    try {
+      for (int i = 0; i < targetPkgs.length; i++) {
+        final pkg = targetPkgs[i];
+        final existing = _clones.firstWhere(
+          (c) => c.pkg == pkg,
+          orElse: () => InstalledClone(
+            pkg: pkg,
+            label: 'Rolbox Delta ${i + 1}',
+            versionName: '',
+            sizeMb: 0,
+            isDelta: true,
+            isClonedByUs: true,
+            isAppCloner: false,
+            slotNumber: i + 1,
+            floatingEnabled: true,
+            ramMb: 0,
+            isRunning: false,
+          ),
+        );
+        final slotNum = existing.slotNumber;
+        final color = CyberColors.slotPalette[(slotNum - 1) % CyberColors.slotPalette.length];
+
+        if (!mounted) break;
+        setState(() {
+          _cloneDone = i;
+          _stepPercent = 5;
+          _statusText = 'Updating ${i + 1}/${targetPkgs.length}: ${existing.label}';
+        });
+
+        final res = await ClonerBridge.cloneApk(
+          CloneBuildRequest(
+            sourceType: apk.sourceType,
+            sourceValue: apk.sourceValue,
+            targetPkg: pkg,
+            cloneLabel: existing.label,
+            slotNumber: slotNum,
+            floatingEnabled: true,
+            spoofIdentity: true,
+            keepAwake: true,
+            badgeColorArgb: color.toARGB32(),
+            tileIndex: (slotNum - 1).clamp(0, targetPkgs.length - 1),
+            tileTotal: targetPkgs.length.clamp(1, 6),
+            autoInstall: true,
+          ),
+        );
+        if (res.ok) okCount++; else lastErr = res.message;
+      }
+    } finally {
+      await sub.cancel();
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _cloning = false;
+      _cloneDone = targetPkgs.length;
+      _stepPercent = 100;
+      _statusText = okCount == targetPkgs.length
+          ? 'Updated $okCount/${targetPkgs.length} clone(s) to v${apk.versionName}!'
+          : 'Updated $okCount/${targetPkgs.length}. Error: $lastErr';
+    });
+    _snack(
+      okCount > 0 ? 'Updated $okCount clone(s) (accounts preserved)!' : 'Update failed: $lastErr',
+      error: okCount == 0,
+    );
+    _refresh();
   }
 
   Future<void> _runCloningBatch(SourceApkInfo app, int count) async {
@@ -285,8 +405,14 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
           padding: const EdgeInsets.fromLTRB(18, 22, 18, 40),
           children: [
             _buildHeroCloneButton(),
+            const SizedBox(height: 10),
+            _buildDownloadDeltaButton(),
+            if (_updateInfo != null && (_updateInfo!.localUpdateReady || _updateInfo!.onlineUpdateAvailable || _updateInfo!.onlineVer.isNotEmpty)) ...[
+              const SizedBox(height: 12),
+              _buildUpdateDetectorBanner(_updateInfo!),
+            ],
             if (_cloning || _statusText.isNotEmpty) ...[
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
               _buildProgressCard(),
             ],
             const SizedBox(height: 24),
@@ -373,6 +499,151 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildDownloadDeltaButton() {
+    return SizedBox(
+      width: double.infinity,
+      child: OutlinedButton.icon(
+        onPressed: _cloning ? null : _onDownloadDeltaPressed,
+        style: OutlinedButton.styleFrom(
+          side: BorderSide(color: CyberColors.cyan.withValues(alpha: 0.55), width: 1.2),
+          backgroundColor: CyberColors.surface,
+          foregroundColor: CyberColors.cyan,
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        ),
+        icon: const Icon(Icons.download_rounded, size: 20),
+        label: const Text(
+          'DOWNLOAD DELTA APK (deltaexploits.gg)',
+          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13, letterSpacing: 0.7),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildUpdateDetectorBanner(UpdateStatusInfo upd) {
+    if (upd.localUpdateReady) {
+      final targets = upd.outdatedClonePkgs.isNotEmpty
+          ? upd.outdatedClonePkgs
+          : _clones.map((c) => c.pkg).toList();
+      return Container(
+        padding: const EdgeInsets.all(13),
+        decoration: BoxDecoration(
+          color: CyberColors.emerald.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: CyberColors.emerald.withValues(alpha: 0.55)),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.system_update_rounded, color: CyberColors.emerald, size: 22),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'UPDATE READY • v${upd.bestLocalVer}',
+                    style: const TextStyle(color: CyberColors.emerald, fontWeight: FontWeight.w900, fontSize: 12),
+                  ),
+                  Text(
+                    '${upd.bestLocalApkName} is newer than your clones (${upd.lowestCloneVer})',
+                    style: const TextStyle(color: CyberColors.textSecondary, fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+            ElevatedButton(
+              onPressed: _cloning
+                  ? null
+                  : () => _updateOutdatedClonesFromApk(
+                        SourceApkInfo(
+                          sourceType: 'file',
+                          sourceValue: upd.bestLocalApkPath,
+                          pkg: 'com.roblox.client',
+                          label: upd.bestLocalApkName,
+                          versionName: upd.bestLocalVer,
+                          versionCode: 0,
+                          sizeMb: 0,
+                          isDelta: true,
+                        ),
+                        targets,
+                      ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: CyberColors.emerald,
+                foregroundColor: CyberColors.bg,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              child: const Text('Update All', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12)),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (upd.onlineUpdateAvailable) {
+      return Container(
+        padding: const EdgeInsets.all(13),
+        decoration: BoxDecoration(
+          color: CyberColors.amber.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: CyberColors.amber.withValues(alpha: 0.55)),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.new_releases_rounded, color: CyberColors.amber, size: 22),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'NEW ROBLOX/DELTA UPDATE • v${upd.onlineVer}',
+                    style: const TextStyle(color: CyberColors.amber, fontWeight: FontWeight.w900, fontSize: 12),
+                  ),
+                  Text(
+                    'Detected via ${upd.onlineSource} (Installed: ${upd.lowestCloneVer.isNotEmpty ? upd.lowestCloneVer : (upd.installedBaseVer.isNotEmpty ? upd.installedBaseVer : "None")})',
+                    style: const TextStyle(color: CyberColors.textSecondary, fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+            ElevatedButton(
+              onPressed: _cloning ? null : _onDownloadDeltaPressed,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: CyberColors.amber,
+                foregroundColor: CyberColors.bg,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              child: const Text('Download', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12)),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: CyberColors.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: CyberColors.border),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.verified_rounded, color: CyberColors.emerald, size: 16),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Auto-Update Detector: Up to date (Latest v${upd.onlineVer})',
+              style: const TextStyle(color: CyberColors.textSecondary, fontSize: 11.5, fontFamily: 'monospace'),
+            ),
+          ),
+        ],
       ),
     );
   }

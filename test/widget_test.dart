@@ -12,6 +12,20 @@ void main() {
     expect(targetPackageForSlot('com.example.app', 2), 'com.example.app.clone2');
   });
 
+  test('UpdateStatusInfo parses local and online update flags cleanly', () {
+    final upd = UpdateStatusInfo.fromMap({
+      'lowestCloneVer': '2.747.1486',
+      'bestLocalVer': '2.750.2046',
+      'onlineVer': '2.750.2046',
+      'localUpdateReady': true,
+      'onlineUpdateAvailable': false,
+      'outdatedClonePkgs': ['com.roblox.clienv'],
+    });
+    expect(upd.localUpdateReady, true);
+    expect(upd.onlineUpdateAvailable, false);
+    expect(upd.outdatedClonePkgs, ['com.roblox.clienv']);
+  });
+
   testWidgets('BadgedCloneIcon renders slot badge number', (WidgetTester tester) async {
     await tester.pumpWidget(
       const MaterialApp(

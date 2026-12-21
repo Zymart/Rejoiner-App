@@ -20,6 +20,7 @@ class MainActivity : FlutterActivity() {
         private const val METHOD_CHANNEL = "com.roblox.cloner/engine"
         private const val PROGRESS_CHANNEL = "com.roblox.cloner/progress"
         private const val REQ_PICK_APK = 4109
+        private const val REQ_DELTA_DOWNLOAD = 4110
     }
 
     private val ioExec = Executors.newSingleThreadExecutor()
@@ -27,6 +28,7 @@ class MainActivity : FlutterActivity() {
     @Volatile
     private var progressSink: EventChannel.EventSink? = null
     private var pendingPickResult: MethodChannel.Result? = null
+    private var pendingDeltaDownloadResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -55,13 +57,34 @@ class MainActivity : FlutterActivity() {
                 mainHandler.post { result.success(res) }
             }
 
+            "checkUpdates" -> {
+                val checkRemote = call.argument<Boolean>("checkRemote") ?: true
+                ioExec.execute {
+                    val res = DeltaUpdateDetector.checkForUpdates(this, checkRemote)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "openDeltaBrowser" -> {
+                if (pendingDeltaDownloadResult != null) {
+                    result.error("BUSY", "Delta downloader already open", null)
+                    return
+                }
+                pendingDeltaDownloadResult = result
+                val url = call.argument<String>("url") ?: DeltaBrowserActivity.DEFAULT_URL
+                startActivityForResult(
+                    Intent(this, DeltaBrowserActivity::class.java).putExtra(DeltaBrowserActivity.EXTRA_URL, url),
+                    REQ_DELTA_DOWNLOAD
+                )
+            }
+
             "scanInstalledSources" -> ioExec.execute {
                 val res = RobloxInspector.scanInstalledRobloxSources(this)
                 mainHandler.post { result.success(res) }
             }
 
             "scanStorageApks" -> ioExec.execute {
-                val res = RobloxInspector.scanApkFilesOnStorage()
+                val res = RobloxInspector.scanApkFilesOnStorage(this)
                 mainHandler.post { result.success(res) }
             }
 
@@ -241,6 +264,19 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_DELTA_DOWNLOAD) {
+            val res = pendingDeltaDownloadResult
+            pendingDeltaDownloadResult = null
+            if (res == null) return
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                val path = data.getStringExtra(DeltaBrowserActivity.RESULT_APK_PATH).orEmpty()
+                val name = data.getStringExtra(DeltaBrowserActivity.RESULT_APK_NAME).orEmpty()
+                res.success(mapOf("ok" to true, "path" to path, "name" to name))
+            } else {
+                res.success(mapOf("ok" to false))
+            }
+            return
+        }
         if (requestCode == REQ_PICK_APK) {
             val res = pendingPickResult
             pendingPickResult = null

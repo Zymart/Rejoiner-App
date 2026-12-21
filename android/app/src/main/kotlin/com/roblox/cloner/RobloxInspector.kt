@@ -109,14 +109,15 @@ object RobloxInspector {
         )
     }
 
-    fun scanApkFilesOnStorage(): List<Map<String, Any?>> {
-        val roots = listOf(
+    fun scanApkFilesOnStorage(ctx: Context? = null): List<Map<String, Any?>> {
+        val roots = mutableListOf(
             File("/storage/emulated/0/Download"),
             File("/storage/emulated/0/Downloads"),
             File("/storage/emulated/0/Delta"),
             File("/storage/emulated/0/Documents"),
             File("/storage/emulated/0")
         )
+        ctx?.let { roots.add(0, File(it.filesDir, "delta_downloads")) }
         val seen = HashSet<String>()
         val results = mutableListOf<Map<String, Any?>>()
         for (dir in roots) {

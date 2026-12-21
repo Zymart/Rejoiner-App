@@ -310,3 +310,44 @@ class CloneBuildResult {
     );
   }
 }
+
+class UpdateStatusInfo {
+  final String installedBaseVer;
+  final String lowestCloneVer;
+  final String bestLocalApkPath;
+  final String bestLocalApkName;
+  final String bestLocalVer;
+  final String onlineVer;
+  final String onlineSource;
+  final bool localUpdateReady;
+  final bool onlineUpdateAvailable;
+  final List<String> outdatedClonePkgs;
+
+  const UpdateStatusInfo({
+    required this.installedBaseVer,
+    required this.lowestCloneVer,
+    required this.bestLocalApkPath,
+    required this.bestLocalApkName,
+    required this.bestLocalVer,
+    required this.onlineVer,
+    required this.onlineSource,
+    required this.localUpdateReady,
+    required this.onlineUpdateAvailable,
+    required this.outdatedClonePkgs,
+  });
+
+  factory UpdateStatusInfo.fromMap(Map<dynamic, dynamic> m) {
+    return UpdateStatusInfo(
+      installedBaseVer: m['installedBaseVer']?.toString() ?? '',
+      lowestCloneVer: m['lowestCloneVer']?.toString() ?? '',
+      bestLocalApkPath: m['bestLocalApkPath']?.toString() ?? '',
+      bestLocalApkName: m['bestLocalApkName']?.toString() ?? '',
+      bestLocalVer: m['bestLocalVer']?.toString() ?? '',
+      onlineVer: m['onlineVer']?.toString() ?? '',
+      onlineSource: m['onlineSource']?.toString() ?? '',
+      localUpdateReady: m['localUpdateReady'] == true,
+      onlineUpdateAvailable: m['onlineUpdateAvailable'] == true,
+      outdatedClonePkgs: (m['outdatedClonePkgs'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? const [],
+    );
+  }
+}
