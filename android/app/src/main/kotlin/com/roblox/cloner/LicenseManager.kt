@@ -354,11 +354,15 @@ object LicenseManager {
                 prefs.edit().putInt(KEY_SEEN_UPDATE_EPOCH, remoteEpoch).apply()
             }
             val seenEpoch = prefs.getInt(KEY_SEEN_UPDATE_EPOCH, remoteEpoch)
+            val isDowngrade = latestAppVer.isNotBlank() && DeltaUpdateDetector.compareVersions(latestAppVer, appVer) < 0
             val newerVer = latestAppVer.isNotBlank() && DeltaUpdateDetector.compareVersions(latestAppVer, appVer) > 0
-            val newerEpoch = remoteEpoch > 0 && remoteEpoch > seenEpoch
+            val newerEpoch = !isDowngrade && remoteEpoch > 0 && remoteEpoch > seenEpoch
             val belowMin = minAppVer.isNotBlank() && DeltaUpdateDetector.compareVersions(minAppVer, appVer) > 0
             val hasAppUpdate = newerVer || newerEpoch || belowMin
             val forceUpdateRequired = forceUpd && hasAppUpdate
+            if (isDowngrade && remoteEpoch > seenEpoch) {
+                prefs.edit().putInt(KEY_SEEN_UPDATE_EPOCH, remoteEpoch).apply()
+            }
 
             val verified = VerifiedLicense(
                 valid = true,
@@ -435,91 +439,106 @@ object LicenseManager {
             val scriptPath = "/data/local/tmp/relife_do_install.sh"
             val logPath = "/data/local/tmp/relife_upd.log"
 
+            // Ensure apkFile is readable by root even across Android scoped mount namespaces
+            runCatching { apkFile.setReadable(true, false) }
             val stageOut = RobloxInspector.execRoot(
                 "settings put global verifier_verify_adb_installs 0 >/dev/null 2>&1; " +
                     "settings put global package_verifier_enable 0 >/dev/null 2>&1; " +
-                    "rm -f '$tmpPath'; cat '${apkFile.absolutePath}' > '$tmpPath' && chmod 644 '$tmpPath' && " +
-                    "chcon u:object_r:shell_data_file:s0 '$tmpPath' 2>/dev/null; [ -s '$tmpPath' ] && echo READY"
+                    "rm -f '$tmpPath'; " +
+                    "cat '${apkFile.absolutePath}' > '$tmpPath' 2>/dev/null || cp -f '${apkFile.absolutePath}' '$tmpPath' 2>/dev/null; " +
+                    "chmod 644 '$tmpPath' 2>/dev/null; " +
+                    "chcon u:object_r:shell_data_file:s0 '$tmpPath' 2>/dev/null; " +
+                    "[ -s '$tmpPath' ] && echo READY || echo STAGE_FAIL",
+                timeoutSec = 40L
             )
-            if (stageOut.contains("READY")) {
-                apkFile.delete()
-                onProgress(94, "Creating silent install session...")
-                val createOut = RobloxInspector.execRoot(
-                    "cmd package install-create -r -S $apkSize 2>&1 || cmd package install-create -r 2>&1"
-                )
-                val sessionId = Regex("""\[(\d+)\]""").find(createOut)?.groupValues?.get(1).orEmpty()
-                var writeOk = false
-                if (sessionId.isNotEmpty()) {
-                    var writeOut = RobloxInspector.execRoot(
-                        "cmd package install-write -S $apkSize $sessionId base.apk '$tmpPath' 2>&1"
-                    )
-                    if (!writeOut.contains("Success", ignoreCase = true)) {
-                        writeOut = RobloxInspector.execRoot(
-                            "cat '$tmpPath' | cmd package install-write -S $apkSize $sessionId base.apk - 2>&1"
-                        )
-                    }
-                    writeOk = writeOut.contains("Success", ignoreCase = true)
-                }
-
-                val commitBlock = if (writeOk && sessionId.isNotEmpty()) {
-                    """
-                    out=${'$'}(cmd package install-commit $sessionId 2>&1)
-                    echo "[UPD] commit: ${'$'}out"
-                    case "${'$'}out" in *Success*) install_ok=1;; esac
-                    """.trimIndent()
-                } else {
-                    ""
-                }
-
-                val pkg = ctx.packageName
-                val swapScript = """
-                    #!/system/bin/sh
-                    trap '' HUP PIPE INT TERM
-                    exec >"$logPath" 2>&1
-                    echo "[UPD] ReLife silent install started ${'$'}(date)"
-                    sleep 1
-                    install_ok=0
-                    $commitBlock
-                    if [ "${'$'}install_ok" -eq 0 ]; then
-                      for attempt in 1 2; do
-                        out=${'$'}(pm install -r "$tmpPath" 2>&1)
-                        echo "[UPD] pm -r (${'$'}attempt): ${'$'}out"
-                        case "${'$'}out" in *Success*) install_ok=1; break;; esac
-                        out2=${'$'}(cmd package install -r -S "$apkSize" < "$tmpPath" 2>&1)
-                        echo "[UPD] cmd -r (${'$'}attempt): ${'$'}out2"
-                        case "${'$'}out2" in *Success*) install_ok=1; break;; esac
-                        out3=${'$'}(pm install -r -t -d "$tmpPath" 2>&1)
-                        echo "[UPD] pm -r -t -d (${'$'}attempt): ${'$'}out3"
-                        case "${'$'}out3" in *Success*) install_ok=1; break;; esac
-                        sleep 2
-                      done
-                    fi
-                    rm -f "$tmpPath" "$scriptPath"
-                    cmd appops set '$pkg' SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1
-                    cmd appops set '$pkg' MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1
-                    dumpsys deviceidle whitelist +'$pkg' >/dev/null 2>&1
-                    echo "[UPD] install_ok=${'$'}install_ok"
-                    if [ "${'$'}install_ok" -eq 1 ]; then
-                      am force-stop '$pkg' >/dev/null 2>&1
-                      sleep 1
-                    fi
-                    am start -n '$pkg/.MainActivity' --activity-no-animation >/dev/null 2>&1
-                """.trimIndent()
-
-                val localSh = File(ctx.cacheDir, "relife_do_install.sh")
-                localSh.writeText(swapScript)
-                RobloxInspector.execRoot("cat '${localSh.absolutePath}' > '$scriptPath' && chmod 755 '$scriptPath' && rm -f '$logPath'")
-                localSh.delete()
-
-                val detachCmd = "if command -v setsid >/dev/null 2>&1; then setsid /system/bin/sh '$scriptPath' </dev/null >/dev/null 2>&1 & else nohup /system/bin/sh '$scriptPath' </dev/null >/dev/null 2>&1 & fi"
-                RobloxInspector.execRoot(detachCmd)
-                onProgress(100, "Silent install running — ReLife will restart automatically!")
+            if (!stageOut.contains("READY")) {
                 return mapOf(
-                    "ok" to true,
+                    "ok" to false,
                     "installedViaRoot" to true,
-                    "message" to "Silent root install started — ReLife will restart automatically in a few seconds!"
+                    "message" to "Root stage failed (will NOT show popup): $stageOut"
                 )
             }
+
+            apkFile.delete()
+            onProgress(94, "Creating silent install session...")
+            val createOut = RobloxInspector.execRoot(
+                "cmd package install-create -r -S $apkSize 2>&1 || cmd package install-create -r 2>&1"
+            )
+            val sessionId = Regex("""\[(\d+)\]""").find(createOut)?.groupValues?.get(1).orEmpty()
+            var writeOk = false
+            if (sessionId.isNotEmpty()) {
+                var writeOut = RobloxInspector.execRoot(
+                    "cmd package install-write -S $apkSize $sessionId base.apk '$tmpPath' 2>&1",
+                    timeoutSec = 45L
+                )
+                if (!writeOut.contains("Success", ignoreCase = true)) {
+                    writeOut = RobloxInspector.execRoot(
+                        "cat '$tmpPath' | cmd package install-write -S $apkSize $sessionId base.apk - 2>&1",
+                        timeoutSec = 45L
+                    )
+                }
+                writeOk = writeOut.contains("Success", ignoreCase = true)
+            }
+
+            val commitBlock = if (writeOk && sessionId.isNotEmpty()) {
+                """
+                out=${'$'}(cmd package install-commit $sessionId 2>&1)
+                echo "[UPD] commit: ${'$'}out"
+                case "${'$'}out" in *Success*) install_ok=1;; esac
+                """.trimIndent()
+            } else {
+                ""
+            }
+
+            val pkg = ctx.packageName
+            val swapScript = """
+                #!/system/bin/sh
+                trap '' HUP PIPE INT TERM
+                exec >"$logPath" 2>&1
+                echo "[UPD] ReLife silent install started ${'$'}(date)"
+                sleep 1
+                install_ok=0
+                $commitBlock
+                if [ "${'$'}install_ok" -eq 0 ]; then
+                  for attempt in 1 2; do
+                    out=${'$'}(pm install -r "$tmpPath" 2>&1)
+                    echo "[UPD] pm -r (${'$'}attempt): ${'$'}out"
+                    case "${'$'}out" in *Success*) install_ok=1; break;; esac
+                    out2=${'$'}(cmd package install -r -S "$apkSize" < "$tmpPath" 2>&1)
+                    echo "[UPD] cmd -r (${'$'}attempt): ${'$'}out2"
+                    case "${'$'}out2" in *Success*) install_ok=1; break;; esac
+                    out3=${'$'}(pm install -r -t -d "$tmpPath" 2>&1)
+                    echo "[UPD] pm -r -t -d (${'$'}attempt): ${'$'}out3"
+                    case "${'$'}out3" in *Success*) install_ok=1; break;; esac
+                    sleep 2
+                  done
+                fi
+                rm -f "$tmpPath" "$scriptPath"
+                cmd appops set '$pkg' SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1
+                cmd appops set '$pkg' MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1
+                dumpsys deviceidle whitelist +'$pkg' >/dev/null 2>&1
+                echo "[UPD] install_ok=${'$'}install_ok"
+                if [ "${'$'}install_ok" -eq 1 ]; then
+                  am force-stop '$pkg' >/dev/null 2>&1
+                  sleep 1
+                fi
+                am start -n '$pkg/.MainActivity' --activity-no-animation >/dev/null 2>&1
+            """.trimIndent()
+
+            val localSh = File(ctx.cacheDir, "relife_do_install.sh")
+            localSh.writeText(swapScript)
+            runCatching { localSh.setReadable(true, false) }
+            RobloxInspector.execRoot("cat '${localSh.absolutePath}' > '$scriptPath' && chmod 755 '$scriptPath' && rm -f '$logPath'")
+            localSh.delete()
+
+            val detachCmd = "if command -v setsid >/dev/null 2>&1; then setsid /system/bin/sh '$scriptPath' </dev/null >/dev/null 2>&1 & else nohup /system/bin/sh '$scriptPath' </dev/null >/dev/null 2>&1 & fi"
+            RobloxInspector.execRoot(detachCmd)
+            onProgress(100, "Silent install running — ReLife will restart automatically!")
+            return mapOf(
+                "ok" to true,
+                "installedViaRoot" to true,
+                "message" to "Silent root install started — ReLife will restart automatically in a few seconds!"
+            )
         }
 
         // Non-rooted fallback only

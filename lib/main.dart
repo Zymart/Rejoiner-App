@@ -38,8 +38,10 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
   bool _cloning = false;
   bool _downloading = false;
   bool _checkingLicense = false;
-  bool _autoUpdateClones = true;
+  bool _autoUpdateClones = false;
   bool _togglingRejoiner = false;
+  int _autoSelfUpdateTriggeredEpoch = -1;
+  String _autoSelfUpdateTriggeredVer = '';
   int _tabIndex = 0;
   String _lastAutoSignature = '';
   Timer? _autoCheckTimer;
@@ -163,11 +165,22 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
         _rejoinerStatus = results[4] as RejoinerStatusInfo;
         _loading = false;
       });
+      // Immediately start silent self-update if owner pushed a mandatory update — NO tap needed!
+      if (lic.forceUpdateRequired &&
+          !_downloading &&
+          !_cloning &&
+          (lic.updateEpoch != _autoSelfUpdateTriggeredEpoch ||
+              lic.latestAppVersion != _autoSelfUpdateTriggeredVer)) {
+        _autoSelfUpdateTriggeredEpoch = lic.updateEpoch;
+        _autoSelfUpdateTriggeredVer = lic.latestAppVersion;
+        unawaited(_runSelfUpdate());
+        return;
+      }
       // Run Auto-Update Detector asynchronously so initial screen renders instantaneously
       ClonerBridge.checkUpdates(checkRemote: true).then((upd) {
         if (!mounted) return;
         setState(() => _updateInfo = upd);
-        if (runAutoPipeline) {
+        if (runAutoPipeline && _autoUpdateClones) {
           _maybeTriggerAutoCloneUpdate(upd);
         }
       }).catchError((_) {});

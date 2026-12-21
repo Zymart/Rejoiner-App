@@ -30,24 +30,49 @@ object RobloxInspector {
 
     @Volatile
     private var rootShellAvailable: Boolean? = null
+    @Volatile
+    private var rootSuBinary: String = "su"
+
+    private val SU_CANDIDATES = listOf(
+        "su",
+        "/system/xbin/su",
+        "/system/bin/su",
+        "/sbin/su",
+        "/debug_ramdisk/su",
+        "/data/adb/ksu/bin/su",
+        "/data/adb/magisk/su"
+    )
 
     fun isRootAvailable(forceRecheck: Boolean = false): Boolean {
-        if (!forceRecheck && rootShellAvailable != null) return rootShellAvailable == true
-        val ok = runCatching {
-            val p = ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start()
-            val out = p.inputStream.bufferedReader().readText()
-            p.waitFor()
-            out.contains("uid=0")
-        }.getOrDefault(false)
-        rootShellAvailable = ok
-        return ok
+        if (!forceRecheck && rootShellAvailable == true) return true
+        for (bin in SU_CANDIDATES) {
+            if (bin.startsWith("/") && !File(bin).exists()) continue
+            val ok = runCatching {
+                val p = ProcessBuilder(bin, "-c", "id").redirectErrorStream(true).start()
+                val out = p.inputStream.bufferedReader().readText()
+                val done = p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+                if (!done) p.destroyForcibly()
+                done && out.contains("uid=0")
+            }.getOrDefault(false)
+            if (ok) {
+                rootSuBinary = bin
+                rootShellAvailable = true
+                return true
+            }
+        }
+        rootShellAvailable = false
+        return false
     }
 
-    fun execRoot(cmd: String): String {
+    fun execRoot(cmd: String, timeoutSec: Long = 35L): String {
+        val bin = if (rootShellAvailable == true) rootSuBinary else {
+            if (isRootAvailable()) rootSuBinary else "su"
+        }
         return runCatching {
-            val p = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
+            val p = ProcessBuilder(bin, "-c", cmd).redirectErrorStream(true).start()
             val out = p.inputStream.bufferedReader().readText()
-            p.waitFor()
+            val done = p.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+            if (!done) p.destroyForcibly()
             out.trim()
         }.getOrDefault("")
     }

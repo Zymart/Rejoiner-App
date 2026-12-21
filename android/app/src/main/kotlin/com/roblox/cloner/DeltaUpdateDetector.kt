@@ -102,14 +102,23 @@ object DeltaUpdateDetector {
                     .maxWithOrNull { a, b -> compareVersions(a, b) }
                     .orEmpty()
 
+                val installedIsAlreadyLatest = driveVer.isNotBlank() &&
+                    currentInstalledVer.isNotBlank() &&
+                    compareVersions(driveVer, currentInstalledVer) <= 0
+
                 val newerByVersion = driveVer.isNotBlank() && (refVer.isBlank() || compareVersions(driveVer, refVer) > 0)
-                val newerByDriveFileChange = (driveFileId.isNotBlank() && lastFileId.isNotBlank() && driveFileId != lastFileId) ||
-                    (driveFileName.isNotBlank() && lastName.isNotBlank() && !driveFileName.equals(lastName, ignoreCase = true)) ||
-                    (driveEtag.isNotBlank() && lastEtag.isNotBlank() && driveEtag != lastEtag) ||
-                    (driveSize > 0L && lastSize > 0L && driveSize != lastSize)
                 val neverDownloadedYet = bestLocalApkPath.isBlank() && clones.isEmpty()
 
-                driveUpdateAvailable = newerByVersion || newerByDriveFileChange || neverDownloadedYet
+                // Strictly compare versions when both installed clones and Drive APK have version names!
+                // Never trigger false "update available" from ETag/fileId/filename drift after app updates.
+                driveUpdateAvailable = when {
+                    installedIsAlreadyLatest -> false
+                    newerByVersion -> true
+                    neverDownloadedYet -> true
+                    driveVer.isBlank() -> (driveFileId.isNotBlank() && lastFileId.isNotBlank() && driveFileId != lastFileId) ||
+                        (driveSize > 0L && lastSize > 0L && driveSize != lastSize)
+                    else -> false
+                }
             } else {
                 driveError = probe.error
             }
