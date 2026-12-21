@@ -66,6 +66,9 @@ object RejoinerEngine {
         val targetGameName: String = "",
         val privateServerUrl: String = "",
         val perCloneTargets: Map<String, CloneTarget> = emptyMap(),
+        val selectedScript: String = "none", // "none" | "nousigi" | "buang" | "bigfroot" | "hinahub"
+        val scriptAutoExecute: Boolean = false,
+        val scriptKey: String = "",
         val autoStartOnBoot: Boolean = true,
         val autoTileOnLaunch: Boolean = true,
         val antiFreezeEnabled: Boolean = true,
@@ -87,6 +90,9 @@ object RejoinerEngine {
             val targetsObj = JSONObject()
             perCloneTargets.forEach { (k, v) -> targetsObj.put(k, v.toJson()) }
             put("perCloneTargets", targetsObj)
+            put("selectedScript", selectedScript)
+            put("scriptAutoExecute", scriptAutoExecute)
+            put("scriptKey", scriptKey)
             put("autoStartOnBoot", autoStartOnBoot)
             put("autoTileOnLaunch", autoTileOnLaunch)
             put("antiFreezeEnabled", antiFreezeEnabled)
@@ -107,6 +113,9 @@ object RejoinerEngine {
             "targetGameName" to targetGameName,
             "privateServerUrl" to privateServerUrl,
             "perCloneTargets" to perCloneTargets.mapValues { it.value.toMap() },
+            "selectedScript" to selectedScript,
+            "scriptAutoExecute" to scriptAutoExecute,
+            "scriptKey" to scriptKey,
             "autoStartOnBoot" to autoStartOnBoot,
             "autoTileOnLaunch" to autoTileOnLaunch,
             "antiFreezeEnabled" to antiFreezeEnabled,
@@ -139,6 +148,9 @@ object RejoinerEngine {
                     targetGameName = obj.optString("targetGameName", "").trim(),
                     privateServerUrl = obj.optString("privateServerUrl", "").trim(),
                     perCloneTargets = targetsMap,
+                    selectedScript = obj.optString("selectedScript", "none").trim().ifBlank { "none" },
+                    scriptAutoExecute = obj.optBoolean("scriptAutoExecute", false),
+                    scriptKey = obj.optString("scriptKey", "").replace(Regex("\\s+"), ""),
                     autoStartOnBoot = obj.optBoolean("autoStartOnBoot", true),
                     autoTileOnLaunch = obj.optBoolean("autoTileOnLaunch", true),
                     antiFreezeEnabled = obj.optBoolean("antiFreezeEnabled", true),
@@ -230,6 +242,9 @@ object RejoinerEngine {
             targetGameName = map["targetGameName"]?.toString()?.trim() ?: cur.targetGameName,
             privateServerUrl = map["privateServerUrl"]?.toString()?.trim() ?: cur.privateServerUrl,
             perCloneTargets = nextTargets,
+            selectedScript = map["selectedScript"]?.toString()?.trim()?.lowercase()?.ifBlank { "none" } ?: cur.selectedScript,
+            scriptAutoExecute = (map["scriptAutoExecute"] as? Boolean) ?: cur.scriptAutoExecute,
+            scriptKey = map["scriptKey"]?.toString()?.replace(Regex("\\s+"), "") ?: cur.scriptKey,
             autoStartOnBoot = (map["autoStartOnBoot"] as? Boolean) ?: cur.autoStartOnBoot,
             autoTileOnLaunch = (map["autoTileOnLaunch"] as? Boolean) ?: cur.autoTileOnLaunch,
             antiFreezeEnabled = (map["antiFreezeEnabled"] as? Boolean) ?: cur.antiFreezeEnabled,
@@ -247,6 +262,14 @@ object RejoinerEngine {
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_CONFIG_JSON, serialized).apply()
         LicenseManager.writeVaultField("rejoinerConfig", serialized)
+        runCatching {
+            DeltaHeartbeatManager.syncSelectedScript(
+                ctx.applicationContext,
+                cfg.selectedScript,
+                cfg.scriptAutoExecute,
+                cfg.scriptKey
+            )
+        }
 
         // Apply running interval changes cleanly without interrupting clones
         if (running.get()) {
@@ -329,7 +352,10 @@ object RejoinerEngine {
             }
         }
         persistRuntimeState(appCtx)
-        runCatching { DeltaHeartbeatManager.ensureScriptInstalled(appCtx) }
+        runCatching {
+            DeltaHeartbeatManager.ensureScriptInstalled(appCtx)
+            DeltaHeartbeatManager.syncSelectedScript(appCtx, cfg.selectedScript, cfg.scriptAutoExecute, cfg.scriptKey)
+        }
         RejoinerOverlayController.showOrUpdate(appCtx, paused.get())
         if (cfg.fpsOptimization && RobloxInspector.isRootAvailable()) {
             runCatching {

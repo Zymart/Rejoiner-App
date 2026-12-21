@@ -505,6 +505,9 @@ class RejoinerConfig {
   final String targetGameName;
   final String privateServerUrl;
   final Map<String, CloneTargetConfig> perCloneTargets;
+  final String selectedScript; // "none" | "nousigi" | "buang" | "bigfroot" | "hinahub"
+  final bool scriptAutoExecute;
+  final String scriptKey;
   final bool autoStartOnBoot;
   final bool autoTileOnLaunch;
   final bool antiFreezeEnabled;
@@ -524,6 +527,9 @@ class RejoinerConfig {
     this.targetGameName = '',
     this.privateServerUrl = '',
     this.perCloneTargets = const {},
+    this.selectedScript = 'none',
+    this.scriptAutoExecute = false,
+    this.scriptKey = '',
     this.autoStartOnBoot = true,
     this.autoTileOnLaunch = true,
     this.antiFreezeEnabled = true,
@@ -544,6 +550,9 @@ class RejoinerConfig {
     String? targetGameName,
     String? privateServerUrl,
     Map<String, CloneTargetConfig>? perCloneTargets,
+    String? selectedScript,
+    bool? scriptAutoExecute,
+    String? scriptKey,
     bool? autoStartOnBoot,
     bool? autoTileOnLaunch,
     bool? antiFreezeEnabled,
@@ -563,6 +572,9 @@ class RejoinerConfig {
       targetGameName: targetGameName ?? this.targetGameName,
       privateServerUrl: privateServerUrl ?? this.privateServerUrl,
       perCloneTargets: perCloneTargets ?? this.perCloneTargets,
+      selectedScript: selectedScript ?? this.selectedScript,
+      scriptAutoExecute: scriptAutoExecute ?? this.scriptAutoExecute,
+      scriptKey: scriptKey ?? this.scriptKey,
       autoStartOnBoot: autoStartOnBoot ?? this.autoStartOnBoot,
       autoTileOnLaunch: autoTileOnLaunch ?? this.autoTileOnLaunch,
       antiFreezeEnabled: antiFreezeEnabled ?? this.antiFreezeEnabled,
@@ -584,6 +596,9 @@ class RejoinerConfig {
         'targetGameName': targetGameName,
         'privateServerUrl': privateServerUrl,
         'perCloneTargets': perCloneTargets.map((k, v) => MapEntry(k, v.toMap())),
+        'selectedScript': selectedScript,
+        'scriptAutoExecute': scriptAutoExecute,
+        'scriptKey': scriptKey,
         'autoStartOnBoot': autoStartOnBoot,
         'autoTileOnLaunch': autoTileOnLaunch,
         'antiFreezeEnabled': antiFreezeEnabled,
@@ -615,6 +630,9 @@ class RejoinerConfig {
       targetGameName: m['targetGameName']?.toString() ?? '',
       privateServerUrl: m['privateServerUrl']?.toString() ?? '',
       perCloneTargets: targets,
+      selectedScript: m['selectedScript']?.toString() ?? 'none',
+      scriptAutoExecute: m['scriptAutoExecute'] == true,
+      scriptKey: m['scriptKey']?.toString() ?? '',
       autoStartOnBoot: m['autoStartOnBoot'] != false,
       autoTileOnLaunch: m['autoTileOnLaunch'] != false,
       antiFreezeEnabled: m['antiFreezeEnabled'] != false,

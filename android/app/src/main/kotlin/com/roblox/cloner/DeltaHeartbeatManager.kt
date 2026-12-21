@@ -13,6 +13,7 @@ object DeltaHeartbeatManager {
     private val AUTOEXEC_DIR = File("/storage/emulated/0/Delta/Autoexecute")
     private val WORKSPACE_DIR = File("/storage/emulated/0/Delta/Workspace")
     const val SCRIPT_NAME = "relife_heartbeat.lua"
+    const val USER_SCRIPT_NAME = "relife_selected_script.lua"
 
     private const val HEARTBEAT_LUA = """-- ReLife In-Game Heartbeat & Ping Monitor (single auto-managed script)
 if getgenv and getgenv()._ReLifeHeartbeatRunning then return end
@@ -116,6 +117,67 @@ end)
             val res = RobloxInspector.execRoot(
                 "cat '${staged.absolutePath}' > '/storage/emulated/0/Delta/Autoexecute/$SCRIPT_NAME' && " +
                     "chmod 644 '/storage/emulated/0/Delta/Autoexecute/$SCRIPT_NAME' && echo OK",
+                timeoutSec = 8L
+            )
+            staged.delete()
+            res.contains("OK")
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Syncs the user-chosen script loader into `/storage/emulated/0/Delta/Autoexecute/relife_selected_script.lua`
+     * ONLY when the folder already exists. Removes it if disabled or set to none/buang.
+     */
+    fun syncSelectedScript(
+        ctx: Context,
+        scriptId: String,
+        autoExecute: Boolean,
+        rawKey: String
+    ): Boolean {
+        val cleanKey = rawKey.replace(Regex("\\s+"), "").replace("\\", "").replace("\"", "")
+        val content: String? = if (!autoExecute) null else when (scriptId.lowercase()) {
+            "nousigi" -> "getgenv().Key = \"$cleanKey\"\nloadstring(game:HttpGet(\"https://nousigi.com/loader.lua\"))()\n"
+            "bigfroot" -> "loadstring(game:HttpGet(\"https://raw.githubusercontent.com/hanniii1/Loader/refs/heads/main/BFLoader.lua\"))()\n"
+            "hinahub" -> "getgenv().Key = \"$cleanKey\"\nloadstring(game:HttpGet(\"https://raw.githubusercontent.com/Threeeps/acc/refs/heads/main/HINAHUB\"))()\n"
+            else -> null // "none", "buang" (autoexecute not supported)
+        }
+
+        // Remove file if disabled
+        if (content == null) {
+            runCatching {
+                val f = File(AUTOEXEC_DIR, USER_SCRIPT_NAME)
+                if (f.exists()) f.delete()
+            }
+            if (RobloxInspector.isRootAvailable()) {
+                RobloxInspector.execRoot("rm -f '/storage/emulated/0/Delta/Autoexecute/$USER_SCRIPT_NAME' 2>/dev/null", timeoutSec = 5L)
+            }
+            return true
+        }
+
+        // Never create the Autoexecute folder if missing
+        if (AUTOEXEC_DIR.exists() && AUTOEXEC_DIR.isDirectory) {
+            val out = File(AUTOEXEC_DIR, USER_SCRIPT_NAME)
+            val ok = runCatching {
+                out.writeText(content)
+                true
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+
+        if (!RobloxInspector.isRootAvailable()) return false
+        val existsOut = RobloxInspector.execRoot(
+            "[ -d '/storage/emulated/0/Delta/Autoexecute' ] && echo EXISTS || echo MISSING",
+            timeoutSec = 5L
+        )
+        if (!existsOut.contains("EXISTS")) return false
+
+        val staged = File(ctx.cacheDir, USER_SCRIPT_NAME)
+        return runCatching {
+            staged.writeText(content)
+            staged.setReadable(true, false)
+            val res = RobloxInspector.execRoot(
+                "cat '${staged.absolutePath}' > '/storage/emulated/0/Delta/Autoexecute/$USER_SCRIPT_NAME' && " +
+                    "chmod 644 '/storage/emulated/0/Delta/Autoexecute/$USER_SCRIPT_NAME' && echo OK",
                 timeoutSec = 8L
             )
             staged.delete()

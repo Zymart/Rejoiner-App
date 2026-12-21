@@ -37,8 +37,6 @@ class ConfigureTab extends StatefulWidget {
 
 class _ConfigureTabState extends State<ConfigureTab> {
   late RejoinerConfig _cfg;
-  late TextEditingController _placeCtrl;
-  late TextEditingController _vipCtrl;
   late TextEditingController _webhookCtrl;
   late TextEditingController _driveCtrl;
   bool _saving = false;
@@ -48,8 +46,6 @@ class _ConfigureTabState extends State<ConfigureTab> {
   void initState() {
     super.initState();
     _cfg = widget.initialConfig;
-    _placeCtrl = TextEditingController(text: _cfg.targetPlaceId);
-    _vipCtrl = TextEditingController(text: _cfg.privateServerUrl);
     _webhookCtrl = TextEditingController(text: _cfg.webhookUrl);
     _driveCtrl = TextEditingController(text: widget.driveSourceUrl);
   }
@@ -61,10 +57,10 @@ class _ConfigureTabState extends State<ConfigureTab> {
       _driveCtrl.text = widget.driveSourceUrl;
     }
     if (oldWidget.initialConfig.targetPlaceId != widget.initialConfig.targetPlaceId ||
-        oldWidget.initialConfig.gameMode != widget.initialConfig.gameMode) {
+        oldWidget.initialConfig.gameMode != widget.initialConfig.gameMode ||
+        oldWidget.initialConfig.selectedScript != widget.initialConfig.selectedScript ||
+        oldWidget.initialConfig.scriptAutoExecute != widget.initialConfig.scriptAutoExecute) {
       _cfg = widget.initialConfig;
-      _placeCtrl.text = _cfg.targetPlaceId;
-      _vipCtrl.text = _cfg.privateServerUrl;
     }
   }
 
@@ -75,8 +71,6 @@ class _ConfigureTabState extends State<ConfigureTab> {
       backgroundColor: Colors.transparent,
       builder: (_) => SetupRejoinerSheet(
         initialConfig: _cfg.copyWith(
-          targetPlaceId: _placeCtrl.text.trim(),
-          privateServerUrl: _vipCtrl.text.trim(),
           webhookUrl: _webhookCtrl.text.trim(),
         ),
         clones: widget.clones,
@@ -84,18 +78,12 @@ class _ConfigureTabState extends State<ConfigureTab> {
       ),
     );
     if (result == null || !mounted) return;
-    setState(() {
-      _cfg = result;
-      _placeCtrl.text = result.targetPlaceId;
-      _vipCtrl.text = result.privateServerUrl;
-    });
+    setState(() => _cfg = result);
     await widget.onSetupSaveAndStart(result);
   }
 
   @override
   void dispose() {
-    _placeCtrl.dispose();
-    _vipCtrl.dispose();
     _webhookCtrl.dispose();
     _driveCtrl.dispose();
     super.dispose();
@@ -106,8 +94,6 @@ class _ConfigureTabState extends State<ConfigureTab> {
     setState(() => _saving = true);
     try {
       final next = _cfg.copyWith(
-        targetPlaceId: _placeCtrl.text.trim(),
-        privateServerUrl: _vipCtrl.text.trim(),
         webhookUrl: _webhookCtrl.text.trim(),
       );
       await widget.onSave(next, _driveCtrl.text.trim());
@@ -117,12 +103,20 @@ class _ConfigureTabState extends State<ConfigureTab> {
     }
   }
 
+  String _setupSummaryText() {
+    final gamePart = _cfg.gameMode == 'different'
+        ? 'Per-clone games (${widget.clones.length})'
+        : (_cfg.targetGameName.isNotEmpty
+            ? _cfg.targetGameName
+            : (_cfg.targetPlaceId.isNotEmpty ? 'Place ${_cfg.targetPlaceId}' : 'Pick game'));
+    final scriptPart = _cfg.selectedScript == 'none'
+        ? ''
+        : ' • ${_cfg.selectedScript.toUpperCase()}${_cfg.scriptAutoExecute ? " (AutoExec)" : ""}';
+    return '$gamePart$scriptPart';
+  }
+
   @override
   Widget build(BuildContext context) {
-    final matchingPreset = kFamousGames.any((g) => g.placeId == _placeCtrl.text.trim())
-        ? _placeCtrl.text.trim()
-        : null;
-
     return ListView(
       padding: const EdgeInsets.fromLTRB(18, 18, 18, 44),
       children: [
@@ -175,13 +169,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            _cfg.gameMode == 'different'
-                                ? 'Per-clone games (${widget.clones.length} clone(s)) • Tap to configure'
-                                : (_cfg.targetGameName.isNotEmpty
-                                    ? 'Same game: ${_cfg.targetGameName}'
-                                    : (_cfg.targetPlaceId.isNotEmpty
-                                        ? 'Same Place ID: ${_cfg.targetPlaceId}'
-                                        : 'Choose Same or Different games for each clone')),
+                            _setupSummaryText(),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -201,62 +189,6 @@ class _ConfigureTabState extends State<ConfigureTab> {
           ),
         ),
         const SizedBox(height: 16),
-        _sectionCard(
-          icon: Icons.sports_esports_rounded,
-          title: 'TARGET GAME & SERVER',
-          accent: CyberColors.cyan,
-          children: [
-            DropdownButtonFormField<String>(
-              value: matchingPreset,
-              isExpanded: true,
-              dropdownColor: CyberColors.surfaceElevated,
-              decoration: const InputDecoration(
-                labelText: 'Game Preset',
-                prefixIcon: Icon(Icons.gamepad_rounded, color: CyberColors.cyan, size: 19),
-              ),
-              hint: const Text('Custom Place ID', style: TextStyle(color: CyberColors.textMuted, fontSize: 13)),
-              items: kFamousGames
-                  .map(
-                    (g) => DropdownMenuItem<String>(
-                      value: g.placeId,
-                      child: Text(
-                        g.placeId.isEmpty ? g.name : '${g.name} (${g.placeId})',
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: CyberColors.textPrimary, fontSize: 13),
-                      ),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (val) {
-                if (val == null) return;
-                setState(() => _placeCtrl.text = val);
-              },
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _placeCtrl,
-              keyboardType: TextInputType.number,
-              style: const TextStyle(color: CyberColors.textPrimary, fontFamily: 'monospace', fontSize: 13),
-              decoration: const InputDecoration(
-                labelText: 'Place ID (leave empty for Auto)',
-                hintText: 'e.g. 2753915549',
-                prefixIcon: Icon(Icons.tag_rounded, color: CyberColors.textMuted, size: 19),
-              ),
-              onChanged: (_) => setState(() {}),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _vipCtrl,
-              style: const TextStyle(color: CyberColors.textPrimary, fontFamily: 'monospace', fontSize: 12),
-              decoration: const InputDecoration(
-                labelText: 'Private Server / VIP Link (Optional)',
-                hintText: 'https://www.roblox.com/share?code=...',
-                prefixIcon: Icon(Icons.link_rounded, color: CyberColors.textMuted, size: 19),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 14),
         _sectionCard(
           icon: Icons.shield_rounded,
           title: 'REJOINER PROTECTION & TIMING',
