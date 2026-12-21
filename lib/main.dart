@@ -1,8 +1,5 @@
 import 'package:flutter/material.dart';
 import 'models/clone_models.dart';
-import 'screens/fleet_screen.dart';
-import 'screens/studio_screen.dart';
-import 'screens/tools_screen.dart';
 import 'services/cloner_bridge.dart';
 import 'theme/cyber_theme.dart';
 import 'widgets/cyber_chrome.dart';
@@ -21,57 +18,56 @@ class DeltaClonerApp extends StatelessWidget {
       title: 'Delta Cloner',
       debugShowCheckedModeBanner: false,
       theme: buildCyberTheme(),
-      home: const ClonerHomeShell(),
+      home: const ClonerHomeScreen(),
     );
   }
 }
 
-class ClonerHomeShell extends StatefulWidget {
-  const ClonerHomeShell({super.key});
+class ClonerHomeScreen extends StatefulWidget {
+  const ClonerHomeScreen({super.key});
 
   @override
-  State<ClonerHomeShell> createState() => _ClonerHomeShellState();
+  State<ClonerHomeScreen> createState() => _ClonerHomeScreenState();
 }
 
-class _ClonerHomeShellState extends State<ClonerHomeShell> {
-  int _tabIndex = 0;
+class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
   bool _loading = true;
+  bool _cloning = false;
   SystemReadiness? _readiness;
-  List<SourceApkInfo> _installedSources = const [];
-  List<SourceApkInfo> _storageApks = const [];
   List<InstalledClone> _clones = const [];
+
+  int _cloneDone = 0;
+  int _cloneTotal = 0;
+  int _stepPercent = 0;
+  String _statusText = '';
 
   @override
   void initState() {
     super.initState();
-    _refreshAll();
+    _refresh();
   }
 
-  Future<void> _refreshAll() async {
+  Future<void> _refresh() async {
     setState(() => _loading = true);
     try {
       final results = await Future.wait([
         ClonerBridge.getSystemReadiness(),
-        ClonerBridge.scanInstalledSources(),
-        ClonerBridge.scanStorageApks(),
         ClonerBridge.listInstalledClones(),
       ]);
       if (!mounted) return;
       setState(() {
         _readiness = results[0] as SystemReadiness;
-        _installedSources = results[1] as List<SourceApkInfo>;
-        _storageApks = results[2] as List<SourceApkInfo>;
-        _clones = results[3] as List<InstalledClone>;
+        _clones = results[1] as List<InstalledClone>;
         _loading = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() => _loading = false);
-      _showSnack('Scan warning: $e', error: true);
+      _snack('Load error: $e', error: true);
     }
   }
 
-  void _showSnack(String msg, {bool error = false}) {
+  void _snack(String msg, {bool error = false}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -91,88 +87,193 @@ class _ClonerHomeShellState extends State<ClonerHomeShell> {
       );
   }
 
+  Future<void> _onCloneAppPressed() async {
+    if (_cloning) return;
+    setState(() => _loading = true);
+    List<SourceApkInfo> installed = const [];
+    List<SourceApkInfo> storage = const [];
+    try {
+      final res = await Future.wait([
+        ClonerBridge.scanInstalledSources(),
+        ClonerBridge.scanStorageApks(),
+      ]);
+      installed = res[0];
+      storage = res[1];
+    } catch (e) {
+      if (mounted) _snack('Scan error: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+    if (!mounted) return;
+
+    final chosenApp = await showModalBottomSheet<SourceApkInfo>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => _PickAppSheet(installed: installed, storageApks: storage),
+    );
+    if (chosenApp == null || !mounted) return;
+
+    final count = await showModalBottomSheet<int>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => _PickCountSheet(app: chosenApp),
+    );
+    if (count == null || count < 1 || count > 9 || !mounted) return;
+
+    await _runCloningBatch(chosenApp, count);
+  }
+
+  Future<void> _runCloningBatch(SourceApkInfo app, int count) async {
+    final existingPkgs = _clones.map((c) => c.pkg).toSet();
+    final freeSlots = <int>[];
+    for (int s = 1; s <= 9; s++) {
+      final pkg = targetPackageForSlot(app.pkg, s);
+      if (!existingPkgs.contains(pkg)) {
+        freeSlots.add(s);
+      }
+    }
+    final slotsToBuild = <int>[];
+    for (int i = 0; i < count; i++) {
+      slotsToBuild.add(i < freeSlots.length ? freeSlots[i] : (i + 1));
+    }
+
+    setState(() {
+      _cloning = true;
+      _cloneDone = 0;
+      _cloneTotal = slotsToBuild.length;
+      _stepPercent = 0;
+      _statusText = 'Preparing to clone ${app.label} ($count)...';
+    });
+
+    final sub = ClonerBridge.progressStream().listen((ev) {
+      if (!mounted) return;
+      setState(() {
+        _stepPercent = ev.percent;
+        _statusText = ev.detail;
+      });
+    });
+
+    int okCount = 0;
+    String lastErr = '';
+    try {
+      for (int i = 0; i < slotsToBuild.length; i++) {
+        final slotNum = slotsToBuild[i];
+        final targetPkg = targetPackageForSlot(app.pkg, slotNum);
+        final color = CyberColors.slotPalette[(slotNum - 1) % CyberColors.slotPalette.length];
+        final cloneLabel = '${app.label} $slotNum';
+
+        if (!mounted) break;
+        setState(() {
+          _cloneDone = i;
+          _stepPercent = 5;
+          _statusText = 'Cloning ${i + 1}/${slotsToBuild.length}: $cloneLabel';
+        });
+
+        final res = await ClonerBridge.cloneApk(
+          CloneBuildRequest(
+            sourceType: app.sourceType,
+            sourceValue: app.sourceValue,
+            targetPkg: targetPkg,
+            cloneLabel: cloneLabel,
+            slotNumber: slotNum,
+            floatingEnabled: app.pkg.startsWith('com.roblox.') || app.isDelta,
+            spoofIdentity: true,
+            keepAwake: true,
+            badgeColorArgb: color.toARGB32(),
+            tileIndex: (slotNum - 1).clamp(0, slotsToBuild.length - 1),
+            tileTotal: slotsToBuild.length.clamp(1, 6),
+            autoInstall: true,
+          ),
+        );
+
+        if (res.ok) {
+          okCount++;
+        } else {
+          lastErr = res.message;
+        }
+      }
+    } finally {
+      await sub.cancel();
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _cloning = false;
+      _cloneDone = slotsToBuild.length;
+      _stepPercent = 100;
+      _statusText = okCount == slotsToBuild.length
+          ? 'Done! Cloned $okCount/${slotsToBuild.length} app(s).'
+          : 'Cloned $okCount/${slotsToBuild.length}. Error: $lastErr';
+    });
+
+    _snack(
+      okCount > 0
+          ? 'Cloned $okCount/${slotsToBuild.length} slot(s)!'
+          : 'Clone failed: $lastErr',
+      error: okCount == 0,
+    );
+    _refresh();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final allSources = [..._installedSources, ..._storageApks];
-    final pages = [
-      FleetScreen(
-        readiness: _readiness,
-        clones: _clones,
-        loading: _loading,
-        onRefresh: _refreshAll,
-        onOpenStudio: () => setState(() => _tabIndex = 1),
-        onSnack: _showSnack,
-      ),
-      StudioScreen(
-        installedSources: _installedSources,
-        storageApks: _storageApks,
-        existingClones: _clones,
-        onCloneCompleted: () async {
-          await _refreshAll();
-          if (mounted) setState(() => _tabIndex = 0);
-        },
-        onSnack: _showSnack,
-      ),
-      ToolsScreen(
-        readiness: _readiness,
-        sources: allSources,
-        clones: _clones,
-        onRefresh: _refreshAll,
-        onSnack: _showSnack,
-      ),
-    ];
-
+    final r = _readiness;
     return CyberGridBackground(
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: AppBar(
           backgroundColor: CyberColors.surface.withValues(alpha: 0.90),
           elevation: 0,
-          titleSpacing: 16,
           title: Row(
             children: [
               Container(
-                width: 30,
-                height: 30,
+                width: 28,
+                height: 28,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(8),
                   gradient: const LinearGradient(colors: [CyberColors.cyan, CyberColors.violet]),
                 ),
                 alignment: Alignment.center,
-                child: const Icon(Icons.bolt_rounded, color: CyberColors.bg, size: 19),
+                child: const Icon(Icons.bolt_rounded, color: CyberColors.bg, size: 18),
               ),
               const SizedBox(width: 10),
-              const Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'DELTA CLONER',
-                    style: TextStyle(
-                      color: CyberColors.textPrimary,
-                      fontWeight: FontWeight.w900,
-                      fontSize: 15,
-                      letterSpacing: 1.1,
-                    ),
-                  ),
-                  Text(
-                    'ROBLOX MULTI-INSTANCE ENGINE',
-                    style: TextStyle(
-                      color: CyberColors.cyan,
-                      fontSize: 9,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 1.0,
-                    ),
-                  ),
-                ],
+              const Text(
+                'DELTA CLONER',
+                style: TextStyle(
+                  color: CyberColors.textPrimary,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 15,
+                  letterSpacing: 1.1,
+                ),
               ),
             ],
           ),
           actions: [
+            if (r != null) ...[
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: GestureDetector(
+                  onTap: () async {
+                    if (!r.overlay) await ClonerBridge.requestOverlayPermission();
+                    await ClonerBridge.grantRootPermissions();
+                    _refresh();
+                  },
+                  child: Center(
+                    child: CyberTag(
+                      text: r.root ? 'ROOT SU' : (r.overlay ? 'READY' : 'ALLOW OVERLAY'),
+                      color: r.root ? CyberColors.emerald : (r.overlay ? CyberColors.cyan : CyberColors.amber),
+                    ),
+                  ),
+                ),
+              ),
+            ],
             IconButton(
-              onPressed: _loading ? null : _refreshAll,
+              onPressed: (_loading || _cloning) ? null : _refresh,
               icon: _loading
                   ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: CyberColors.cyan))
-                  : const Icon(Icons.sync_rounded, color: CyberColors.cyan),
+                  : const Icon(Icons.refresh_rounded, color: CyberColors.cyan),
             ),
           ],
           bottom: PreferredSize(
@@ -180,45 +281,435 @@ class _ClonerHomeShellState extends State<ClonerHomeShell> {
             child: Container(height: 1, color: CyberColors.border),
           ),
         ),
-        body: IndexedStack(index: _tabIndex, children: pages),
-        floatingActionButton: _tabIndex == 0
-            ? FloatingActionButton.extended(
-                onPressed: () => setState(() => _tabIndex = 1),
-                backgroundColor: CyberColors.cyan,
-                foregroundColor: CyberColors.bg,
-                icon: const Icon(Icons.add_box_rounded),
-                label: const Text('New Clone', style: TextStyle(fontWeight: FontWeight.w900)),
+        body: ListView(
+          padding: const EdgeInsets.fromLTRB(18, 22, 18, 40),
+          children: [
+            _buildHeroCloneButton(),
+            if (_cloning || _statusText.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              _buildProgressCard(),
+            ],
+            const SizedBox(height: 24),
+            Row(
+              children: [
+                const Text(
+                  'CLONED APPS',
+                  style: TextStyle(
+                    color: CyberColors.textSecondary,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.2,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                CyberTag(text: '${_clones.length}', color: CyberColors.cyan),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (_clones.isEmpty && !_loading)
+              Container(
+                padding: const EdgeInsets.all(22),
+                decoration: BoxDecoration(
+                  color: CyberColors.surface,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: CyberColors.border),
+                ),
+                child: const Text(
+                  'No cloned apps yet.\nTap Clone App above, pick Roblox / Delta (or any app), choose 1–9 clones, and press Clone.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: CyberColors.textSecondary, fontSize: 12.5, height: 1.5),
+                ),
               )
-            : null,
-        bottomNavigationBar: Container(
-          decoration: const BoxDecoration(
-            color: CyberColors.surface,
-            border: Border(top: BorderSide(color: CyberColors.border, width: 1)),
+            else
+              ..._clones.map(_buildCloneRow),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeroCloneButton() {
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [CyberColors.cyan, CyberColors.violet],
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: CyberColors.cyan.withValues(alpha: 0.25),
+            blurRadius: 22,
+            offset: const Offset(0, 8),
           ),
-          child: NavigationBar(
-            backgroundColor: Colors.transparent,
-            indicatorColor: CyberColors.cyan.withValues(alpha: 0.16),
-            selectedIndex: _tabIndex,
-            onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
-            destinations: const [
-              NavigationDestination(
-                icon: Icon(Icons.dashboard_outlined, color: CyberColors.textSecondary),
-                selectedIcon: Icon(Icons.dashboard_rounded, color: CyberColors.cyan),
-                label: 'Fleet Deck',
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: (_cloning || _loading) ? null : _onCloneAppPressed,
+          borderRadius: BorderRadius.circular(20),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 22, horizontal: 20),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (_cloning)
+                  const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2.8, color: CyberColors.bg))
+                else
+                  const Icon(Icons.copy_all_rounded, color: CyberColors.bg, size: 28),
+                const SizedBox(width: 12),
+                Text(
+                  _cloning ? 'CLONING APPS...' : 'CLONE APP',
+                  style: const TextStyle(
+                    color: CyberColors.bg,
+                    fontSize: 19,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 1.1,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildProgressCard() {
+    final overall = _cloneTotal > 0 ? ((_cloneDone + (_stepPercent / 100.0)) / _cloneTotal).clamp(0.0, 1.0) : (_stepPercent / 100.0);
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: CyberColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: _cloning ? CyberColors.cyan : CyberColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  _statusText,
+                  style: const TextStyle(color: CyberColors.textPrimary, fontSize: 12.5, fontWeight: FontWeight.w600),
+                ),
               ),
-              NavigationDestination(
-                icon: Icon(Icons.build_circle_outlined, color: CyberColors.textSecondary),
-                selectedIcon: Icon(Icons.build_circle_rounded, color: CyberColors.cyan),
-                label: 'Cloner Studio',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.grid_view_outlined, color: CyberColors.textSecondary),
-                selectedIcon: Icon(Icons.grid_view_rounded, color: CyberColors.cyan),
-                label: 'Grid & Tools',
+              Text(
+                '${(overall * 100).round()}%',
+                style: const TextStyle(color: CyberColors.cyan, fontWeight: FontWeight.w900, fontFamily: 'monospace'),
               ),
             ],
           ),
-        ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: LinearProgressIndicator(
+              value: overall,
+              minHeight: 8,
+              backgroundColor: CyberColors.surfaceElevated,
+              valueColor: const AlwaysStoppedAnimation<Color>(CyberColors.cyan),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCloneRow(InstalledClone c) {
+    final color = CyberColors.slotPalette[(c.slotNumber - 1).clamp(0, CyberColors.slotPalette.length - 1)];
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: CyberColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: c.isRunning ? CyberColors.emerald.withValues(alpha: 0.6) : CyberColors.border),
+      ),
+      child: Row(
+        children: [
+          BadgedCloneIcon(
+            iconBytes: c.iconBytes,
+            slotNumber: c.slotNumber,
+            badgeColor: color,
+            size: 48,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  c.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: CyberColors.textPrimary, fontWeight: FontWeight.w800, fontSize: 14),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${c.pkg}${c.isRunning ? " • ${c.ramMb}MB" : ""}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: c.isRunning ? CyberColors.emerald : CyberColors.textSecondary,
+                    fontSize: 11,
+                    fontFamily: 'monospace',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Launch',
+            onPressed: () async {
+              await ClonerBridge.launchClone(c.pkg);
+              _refresh();
+            },
+            icon: Icon(Icons.play_circle_fill_rounded, color: color, size: 30),
+          ),
+          IconButton(
+            tooltip: 'Uninstall',
+            onPressed: () async {
+              await ClonerBridge.uninstallClone(c.pkg);
+              _refresh();
+            },
+            icon: const Icon(Icons.delete_outline_rounded, color: CyberColors.crimson, size: 22),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PickAppSheet extends StatefulWidget {
+  final List<SourceApkInfo> installed;
+  final List<SourceApkInfo> storageApks;
+
+  const _PickAppSheet({required this.installed, required this.storageApks});
+
+  @override
+  State<_PickAppSheet> createState() => _PickAppSheetState();
+}
+
+class _PickAppSheetState extends State<_PickAppSheet> {
+  String _query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _query.trim().toLowerCase();
+    final combined = [...widget.installed, ...widget.storageApks].where((a) {
+      if (q.isEmpty) return true;
+      return a.label.toLowerCase().contains(q) || a.pkg.toLowerCase().contains(q);
+    }).toList();
+
+    return Container(
+      height: MediaQuery.of(context).size.height * 0.78,
+      decoration: const BoxDecoration(
+        color: CyberColors.surface,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        border: Border(top: BorderSide(color: CyberColors.cyan, width: 1.3)),
+      ),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+      child: Column(
+        children: [
+          Container(
+            width: 40,
+            height: 4,
+            decoration: BoxDecoration(color: CyberColors.border, borderRadius: BorderRadius.circular(4)),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              const Text(
+                'Choose App to Clone',
+                style: TextStyle(color: CyberColors.textPrimary, fontSize: 17, fontWeight: FontWeight.w900),
+              ),
+              const Spacer(),
+              TextButton.icon(
+                onPressed: () async {
+                  final picked = await ClonerBridge.pickApkFile();
+                  if (picked != null && context.mounted) {
+                    Navigator.pop(context, picked);
+                  }
+                },
+                icon: const Icon(Icons.folder_open_rounded, size: 17, color: CyberColors.cyan),
+                label: const Text('Pick .APK', style: TextStyle(color: CyberColors.cyan, fontWeight: FontWeight.w700)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            onChanged: (v) => setState(() => _query = v),
+            style: const TextStyle(color: CyberColors.textPrimary, fontSize: 13.5),
+            decoration: const InputDecoration(
+              hintText: 'Search Roblox, Delta, or package name...',
+              prefixIcon: Icon(Icons.search_rounded, color: CyberColors.textMuted),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Expanded(
+            child: combined.isEmpty
+                ? const Center(
+                    child: Text('No matching apps found.', style: TextStyle(color: CyberColors.textMuted)),
+                  )
+                : ListView.builder(
+                    itemCount: combined.length,
+                    itemBuilder: (_, i) {
+                      final app = combined[i];
+                      return ListTile(
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        leading: BadgedCloneIcon(
+                          iconBytes: app.iconBytes,
+                          slotNumber: 1,
+                          badgeColor: app.isDelta ? CyberColors.cyan : CyberColors.violet,
+                          size: 44,
+                        ),
+                        title: Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                app.label,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(color: CyberColors.textPrimary, fontWeight: FontWeight.w700, fontSize: 14),
+                              ),
+                            ),
+                            if (app.isDelta) ...[
+                              const SizedBox(width: 6),
+                              const CyberTag(text: 'DELTA', color: CyberColors.cyan),
+                            ],
+                          ],
+                        ),
+                        subtitle: Text(
+                          '${app.pkg}${app.versionName.isNotEmpty ? " • v${app.versionName}" : ""}',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: CyberColors.textMuted, fontSize: 11, fontFamily: 'monospace'),
+                        ),
+                        trailing: const Icon(Icons.chevron_right_rounded, color: CyberColors.cyan),
+                        onTap: () => Navigator.pop(context, app),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PickCountSheet extends StatefulWidget {
+  final SourceApkInfo app;
+  const _PickCountSheet({required this.app});
+
+  @override
+  State<_PickCountSheet> createState() => _PickCountSheetState();
+}
+
+class _PickCountSheetState extends State<_PickCountSheet> {
+  int _selected = 1;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: const BoxDecoration(
+        color: CyberColors.surface,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        border: Border(top: BorderSide(color: CyberColors.cyan, width: 1.3)),
+      ),
+      padding: EdgeInsets.fromLTRB(18, 14, 18, 18 + MediaQuery.of(context).viewInsets.bottom),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 40,
+            height: 4,
+            decoration: BoxDecoration(color: CyberColors.border, borderRadius: BorderRadius.circular(4)),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              BadgedCloneIcon(
+                iconBytes: widget.app.iconBytes,
+                slotNumber: _selected,
+                badgeColor: CyberColors.cyan,
+                size: 48,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      widget.app.label,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: CyberColors.textPrimary, fontWeight: FontWeight.w800, fontSize: 15),
+                    ),
+                    Text(
+                      'How many clones? (Max 9)',
+                      style: const TextStyle(color: CyberColors.cyan, fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          GridView.count(
+            shrinkWrap: true,
+            crossAxisCount: 3,
+            mainAxisSpacing: 10,
+            crossAxisSpacing: 10,
+            childAspectRatio: 2.1,
+            physics: const NeverScrollableScrollPhysics(),
+            children: List.generate(9, (idx) {
+              final num = idx + 1;
+              final active = _selected == num;
+              return Material(
+                color: active ? CyberColors.cyan : CyberColors.surfaceElevated,
+                borderRadius: BorderRadius.circular(12),
+                child: InkWell(
+                  onTap: () => setState(() => _selected = num),
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: active ? CyberColors.cyan : CyberColors.border, width: 1.4),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      '$num',
+                      style: TextStyle(
+                        color: active ? CyberColors.bg : CyberColors.textPrimary,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ),
+          const SizedBox(height: 18),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              onPressed: () => Navigator.pop(context, _selected),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: CyberColors.cyan,
+                foregroundColor: CyberColors.bg,
+                padding: const EdgeInsets.symmetric(vertical: 15),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              ),
+              icon: const Icon(Icons.check_circle_rounded, size: 20),
+              label: Text(
+                'ENTER • CLONE $_selected ${_selected == 1 ? "APP" : "APPS"}',
+                style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14.5, letterSpacing: 0.7),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

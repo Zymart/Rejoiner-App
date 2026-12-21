@@ -5,12 +5,11 @@ import 'package:delta_cloner/widgets/cyber_chrome.dart';
 import 'package:delta_cloner/theme/cyber_theme.dart';
 
 void main() {
-  test('Slot presets map cleanly to com.roblox.clienv..clienu', () {
-    expect(kRobloxSlotPresets.length, 6);
-    expect(kRobloxSlotPresets.first.fullPkg, 'com.roblox.clienv');
-    expect(kRobloxSlotPresets[1].fullPkg, 'com.roblox.clienw');
-    expect(kRobloxSlotPresets[2].fullPkg, 'com.roblox.clienx');
-    expect(kRobloxSlotPresets[3].fullPkg, 'com.roblox.clieny');
+  test('Slot presets support 1 to 9 clones cleanly', () {
+    expect(kRobloxSlotPresets.length, 9);
+    expect(targetPackageForSlot('com.roblox.client', 1), 'com.roblox.clienv');
+    expect(targetPackageForSlot('com.roblox.client', 9), 'com.roblox.cliens');
+    expect(targetPackageForSlot('com.example.app', 2), 'com.example.app.clone2');
   });
 
   testWidgets('BadgedCloneIcon renders slot badge number', (WidgetTester tester) async {

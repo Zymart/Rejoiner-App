@@ -9,9 +9,11 @@ import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import com.android.apksig.ApkSigner
 import java.io.*
-import java.security.KeyStore
+import java.security.KeyFactory
 import java.security.PrivateKey
+import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import java.security.spec.PKCS8EncodedKeySpec
 import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
@@ -373,15 +375,14 @@ object ApkClonerEngine {
     }
 
     private fun signApkWithBundledKeystore(ctx: Context, unsignedApk: File, outApk: File) {
-        val ks = KeyStore.getInstance("PKCS12")
-        ctx.assets.open("cloner_key.p12").use { inp ->
-            ks.load(inp, "cloner123".toCharArray())
-        }
-        val alias = ks.aliases().nextElement()
-        val privKey = ks.getKey(alias, "cloner123".toCharArray()) as PrivateKey
-        val chain = ks.getCertificateChain(alias).map { it as X509Certificate }
+        val keyBytes = ctx.assets.open("cloner_key.pk8").use { it.readBytes() }
+        val certBytes = ctx.assets.open("cloner_cert.der").use { it.readBytes() }
 
-        val signerConfig = ApkSigner.SignerConfig.Builder("RobloxCloner", privKey, chain).build()
+        val privKey: PrivateKey = KeyFactory.getInstance("RSA").generatePrivate(PKCS8EncodedKeySpec(keyBytes))
+        val cert = CertificateFactory.getInstance("X.509")
+            .generateCertificate(ByteArrayInputStream(certBytes)) as X509Certificate
+
+        val signerConfig = ApkSigner.SignerConfig.Builder("RobloxCloner", privKey, listOf(cert)).build()
         ApkSigner.Builder(listOf(signerConfig))
             .setInputApk(unsignedApk)
             .setOutputApk(outApk)

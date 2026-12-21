@@ -6,6 +6,8 @@ build/
 android/.gradle/
 android/local.properties
 android/app/src/main/assets/clone_runtime.dex
+android/app/src/main/assets/cloner_key.*
+android/app/src/main/assets/cloner_cert.*
 *.apk
 *.aab
 *.iml

@@ -126,28 +126,41 @@ tasks.register("buildCloneRuntimeDex") {
         outDexFile.bytes = builtClassesDex.bytes
         println("Built clone_runtime.dex (" + outDexFile.length() + " bytes) via " + btVerDir.name)
 
-        // Ensure cloner_key.p12 exists for on-device v1/v2/v3 APK signing
-        def p12File = new File(outAssetsDir, "cloner_key.p12")
-        if (!p12File.exists()) {
-            def kt = new File(javaHome, "bin/" + (isWin ? "keytool.exe" : "keytool"))
-            def ktCmd = [
-                kt.exists() ? kt.absolutePath : "keytool",
-                "-genkeypair", "-v",
-                "-keystore", p12File.absolutePath,
-                "-storetype", "PKCS12",
-                "-storepass", "cloner123",
-                "-keypass", "cloner123",
-                "-alias", "robloxcloner",
-                "-keyalg", "RSA",
-                "-keysize", "2048",
-                "-validity", "10950",
-                "-dname", "CN=Delta Cloner, OU=Roblox, O=DeltaCloner, L=Cyber, C=US"
-            ]
-            def ktProc = new ProcessBuilder(ktCmd).redirectErrorStream(true).start()
-            def ktOut = ktProc.inputStream.text
-            if (ktProc.waitFor() != 0) {
-                throw new GradleException("keytool failed: " + ktOut)
+        // Ensure cloner_key.pk8 + cloner_cert.der exist for universal on-device v1/v2/v3 signing (zero PBE/SecretKeyFactory OID issues on older Android!)
+        def p12File = new File(layout.buildDirectory.dir("tmp/cloner_keystore").get().asFile, "cloner_key.p12")
+        def pk8File = new File(outAssetsDir, "cloner_key.pk8")
+        def certFile = new File(outAssetsDir, "cloner_cert.der")
+        if (!pk8File.exists() || !certFile.exists()) {
+            p12File.parentFile.mkdirs()
+            if (!p12File.exists()) {
+                def kt = new File(javaHome, "bin/" + (isWin ? "keytool.exe" : "keytool"))
+                def ktCmd = [
+                    kt.exists() ? kt.absolutePath : "keytool",
+                    "-genkeypair", "-v",
+                    "-keystore", p12File.absolutePath,
+                    "-storetype", "PKCS12",
+                    "-storepass", "cloner123",
+                    "-keypass", "cloner123",
+                    "-alias", "robloxcloner",
+                    "-keyalg", "RSA",
+                    "-keysize", "2048",
+                    "-validity", "10950",
+                    "-dname", "CN=Delta Cloner, OU=Roblox, O=DeltaCloner, L=Cyber, C=US"
+                ]
+                def ktProc = new ProcessBuilder(ktCmd).redirectErrorStream(true).start()
+                def ktOut = ktProc.inputStream.text
+                if (ktProc.waitFor() != 0) {
+                    throw new GradleException("keytool failed: " + ktOut)
+                }
             }
+            def ks = java.security.KeyStore.getInstance("PKCS12")
+            p12File.withInputStream { ks.load(it, "cloner123".toCharArray()) }
+            def alias = ks.aliases().nextElement()
+            def privKey = ks.getKey(alias, "cloner123".toCharArray())
+            def cert = ks.getCertificate(alias)
+            pk8File.bytes = privKey.encoded
+            certFile.bytes = cert.encoded
+            println("Exported universal cloner_key.pk8 (" + pk8File.length() + "B) & cloner_cert.der (" + certFile.length() + "B)")
         }
     }
 }

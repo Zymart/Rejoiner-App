@@ -59,21 +59,27 @@ object RobloxInspector {
 
         for (pi in pkgs) {
             val pkg = pi.packageName ?: continue
-            val isRoblox = pkg == "com.roblox.client" ||
-                pkg.startsWith("com.roblox.") ||
-                (pi.applicationInfo?.loadLabel(pm)?.toString()?.contains("roblox", ignoreCase = true) == true) ||
-                (pi.applicationInfo?.loadLabel(pm)?.toString()?.contains("rolbox", ignoreCase = true) == true) ||
-                (pi.applicationInfo?.loadLabel(pm)?.toString()?.contains("delta", ignoreCase = true) == true)
-            if (!isRoblox || pkg == ctx.packageName) continue
-
+            if (pkg == ctx.packageName) continue
             val ai = pi.applicationInfo ?: continue
-            val apkFile = File(ai.sourceDir)
             val meta = ai.metaData
             val isClonedByUs = meta?.containsKey("com.robloxcloner.slot_number") == true
-            val isAppCloner = detectAppClonerInsideApk(apkFile)
+            val isRobloxPkg = pkg == "com.roblox.client" || pkg.startsWith("com.roblox.")
+            val isSystemApp = (ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+            val hasLauncher = pm.getLaunchIntentForPackage(pkg) != null
+            val label = runCatching { ai.loadLabel(pm).toString() }.getOrDefault(pkg)
+            val looksRoblox = isRobloxPkg ||
+                label.contains("roblox", ignoreCase = true) ||
+                label.contains("rolbox", ignoreCase = true) ||
+                label.contains("delta", ignoreCase = true)
+
+            // Exclude non-launchable OS components and already-cloned slots from source picker
+            if (isClonedByUs || (isRobloxPkg && pkg != "com.roblox.client")) continue
+            if (isSystemApp && !looksRoblox) continue
+            if (!hasLauncher && !looksRoblox) continue
+
+            val apkFile = File(ai.sourceDir)
             val isDelta = detectDeltaInsideApk(apkFile)
             val iconB64 = drawableToBase64(runCatching { ai.loadIcon(pm) }.getOrNull())
-            val label = runCatching { ai.loadLabel(pm).toString() }.getOrDefault(pkg)
             val vCode = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
 
             out.add(
@@ -86,16 +92,21 @@ object RobloxInspector {
                     "sizeMb" to ((apkFile.length().coerceAtLeast(0L)) / (1024.0 * 1024.0)),
                     "splitCount" to (ai.splitSourceDirs?.size ?: 0),
                     "isDelta" to isDelta,
-                    "isClone" to (pkg != "com.roblox.client"),
-                    "isClonedByUs" to isClonedByUs,
-                    "isAppCloner" to isAppCloner,
-                    "slotNumber" to (meta?.getInt("com.robloxcloner.slot_number", guessSlotNumber(pkg)) ?: guessSlotNumber(pkg)),
-                    "floatingEnabled" to (meta?.getBoolean("com.robloxcloner.floating", isClonedByUs || isAppCloner) ?: false),
+                    "isRoblox" to looksRoblox,
+                    "isClone" to false,
+                    "isClonedByUs" to false,
+                    "isAppCloner" to detectAppClonerInsideApk(apkFile),
+                    "slotNumber" to 1,
+                    "floatingEnabled" to false,
                     "iconB64" to iconB64
                 )
             )
         }
-        return out.sortedWith(compareBy<Map<String, Any?>>({ (it["isClone"] as? Boolean) == true }, { it["pkg"].toString() }))
+        return out.sortedWith(
+            compareByDescending<Map<String, Any?>> { it["isRoblox"] == true }
+                .thenByDescending { it["isDelta"] == true }
+                .thenBy { it["label"].toString().lowercase() }
+        )
     }
 
     fun scanApkFilesOnStorage(): List<Map<String, Any?>> {
@@ -162,12 +173,44 @@ object RobloxInspector {
     }
 
     fun listInstalledClonesWithLiveTelemetry(ctx: Context): List<Map<String, Any?>> {
-        val installed = scanInstalledRobloxSources(ctx).filter { it["pkg"].toString() != "com.roblox.client" }
-        val root = isRootAvailable()
-        val liveMem = if (root && installed.isNotEmpty()) readLiveMemoryMb(installed.map { it["pkg"].toString() }) else emptyMap()
-        val savedBounds = if (root && installed.isNotEmpty()) readSavedFloatingBoundsMap(installed.map { it["pkg"].toString() }) else emptyMap()
+        val pm = ctx.packageManager
+        val pkgs = runCatching { pm.getInstalledPackages(PackageManager.GET_META_DATA) }.getOrDefault(emptyList())
+        val installed = mutableListOf<Map<String, Any?>>()
+        for (pi in pkgs) {
+            val pkg = pi.packageName ?: continue
+            if (pkg == ctx.packageName) continue
+            val ai = pi.applicationInfo ?: continue
+            val meta = ai.metaData
+            val isClonedByUs = meta?.containsKey("com.robloxcloner.slot_number") == true
+            val isRobloxClone = pkg.startsWith("com.roblox.") && pkg != "com.roblox.client"
+            if (!isClonedByUs && !isRobloxClone) continue
 
-        return installed.map { item ->
+            val apkFile = File(ai.sourceDir)
+            val isAppCloner = detectAppClonerInsideApk(apkFile)
+            val slot = meta?.getInt("com.robloxcloner.slot_number", guessSlotNumber(pkg)) ?: guessSlotNumber(pkg)
+            val label = runCatching { ai.loadLabel(pm).toString() }.getOrDefault(pkg)
+            val iconB64 = drawableToBase64(runCatching { ai.loadIcon(pm) }.getOrNull())
+            installed.add(
+                mapOf(
+                    "pkg" to pkg,
+                    "label" to label,
+                    "versionName" to (pi.versionName ?: ""),
+                    "sizeMb" to ((apkFile.length().coerceAtLeast(0L)) / (1024.0 * 1024.0)),
+                    "isDelta" to detectDeltaInsideApk(apkFile),
+                    "isClonedByUs" to isClonedByUs,
+                    "isAppCloner" to isAppCloner,
+                    "slotNumber" to slot,
+                    "floatingEnabled" to (meta?.getBoolean("com.robloxcloner.floating", isClonedByUs || isAppCloner) ?: false),
+                    "iconB64" to iconB64
+                )
+            )
+        }
+        val sortedInstalled = installed.sortedBy { (it["slotNumber"] as? Int) ?: 99 }
+        val root = isRootAvailable()
+        val liveMem = if (root && sortedInstalled.isNotEmpty()) readLiveMemoryMb(sortedInstalled.map { it["pkg"].toString() }) else emptyMap()
+        val savedBounds = if (root && sortedInstalled.isNotEmpty()) readSavedFloatingBoundsMap(sortedInstalled.map { it["pkg"].toString() }) else emptyMap()
+
+        return sortedInstalled.map { item ->
             val pkg = item["pkg"].toString()
             val ram = liveMem[pkg] ?: 0
             val rect = savedBounds[pkg]

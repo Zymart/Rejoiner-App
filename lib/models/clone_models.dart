@@ -26,7 +26,18 @@ const List<SlotPreset> kRobloxSlotPresets = [
   SlotPreset(slotNumber: 4, pkgSuffix: 'clieny', defaultLabel: 'Rolbox Delta Global 4', color: CyberColors.emerald),
   SlotPreset(slotNumber: 5, pkgSuffix: 'clienz', defaultLabel: 'Rolbox Delta Global 5', color: CyberColors.amber),
   SlotPreset(slotNumber: 6, pkgSuffix: 'clienu', defaultLabel: 'Rolbox Delta Global 6', color: CyberColors.crimson),
+  SlotPreset(slotNumber: 7, pkgSuffix: 'clienq', defaultLabel: 'Rolbox Delta Global 7', color: CyberColors.cyan),
+  SlotPreset(slotNumber: 8, pkgSuffix: 'clienr', defaultLabel: 'Rolbox Delta Global 8', color: CyberColors.violet),
+  SlotPreset(slotNumber: 9, pkgSuffix: 'cliens', defaultLabel: 'Rolbox Delta Global 9', color: CyberColors.emerald),
 ];
+
+String targetPackageForSlot(String sourcePkg, int slotNumber) {
+  final idx = (slotNumber - 1).clamp(0, kRobloxSlotPresets.length - 1);
+  if (sourcePkg == 'com.roblox.client' || sourcePkg.startsWith('com.roblox.')) {
+    return kRobloxSlotPresets[idx].fullPkg;
+  }
+  return '$sourcePkg.clone$slotNumber';
+}
 
 class SystemReadiness {
   final bool root;
