@@ -95,13 +95,15 @@ object RejoinerEngine {
     }
 
     private data class SlotRuntime(
-        @Volatile var state: String = "STOPPED", // RUNNING | STARTING | FROZEN | STOPPED
+        @Volatile var state: String = "STOPPED", // RUNNING | STARTING | FROZEN | LOGGED OUT | STOPPED
         @Volatile var detail: String = "Idle",
+        @Volatile var username: String = "",
         @Volatile var lastLaunchMs: Long = 0L,
         @Volatile var relaunchCount: Int = 0,
         @Volatile var lastCpuTicks: Long = -1L,
         @Volatile var freezeStrikes: Int = 0,
-        @Volatile var lastPid: Int = 0
+        @Volatile var lastPid: Int = 0,
+        @Volatile var logoutAlertSent: Boolean = false
     )
 
     private val running = AtomicBoolean(false)
@@ -240,6 +242,23 @@ object RejoinerEngine {
             val elapsedSinceLaunchSec = if (st.lastLaunchMs > 0L) (now - st.lastLaunchMs) / 1000L else Long.MAX_VALUE
             val inGrace = elapsedSinceLaunchSec < cfg.startupGraceSec
 
+            // Check actual Roblox session cookie so signed-out clones on the Login screen NEVER show RUNNING
+            val acct = if (root) RobloxAccountChecker.checkClone(pkg) else null
+            if (acct != null && acct.username.isNotBlank()) st.username = acct.username
+            if (acct != null && acct.state == RobloxAccountChecker.LoginState.LOGGED_OUT) {
+                st.state = "LOGGED OUT"
+                st.detail = acct.reason.ifBlank { "Signed out — please log in again" }
+                st.freezeStrikes = 0
+                st.lastCpuTicks = -1L
+                if (!st.logoutAlertSent) {
+                    st.logoutAlertSent = true
+                    sendWebhookAsync(cfg, "🚪 **$label** (`$pkg`) is **LOGGED OUT** — skipping auto-rejoin until signed in.")
+                }
+                return@forEachIndexed
+            } else if (acct?.state == RobloxAccountChecker.LoginState.LOGGED_IN) {
+                st.logoutAlertSent = false
+            }
+
             if (isRunning) {
                 val pid = if (root) readPrimaryPid(pkg) else 0
                 if (pid > 0 && pid != st.lastPid) {
@@ -371,12 +390,18 @@ object RejoinerEngine {
 
     fun getStatus(ctx: Context): Map<String, Any?> {
         val clones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx)
+        val root = RobloxInspector.isRootAvailable()
         val cloneItems = clones.map { c ->
             val pkg = c["pkg"].toString()
             val ramMb = (c["ramMb"] as? Number)?.toInt() ?: 0
             val live = c["isRunning"] == true || ramMb > 0
             val st = slotStates[pkg]
+            val acct = if (root) RobloxAccountChecker.checkClone(pkg) else null
+            val loggedOut = acct?.state == RobloxAccountChecker.LoginState.LOGGED_OUT
+            val username = acct?.username?.takeIf { it.isNotBlank() } ?: st?.username.orEmpty()
+
             val effectiveState = when {
+                loggedOut -> "LOGGED OUT"
                 running.get() && st != null -> {
                     if (!live && st.state == "RUNNING") "STOPPED"
                     else if (live && st.state == "STOPPED") "RUNNING"
@@ -386,17 +411,23 @@ object RejoinerEngine {
                 else -> "STOPPED"
             }
             val effectiveDetail = when {
+                loggedOut -> acct?.reason?.ifBlank { "Signed out — please log in again" } ?: "Signed out — please log in again"
                 running.get() && st != null -> st.detail
-                live -> if (ramMb > 0) "Active • ${ramMb}MB RAM" else "Active"
-                else -> "Not running"
+                live -> {
+                    val userPrefix = if (username.isNotBlank()) "@$username • " else ""
+                    if (ramMb > 0) "${userPrefix}Active • ${ramMb}MB RAM" else "${userPrefix}Active"
+                }
+                else -> if (username.isNotBlank()) "@$username • Not running" else "Not running"
             }
             mapOf(
                 "pkg" to pkg,
                 "label" to (c["label"]?.toString() ?: pkg),
+                "username" to username,
                 "slotNumber" to ((c["slotNumber"] as? Number)?.toInt() ?: 1),
                 "versionName" to (c["versionName"]?.toString() ?: ""),
                 "ramMb" to ramMb,
-                "isRunning" to live,
+                "isRunning" to (live && !loggedOut),
+                "isLoggedOut" to loggedOut,
                 "state" to effectiveState,
                 "detail" to effectiveDetail,
                 "relaunchCount" to (st?.relaunchCount ?: 0),

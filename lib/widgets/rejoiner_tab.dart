@@ -140,6 +140,9 @@ class RejoinerTab extends StatelessWidget {
       case 'FROZEN':
         stateColor = CyberColors.amber;
         break;
+      case 'LOGGED OUT':
+        stateColor = CyberColors.crimson;
+        break;
       default:
         stateColor = CyberColors.textMuted;
     }
@@ -151,9 +154,11 @@ class RejoinerTab extends StatelessWidget {
         color: CyberColors.surface,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: c.state == 'RUNNING'
-              ? CyberColors.emerald.withValues(alpha: 0.55)
-              : (c.state == 'FROZEN' ? CyberColors.amber.withValues(alpha: 0.65) : CyberColors.border),
+          color: c.state == 'LOGGED OUT'
+              ? CyberColors.crimson.withValues(alpha: 0.65)
+              : (c.state == 'RUNNING'
+                  ? CyberColors.emerald.withValues(alpha: 0.55)
+                  : (c.state == 'FROZEN' ? CyberColors.amber.withValues(alpha: 0.65) : CyberColors.border)),
         ),
       ),
       child: Row(
@@ -170,7 +175,7 @@ class RejoinerTab extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  c.label,
+                  c.username.isNotEmpty ? '${c.label} • @${c.username}' : c.label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(

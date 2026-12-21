@@ -568,11 +568,13 @@ class RejoinerConfig {
 class RejoinerCloneStatus {
   final String pkg;
   final String label;
+  final String username;
   final int slotNumber;
   final String versionName;
   final int ramMb;
   final bool isRunning;
-  final String state; // RUNNING | STARTING | FROZEN | STOPPED
+  final bool isLoggedOut;
+  final String state; // RUNNING | STARTING | FROZEN | LOGGED OUT | STOPPED
   final String detail;
   final int relaunchCount;
   final int lastLaunchAtMs;
@@ -581,10 +583,12 @@ class RejoinerCloneStatus {
   const RejoinerCloneStatus({
     required this.pkg,
     required this.label,
+    this.username = '',
     required this.slotNumber,
     required this.versionName,
     required this.ramMb,
     required this.isRunning,
+    this.isLoggedOut = false,
     required this.state,
     required this.detail,
     required this.relaunchCount,
@@ -597,10 +601,12 @@ class RejoinerCloneStatus {
     return RejoinerCloneStatus(
       pkg: m['pkg']?.toString() ?? '',
       label: m['label']?.toString() ?? 'Clone',
+      username: m['username']?.toString() ?? '',
       slotNumber: (m['slotNumber'] as num?)?.toInt() ?? 1,
       versionName: m['versionName']?.toString() ?? '',
       ramMb: (m['ramMb'] as num?)?.toInt() ?? 0,
       isRunning: m['isRunning'] == true,
+      isLoggedOut: m['isLoggedOut'] == true,
       state: m['state']?.toString() ?? 'STOPPED',
       detail: m['detail']?.toString() ?? 'Not running',
       relaunchCount: (m['relaunchCount'] as num?)?.toInt() ?? 0,
