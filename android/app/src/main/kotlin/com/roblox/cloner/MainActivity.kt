@@ -379,6 +379,7 @@ class MainActivity : FlutterActivity() {
                     RobloxInspector.execRoot(
                         "appops set '$packageName' SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1; " +
                             "appops set '$packageName' MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1; " +
+                            "appops set '$packageName' REQUEST_INSTALL_PACKAGES allow >/dev/null 2>&1; " +
                             "dumpsys deviceidle whitelist +'$packageName' >/dev/null 2>&1"
                     )
                 }

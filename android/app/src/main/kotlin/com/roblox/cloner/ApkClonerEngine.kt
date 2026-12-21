@@ -233,21 +233,31 @@ object ApkClonerEngine {
             // Pre-configure Floating Window bounds if root is available or before install
             var installedViaRoot = false
             var launchedInstaller = false
+            var rootInstallError = ""
             if (req.autoInstall) {
-                onProgress("install", 92, "Installing ${req.cloneLabel} (${req.targetPkg}) silently...")
+                onProgress("install", 92, "Installing ${req.cloneLabel} (${req.targetPkg}) via root terminal...")
                 if (RobloxInspector.isRootAvailable(forceRecheck = true)) {
+                    runCatching { outApkFile.setReadable(true, false) }
+                    val apkSize = outApkFile.length()
                     val tmpStage = "/data/local/tmp/relife_clone_${req.slotNumber}.apk"
                     val installOut = RobloxInspector.execRoot(
                         "settings put global verifier_verify_adb_installs 0 >/dev/null 2>&1; " +
                             "settings put global package_verifier_enable 0 >/dev/null 2>&1; " +
-                            "rm -f '$tmpStage'; cat '${outApkFile.absolutePath}' > '$tmpStage' && chmod 644 '$tmpStage' && " +
+                            "cmd appops set '${ctx.packageName}' REQUEST_INSTALL_PACKAGES allow >/dev/null 2>&1; " +
+                            "rm -f '$tmpStage'; " +
+                            "cat '${outApkFile.absolutePath}' > '$tmpStage' 2>/dev/null || cp -f '${outApkFile.absolutePath}' '$tmpStage' 2>/dev/null; " +
+                            "chmod 644 '$tmpStage' 2>/dev/null; " +
                             "chcon u:object_r:shell_data_file:s0 '$tmpStage' 2>/dev/null; " +
+                            "if [ ! -s '$tmpStage' ]; then echo 'STAGE_FAIL'; else " +
                             "out=\$(pm install -r -g '$tmpStage' 2>&1); " +
                             "case \"\$out\" in *Success*) echo \"\$out\";; *) " +
                             "out2=\$(pm install -r '$tmpStage' 2>&1); " +
                             "case \"\$out2\" in *Success*) echo \"\$out2\";; *) " +
-                            "out3=\$(pm install -r -d -t '$tmpStage' 2>&1); echo \"\$out | \$out2 | \$out3\";; esac;; esac; " +
-                            "rm -f '$tmpStage'"
+                            "out3=\$(cmd package install -r -S $apkSize < '$tmpStage' 2>&1); " +
+                            "case \"\$out3\" in *Success*) echo \"\$out3\";; *) " +
+                            "out4=\$(pm install -r -d -t '$tmpStage' 2>&1); echo \"\$out | \$out2 | \$out3 | \$out4\";; esac;; esac;; esac; fi; " +
+                            "rm -f '$tmpStage'",
+                        timeoutSec = 180L
                     )
                     installedViaRoot = installOut.contains("Success", ignoreCase = true)
                     if (installedViaRoot) {
@@ -259,21 +269,34 @@ object ApkClonerEngine {
                             )
                         }
                         if (req.floatingEnabled) {
+                            val m = RobloxInspector.getRealScreenMetrics(ctx)
                             val tileBounds = RobloxInspector.computeSlotBounds(ctx, req.tileIndex, req.tileTotal)
-                            RobloxInspector.writeCloneFloatingBounds(req.targetPkg, tileBounds)
+                            RobloxInspector.writeCloneFloatingBounds(req.targetPkg, tileBounds, m.width, m.height)
                         }
                         // Free 170MB+ staging APK immediately after successful silent root install
                         outApkFile.delete()
                     } else {
-                        // Root pm install rejected -> fall back to system package installer
-                        launchedInstaller = launchPackageInstaller(ctx, outApkFile)
+                        // Root device: NEVER pop up Android's unknown-sources dialog! Surface exact terminal output.
+                        rootInstallError = installOut.ifBlank { "Root pm install timed out or returned empty output" }
                     }
                 } else {
                     launchedInstaller = launchPackageInstaller(ctx, outApkFile)
                 }
             }
 
-            onProgress("done", 100, if (installedViaRoot) "Clone installed and ready!" else "Signed APK ready!")
+            if (req.autoInstall && !installedViaRoot && !launchedInstaller && rootInstallError.isNotEmpty()) {
+                return CloneResult(
+                    ok = false,
+                    outputApkPath = outApkFile.absolutePath,
+                    targetPkg = req.targetPkg,
+                    cloneLabel = req.cloneLabel,
+                    installedViaRoot = false,
+                    launchedSystemInstaller = false,
+                    message = "Silent root install failed: $rootInstallError"
+                )
+            }
+
+            onProgress("done", 100, if (installedViaRoot) "Clone installed silently!" else "Signed APK ready!")
             CloneResult(
                 ok = true,
                 outputApkPath = outApkFile.absolutePath,
@@ -282,7 +305,7 @@ object ApkClonerEngine {
                 installedViaRoot = installedViaRoot,
                 launchedSystemInstaller = launchedInstaller,
                 message = when {
-                    installedViaRoot -> "Cloned, signed & installed ${req.cloneLabel} (${req.targetPkg})"
+                    installedViaRoot -> "Cloned, signed & installed ${req.cloneLabel} (${req.targetPkg}) silently!"
                     launchedInstaller -> "Cloned & signed! Confirm Android's install prompt for ${req.cloneLabel}."
                     else -> "Built & signed APK at ${outApkFile.absolutePath}"
                 }
