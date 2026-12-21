@@ -2,7 +2,10 @@ package com.roblox.cloner
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.Settings
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -167,6 +170,8 @@ object RejoinerEngine {
 
     private val running = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
+    private val pendingInitialPurge = AtomicBoolean(false)
+    private val purgingNow = AtomicBoolean(false)
     private val slotStates = ConcurrentHashMap<String, SlotRuntime>()
     private val avatarUrlCache = ConcurrentHashMap<Long, String>()
     private val avatarFetchInFlight = ConcurrentHashMap.newKeySet<Long>()
@@ -254,6 +259,15 @@ object RejoinerEngine {
             startedAtMs = System.currentTimeMillis()
             totalRelaunches = 0
             lastGlobalLaunchMs = 0L
+            pendingInitialPurge.set(true)
+            slotStates.values.forEach {
+                it.lastLaunchMs = 0L
+                it.lastPid = 0
+                it.lastCpuTicks = -1L
+                it.freezeStrikes = 0
+                it.state = "STOPPED"
+                it.detail = "Clearing background apps..."
+            }
         }
         if (cfg.fpsOptimization && RobloxInspector.isRootAvailable()) {
             runCatching {
@@ -325,8 +339,19 @@ object RejoinerEngine {
 
     private fun monitorTick(ctx: Context) {
         val cfg = loadConfig(ctx)
-        val clones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx)
         val root = RobloxInspector.isRootAvailable()
+        if (pendingInitialPurge.getAndSet(false) && root) {
+            purgingNow.set(true)
+            try {
+                purgeBackgroundAppsExceptSelf(ctx)
+                Thread.sleep(900L)
+            } finally {
+                purgingNow.set(false)
+            }
+            if (!running.get() || paused.get()) return
+        }
+
+        val clones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx)
         val now = System.currentTimeMillis()
         lastTickAtMs = now
 
@@ -434,6 +459,74 @@ object RejoinerEngine {
                 }
             }
         }
+    }
+
+    private fun purgeBackgroundAppsExceptSelf(ctx: Context) {
+        if (!RobloxInspector.isRootAvailable()) return
+        val keepPkgs = mutableSetOf(ctx.packageName)
+
+        // Preserve default launcher so the desktop never flickers/crashes
+        runCatching {
+            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            val resolved = ctx.packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            resolved?.activityInfo?.packageName?.takeIf { it.isNotBlank() }?.let { keepPkgs.add(it) }
+        }
+        // Preserve active keyboard/IME
+        runCatching {
+            val ime = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+            ime?.substringBefore('/')?.takeIf { it.isNotBlank() }?.let { keepPkgs.add(it) }
+        }
+
+        val protectedKeywords = listOf(
+            "magisk",
+            "kernelsu",
+            "supersu",
+            "ugphone",
+            "redfinger",
+            "ldcloud",
+            "vmos",
+            "cloudphone",
+            "vending",
+            "android.gms",
+            "android.gsf",
+            "topjohnwu",
+            "me.weishu.kernelsu",
+            "io.github.vvb2060"
+        )
+
+        val toKill = mutableListOf<String>()
+        runCatching {
+            val installed = ctx.packageManager.getInstalledApplications(0)
+            for (ai in installed) {
+                val pkg = ai.packageName ?: continue
+                if (pkg in keepPkgs) continue
+                val isSystem = (ai.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+                if (isSystem) continue
+                val lo = pkg.lowercase()
+                if (protectedKeywords.any { lo.contains(it) }) continue
+                toKill.add(pkg)
+            }
+        }
+
+        if (toKill.isNotEmpty()) {
+            // Force-stop in clean chunks so shell command length stays short and fast
+            for (chunk in toKill.chunked(25)) {
+                val cmd = chunk.joinToString("; ") { p ->
+                    val safe = p.replace("'", "")
+                    "am force-stop '$safe' >/dev/null 2>&1"
+                }
+                RobloxInspector.execRoot(cmd, timeoutSec = 25L)
+            }
+        }
+        // Release remaining cached background processes for maximum free RAM
+        RobloxInspector.execRoot("am kill-all >/dev/null 2>&1", timeoutSec = 15L)
+        slotStates.values.forEach {
+            it.lastLaunchMs = 0L
+            it.lastPid = 0
+            it.lastCpuTicks = -1L
+            it.freezeStrikes = 0
+        }
+        lastGlobalLaunchMs = 0L
     }
 
     private fun canLaunchNow(nowMs: Long, cfg: Config): Boolean {
@@ -579,6 +672,7 @@ object RejoinerEngine {
         val clones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx)
         val root = RobloxInspector.isRootAvailable()
         val isPaused = running.get() && paused.get()
+        val isPurging = purgingNow.get()
         val cloneItems = clones.map { c ->
             val pkg = c["pkg"].toString()
             val ramMb = (c["ramMb"] as? Number)?.toInt() ?: 0
@@ -611,6 +705,7 @@ object RejoinerEngine {
                 else -> "STOPPED"
             }
             val effectiveDetail = when {
+                isPurging -> "Clearing background apps..."
                 loggedOut -> acct?.reason?.ifBlank { "Signed out — please log in again" } ?: "Signed out — please log in again"
                 isPaused -> if (ramMb > 0) "Paused • ${ramMb}MB" else "Paused"
                 running.get() && st != null -> st.detail
