@@ -36,23 +36,53 @@ object RobloxAccountChecker {
             if ((now - cached.checkedAtMs) < ttl) return cached
         }
 
-        val (diskUser, diskUid, hasDataDir) = readDiskAccount(pkg)
-        val candidates = extractCookieCandidates(pkg)
+        val (diskUser, diskUid, hasDataDir, appStorageSignedOut) = readDiskAccount(pkg)
+        if (hasDataDir && appStorageSignedOut) {
+            val status = AccountStatus(
+                state = LoginState.LOGGED_OUT,
+                username = "",
+                userId = 0L,
+                reason = "Signed out (Login screen)",
+                checkedAtMs = now
+            )
+            cache[pkg] = status
+            return status
+        }
+
+        val extraction = extractCookieCandidates(pkg)
+        val candidates = extraction.fullCookies
 
         if (candidates.isEmpty()) {
-            val status = if (!hasDataDir || (diskUser.isBlank() && diskUid <= 0L)) {
-                AccountStatus(
-                    state = LoginState.LOGGED_OUT,
-                    reason = "No Roblox login session found",
-                    checkedAtMs = now
-                )
-            } else {
-                // Disk shows an account name/id, wait for WebView cookie file or confirm logged out
+            // If a warning header was seen without the payload (e.g. encrypted/binary DB split), don't falsely mark logged out.
+            if (extraction.sawTruncatedBanner || (extraction.cookiesDbExists && extraction.cookieRowPresent)) {
+                val status = if (cached != null && cached.state == LoginState.LOGGED_IN) {
+                    cached.copy(checkedAtMs = now)
+                } else {
+                    AccountStatus(
+                        state = LoginState.UNKNOWN,
+                        username = diskUser,
+                        userId = diskUid,
+                        reason = "Session cookie unreadable",
+                        checkedAtMs = now
+                    )
+                }
+                cache[pkg] = status
+                return status
+            }
+            val status = if (!hasDataDir || (diskUser.isBlank() && diskUid <= 0L) || extraction.cookiesDbExists) {
                 AccountStatus(
                     state = LoginState.LOGGED_OUT,
                     username = diskUser,
                     userId = diskUid,
-                    reason = "Session cookie missing (logged out)",
+                    reason = "No active Roblox session",
+                    checkedAtMs = now
+                )
+            } else {
+                AccountStatus(
+                    state = LoginState.UNKNOWN,
+                    username = diskUser,
+                    userId = diskUid,
+                    reason = "Session check unavailable",
                     checkedAtMs = now
                 )
             }
@@ -86,7 +116,7 @@ object RobloxAccountChecker {
                 state = LoginState.LOGGED_OUT,
                 username = diskUser,
                 userId = diskUid,
-                reason = "Account signed out (cookie revoked)",
+                reason = "Session expired (401)",
                 checkedAtMs = now
             )
             cached != null && cached.state == LoginState.LOGGED_IN -> cached.copy(checkedAtMs = now)
@@ -94,7 +124,7 @@ object RobloxAccountChecker {
                 state = LoginState.UNKNOWN,
                 username = diskUser,
                 userId = diskUid,
-                reason = "Network check skipped",
+                reason = "Session verify pending",
                 checkedAtMs = now
             )
         }
@@ -104,8 +134,17 @@ object RobloxAccountChecker {
 
     fun getCached(pkg: String): AccountStatus? = cache[pkg]
 
-    private fun extractCookieCandidates(pkg: String): List<String> {
+    private data class CookieExtraction(
+        val fullCookies: List<String>,
+        val sawTruncatedBanner: Boolean,
+        val cookiesDbExists: Boolean,
+        val cookieRowPresent: Boolean
+    )
+
+    private fun extractCookieCandidates(pkg: String): CookieExtraction {
         val cmd = """
+            db_found=0
+            row_found=0
             for f in \
               /data/data/$pkg/app_webview/Default/Network/Cookies-wal \
               /data/data/$pkg/app_webview/Default/Network/Cookies \
@@ -114,27 +153,102 @@ object RobloxAccountChecker {
               /data/data/$pkg/app_webview/Cookies-wal \
               /data/data/$pkg/app_webview/Cookies; do
               if [ -f "${'$'}f" ]; then
-                grep -aoE '_\|WARNING:-DO-NOT-SHARE-THIS\.?--[A-Za-z0-9_.%-]{40,}' "${'$'}f" 2>/dev/null | tail -n 3
+                db_found=1
+                if command -v sqlite3 >/dev/null 2>&1; then
+                  case "${'$'}f" in
+                    *-wal) ;;
+                    *)
+                      val=${'$'}(sqlite3 "${'$'}f" "SELECT value FROM cookies WHERE name='.ROBLOSECURITY' ORDER BY last_update_utc DESC LIMIT 3;" 2>/dev/null)
+                      if [ -n "${'$'}val" ]; then
+                        row_found=1
+                        printf 'SQL:%s\n' "${'$'}val"
+                      fi
+                      ;;
+                  esac
+                fi
+                if grep -aq '\.ROBLOSECURITY' "${'$'}f" 2>/dev/null; then
+                  row_found=1
+                fi
+                # IMPORTANT: include literal '|' in character class so we do NOT truncate at the second '|_' separator!
+                grep -aoE '_\|WARNING:-DO-NOT-SHARE-THIS\.?--[A-Za-z0-9_.%-]+\|_[A-Za-z0-9_.%+/=\-]+' "${'$'}f" 2>/dev/null | tail -n 5 | sed 's/^/FULL:/'
+                if grep -aq '_|WARNING:-DO-NOT-SHARE-THIS' "${'$'}f" 2>/dev/null; then
+                  echo 'BANNER:1'
+                fi
               fi
             done
+            echo "DB:${'$'}db_found"
+            echo "ROW:${'$'}row_found"
         """.trimIndent()
         val raw = RobloxInspector.execRoot(cmd, timeoutSec = 10L)
-        if (raw.isBlank()) return emptyList()
-        return raw.lines()
-            .map { it.trim() }
-            .filter { it.length >= 40 }
-            .distinct()
+        if (raw.isBlank()) return CookieExtraction(emptyList(), false, false, false)
+
+        var dbFound = false
+        var rowFound = false
+        var sawBanner = false
+        val collected = LinkedHashSet<String>()
+
+        for (line in raw.lines()) {
+            val t = line.trim()
+            when {
+                t == "DB:1" -> dbFound = true
+                t == "ROW:1" -> rowFound = true
+                t == "BANNER:1" -> sawBanner = true
+                t.startsWith("SQL:") || t.startsWith("FULL:") -> {
+                    val v = sanitizeCookie(t.substringAfter(':'))
+                    if (isCompleteRobloxCookie(v)) {
+                        collected.add(v)
+                    }
+                }
+            }
+        }
+        // Prefer latest-seen cookies (WAL entries appear last in grep output)
+        return CookieExtraction(
+            fullCookies = collected.toList().reversed(),
+            sawTruncatedBanner = sawBanner && collected.isEmpty(),
+            cookiesDbExists = dbFound,
+            cookieRowPresent = rowFound
+        )
     }
 
-    private fun readDiskAccount(pkg: String): Triple<String, Long, Boolean> {
+    private fun sanitizeCookie(raw: String): String {
+        var s = raw.trim()
+        // If SQLite binary layout bled an adjacent column (e.g. ".roblox.com" or "/"), strip it cleanly.
+        val pathIdx = s.indexOf('/')
+        val payloadStart = s.lastIndexOf("|_")
+        if (pathIdx > payloadStart && payloadStart >= 0) {
+            s = s.substring(0, pathIdx)
+        }
+        val dotRoblox = s.indexOf(".roblox.com")
+        if (dotRoblox > payloadStart && payloadStart >= 0) {
+            s = s.substring(0, dotRoblox)
+        }
+        return s.trim()
+    }
+
+    private fun isCompleteRobloxCookie(cookie: String): Boolean {
+        val sep = cookie.lastIndexOf("|_")
+        if (sep < 0) return false
+        val payload = cookie.substring(sep + 2)
+        return payload.length >= 80
+    }
+
+    private data class DiskAccountInfo(
+        val username: String,
+        val userId: Long,
+        val hasDataDir: Boolean,
+        val explicitlySignedOut: Boolean
+    )
+
+    private fun readDiskAccount(pkg: String): DiskAccountInfo {
         val raw = RobloxInspector.execRoot(
             "[ -d '/data/data/$pkg' ] && echo '__DIR_OK__' || echo '__DIR_NO__'; " +
-                "cat '/data/data/$pkg/files/appData/LocalStorage/appStorage.json' " +
-                "'/data/data/$pkg/files/LocalStorage/appStorage.json' 2>/dev/null; " +
+                "for ap in '/data/data/$pkg/files/appData/LocalStorage/appStorage.json' '/data/data/$pkg/files/LocalStorage/appStorage.json'; do " +
+                "[ -f \"${'$'}ap\" ] && { echo '__APPSTORAGE_OK__'; cat \"${'$'}ap\" 2>/dev/null; }; done; " +
                 "grep -rnEI 'UserName|Username|UserId|userId' '/data/data/$pkg/shared_prefs/' 2>/dev/null | head -n 20",
             timeoutSec = 8L
         )
         val hasDir = raw.contains("__DIR_OK__")
+        val hasAppStorage = raw.contains("__APPSTORAGE_OK__")
         val badUsers = setOf("null", "none", "true", "false", "unknown", "empty")
         val user = Regex("""(?:UserName|Username)["'>:\s]+([a-zA-Z0-9_]{3,20})""")
             .findAll(raw)
@@ -145,19 +259,26 @@ object RobloxAccountChecker {
             .findAll(raw)
             .mapNotNull { it.groupValues[1].toLongOrNull() }
             .firstOrNull { it > 0L } ?: 0L
-        return Triple(user, uid, hasDir)
+
+        val explicitEmptyUid = hasAppStorage &&
+            Regex("\"UserId\"\\s*:\\s*(\"\"|\"-1\"|\"0\"|-1|0)").containsMatchIn(raw)
+        val explicitEmptyUser = hasAppStorage &&
+            Regex("\"User[nN]ame\"\\s*:\\s*\"\"").containsMatchIn(raw)
+        val signedOut = hasAppStorage && user.isBlank() && uid <= 0L && (explicitEmptyUid || explicitEmptyUser)
+
+        return DiskAccountInfo(user, uid, hasDir, signedOut)
     }
 
     private enum class CookieState { VALID, REVOKED, NET_ERROR }
     private data class CookieOutcome(val status: CookieState, val username: String = "", val userId: Long = 0L)
 
     private fun validateCookie(cookie: String): CookieOutcome {
-        if (cookie.length < 40) return CookieOutcome(CookieState.REVOKED)
+        if (!isCompleteRobloxCookie(cookie)) return CookieOutcome(CookieState.NET_ERROR)
         return runCatching {
             val conn = (URL("https://users.roblox.com/v1/users/authenticated").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 4000
-                readTimeout = 4000
+                connectTimeout = 5000
+                readTimeout = 5000
                 setRequestProperty("Cookie", ".ROBLOSECURITY=$cookie")
                 setRequestProperty("Accept", "application/json")
             }
@@ -169,9 +290,10 @@ object RobloxAccountChecker {
                     val name = json.optString("name", "")
                     val id = json.optLong("id", 0L)
                     if (name.isNotBlank()) CookieOutcome(CookieState.VALID, name, id)
-                    else CookieOutcome(CookieState.REVOKED)
+                    else CookieOutcome(CookieState.NET_ERROR)
                 }
-                401, 403 -> CookieOutcome(CookieState.REVOKED)
+                // Only HTTP 401 confirms an invalidated cookie; 403/429 can be Cloudflare or rate limits.
+                401 -> CookieOutcome(CookieState.REVOKED)
                 else -> CookieOutcome(CookieState.NET_ERROR)
             }
             conn.disconnect()
