@@ -98,18 +98,25 @@ tasks.register("buildCloneRuntimeDex") {
         tmpDexDir.deleteDir()
         tmpDexDir.mkdirs()
 
-        def cmdArgs = [
+        def isWin = org.gradle.internal.os.OperatingSystem.current().isWindows()
+        def javaHome = System.getProperty("java.home")
+        def javaExe = new File(javaHome, "bin/" + (isWin ? "java.exe" : "java"))
+
+        def d8Cmd = [
+            javaExe.exists() ? javaExe.absolutePath : "java",
+            "-cp", d8Jar.absolutePath,
+            "com.android.tools.r8.D8",
             "--release",
             "--min-api", "24",
             "--lib", androidJar.absolutePath,
             "--output", tmpDexDir.absolutePath
         ]
-        cmdArgs.addAll(classFiles.collect { it.absolutePath })
+        d8Cmd.addAll(classFiles.collect { it.absolutePath })
 
-        javaexec {
-            classpath = files(d8Jar)
-            mainClass.set("com.android.tools.r8.D8")
-            args = cmdArgs
+        def d8Proc = new ProcessBuilder(d8Cmd).redirectErrorStream(true).start()
+        def d8Out = d8Proc.inputStream.text
+        if (d8Proc.waitFor() != 0) {
+            throw new GradleException("d8 failed: " + d8Out)
         }
 
         def builtClassesDex = new File(tmpDexDir, "classes.dex")
@@ -122,23 +129,24 @@ tasks.register("buildCloneRuntimeDex") {
         // Ensure cloner_key.p12 exists for on-device v1/v2/v3 APK signing
         def p12File = new File(outAssetsDir, "cloner_key.p12")
         if (!p12File.exists()) {
-            def keytoolExe = org.gradle.internal.os.OperatingSystem.current().isWindows() ? "keytool.exe" : "keytool"
-            def javaHome = System.getProperty("java.home")
-            def kt = new File(javaHome, "bin/" + keytoolExe)
-            exec {
-                commandLine(
-                    kt.exists() ? kt.absolutePath : keytoolExe,
-                    "-genkeypair", "-v",
-                    "-keystore", p12File.absolutePath,
-                    "-storetype", "PKCS12",
-                    "-storepass", "cloner123",
-                    "-keypass", "cloner123",
-                    "-alias", "robloxcloner",
-                    "-keyalg", "RSA",
-                    "-keysize", "2048",
-                    "-validity", "10950",
-                    "-dname", "CN=Delta Cloner, OU=Roblox, O=DeltaCloner, L=Cyber, C=US"
-                )
+            def kt = new File(javaHome, "bin/" + (isWin ? "keytool.exe" : "keytool"))
+            def ktCmd = [
+                kt.exists() ? kt.absolutePath : "keytool",
+                "-genkeypair", "-v",
+                "-keystore", p12File.absolutePath,
+                "-storetype", "PKCS12",
+                "-storepass", "cloner123",
+                "-keypass", "cloner123",
+                "-alias", "robloxcloner",
+                "-keyalg", "RSA",
+                "-keysize", "2048",
+                "-validity", "10950",
+                "-dname", "CN=Delta Cloner, OU=Roblox, O=DeltaCloner, L=Cyber, C=US"
+            ]
+            def ktProc = new ProcessBuilder(ktCmd).redirectErrorStream(true).start()
+            def ktOut = ktProc.inputStream.text
+            if (ktProc.waitFor() != 0) {
+                throw new GradleException("keytool failed: " + ktOut)
             }
         }
     }
