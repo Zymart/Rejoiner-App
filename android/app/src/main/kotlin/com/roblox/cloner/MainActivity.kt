@@ -385,6 +385,47 @@ class MainActivity : FlutterActivity() {
                 mainHandler.post { result.success(ok) }
             }
 
+            "getRejoinerConfig" -> ioExec.execute {
+                val cfg = RejoinerEngine.loadConfig(this).toMap()
+                mainHandler.post { result.success(cfg) }
+            }
+
+            "saveRejoinerConfig" -> {
+                val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
+                ioExec.execute {
+                    val saved = RejoinerEngine.saveConfig(this, args).toMap()
+                    mainHandler.post { result.success(saved) }
+                }
+            }
+
+            "getRejoinerStatus" -> ioExec.execute {
+                val status = RejoinerEngine.getStatus(this)
+                mainHandler.post { result.success(status) }
+            }
+
+            "startRejoiner" -> {
+                if (!LicenseManager.isLicensedInSession()) {
+                    result.success(mapOf("ok" to false, "message" to "License verification required."))
+                    return
+                }
+                runCatching { RejoinerService.startService(this) }
+                    .onSuccess { result.success(mapOf("ok" to true, "running" to true)) }
+                    .onFailure { result.success(mapOf("ok" to false, "message" to (it.message ?: "Failed to start service"))) }
+            }
+
+            "stopRejoiner" -> {
+                runCatching { RejoinerService.stopService(this) }
+                result.success(mapOf("ok" to true, "running" to false))
+            }
+
+            "testRejoinerWebhook" -> {
+                val url = call.argument<String>("url").orEmpty()
+                ioExec.execute {
+                    val res = RejoinerEngine.sendTestWebhook(url, this)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
             else -> result.notImplemented()
         }
     }

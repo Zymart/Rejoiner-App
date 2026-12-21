@@ -434,3 +434,213 @@ class LicenseStatusInfo {
     );
   }
 }
+
+class GamePreset {
+  final String name;
+  final String placeId;
+
+  const GamePreset(this.name, this.placeId);
+}
+
+const List<GamePreset> kFamousGames = [
+  GamePreset('Auto (Last Place ID)', ''),
+  GamePreset('Anime Adventures', '8304191830'),
+  GamePreset('Anime Vanguards', '16146832113'),
+  GamePreset('Anime Crusaders', '107573139811370'),
+  GamePreset('Anime Defenders', '17017769292'),
+  GamePreset('Anime Last Stand', '12886143095'),
+  GamePreset('Blox Fruits', '2753915549'),
+  GamePreset('Fisch', '16732694052'),
+  GamePreset('Grow a Garden', '126884695634066'),
+  GamePreset('Steal a Brainrot', '109983668079237'),
+  GamePreset('Pet Simulator 99', '8737899170'),
+  GamePreset('Jujutsu Infinite', '10450270085'),
+  GamePreset('Dead Rails', '116495829188952'),
+  GamePreset('Blue Lock: Rivals', '18668065416'),
+  GamePreset('99 Nights in the Forest', '79546208627805'),
+  GamePreset('Bee Swarm Simulator', '1537690962'),
+];
+
+class RejoinerConfig {
+  final String targetPlaceId;
+  final String privateServerUrl;
+  final bool autoStartOnBoot;
+  final bool autoTileOnLaunch;
+  final bool antiFreezeEnabled;
+  final bool autoRelaunchCrashed;
+  final bool autoUpdateClones;
+  final bool keepAwake;
+  final bool fpsOptimization;
+  final bool webhookEnabled;
+  final String webhookUrl;
+  final int staggerDelaySec;
+  final int startupGraceSec;
+  final int checkIntervalSec;
+
+  const RejoinerConfig({
+    this.targetPlaceId = '',
+    this.privateServerUrl = '',
+    this.autoStartOnBoot = true,
+    this.autoTileOnLaunch = true,
+    this.antiFreezeEnabled = true,
+    this.autoRelaunchCrashed = true,
+    this.autoUpdateClones = true,
+    this.keepAwake = true,
+    this.fpsOptimization = true,
+    this.webhookEnabled = false,
+    this.webhookUrl = '',
+    this.staggerDelaySec = 15,
+    this.startupGraceSec = 180,
+    this.checkIntervalSec = 20,
+  });
+
+  RejoinerConfig copyWith({
+    String? targetPlaceId,
+    String? privateServerUrl,
+    bool? autoStartOnBoot,
+    bool? autoTileOnLaunch,
+    bool? antiFreezeEnabled,
+    bool? autoRelaunchCrashed,
+    bool? autoUpdateClones,
+    bool? keepAwake,
+    bool? fpsOptimization,
+    bool? webhookEnabled,
+    String? webhookUrl,
+    int? staggerDelaySec,
+    int? startupGraceSec,
+    int? checkIntervalSec,
+  }) {
+    return RejoinerConfig(
+      targetPlaceId: targetPlaceId ?? this.targetPlaceId,
+      privateServerUrl: privateServerUrl ?? this.privateServerUrl,
+      autoStartOnBoot: autoStartOnBoot ?? this.autoStartOnBoot,
+      autoTileOnLaunch: autoTileOnLaunch ?? this.autoTileOnLaunch,
+      antiFreezeEnabled: antiFreezeEnabled ?? this.antiFreezeEnabled,
+      autoRelaunchCrashed: autoRelaunchCrashed ?? this.autoRelaunchCrashed,
+      autoUpdateClones: autoUpdateClones ?? this.autoUpdateClones,
+      keepAwake: keepAwake ?? this.keepAwake,
+      fpsOptimization: fpsOptimization ?? this.fpsOptimization,
+      webhookEnabled: webhookEnabled ?? this.webhookEnabled,
+      webhookUrl: webhookUrl ?? this.webhookUrl,
+      staggerDelaySec: staggerDelaySec ?? this.staggerDelaySec,
+      startupGraceSec: startupGraceSec ?? this.startupGraceSec,
+      checkIntervalSec: checkIntervalSec ?? this.checkIntervalSec,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'targetPlaceId': targetPlaceId,
+        'privateServerUrl': privateServerUrl,
+        'autoStartOnBoot': autoStartOnBoot,
+        'autoTileOnLaunch': autoTileOnLaunch,
+        'antiFreezeEnabled': antiFreezeEnabled,
+        'autoRelaunchCrashed': autoRelaunchCrashed,
+        'autoUpdateClones': autoUpdateClones,
+        'keepAwake': keepAwake,
+        'fpsOptimization': fpsOptimization,
+        'webhookEnabled': webhookEnabled,
+        'webhookUrl': webhookUrl,
+        'staggerDelaySec': staggerDelaySec,
+        'startupGraceSec': startupGraceSec,
+        'checkIntervalSec': checkIntervalSec,
+      };
+
+  factory RejoinerConfig.fromMap(Map<dynamic, dynamic> m) {
+    return RejoinerConfig(
+      targetPlaceId: m['targetPlaceId']?.toString() ?? '',
+      privateServerUrl: m['privateServerUrl']?.toString() ?? '',
+      autoStartOnBoot: m['autoStartOnBoot'] != false,
+      autoTileOnLaunch: m['autoTileOnLaunch'] != false,
+      antiFreezeEnabled: m['antiFreezeEnabled'] != false,
+      autoRelaunchCrashed: m['autoRelaunchCrashed'] != false,
+      autoUpdateClones: m['autoUpdateClones'] != false,
+      keepAwake: m['keepAwake'] != false,
+      fpsOptimization: m['fpsOptimization'] != false,
+      webhookEnabled: m['webhookEnabled'] == true,
+      webhookUrl: m['webhookUrl']?.toString() ?? '',
+      staggerDelaySec: ((m['staggerDelaySec'] as num?)?.toInt() ?? 15).clamp(5, 60),
+      startupGraceSec: ((m['startupGraceSec'] as num?)?.toInt() ?? 180).clamp(45, 360),
+      checkIntervalSec: ((m['checkIntervalSec'] as num?)?.toInt() ?? 20).clamp(10, 60),
+    );
+  }
+}
+
+class RejoinerCloneStatus {
+  final String pkg;
+  final String label;
+  final int slotNumber;
+  final String versionName;
+  final int ramMb;
+  final bool isRunning;
+  final String state; // RUNNING | STARTING | FROZEN | STOPPED
+  final String detail;
+  final int relaunchCount;
+  final int lastLaunchAtMs;
+  final Uint8List? iconBytes;
+
+  const RejoinerCloneStatus({
+    required this.pkg,
+    required this.label,
+    required this.slotNumber,
+    required this.versionName,
+    required this.ramMb,
+    required this.isRunning,
+    required this.state,
+    required this.detail,
+    required this.relaunchCount,
+    required this.lastLaunchAtMs,
+    this.iconBytes,
+  });
+
+  factory RejoinerCloneStatus.fromMap(Map<dynamic, dynamic> m) {
+    final b64 = m['iconB64']?.toString();
+    return RejoinerCloneStatus(
+      pkg: m['pkg']?.toString() ?? '',
+      label: m['label']?.toString() ?? 'Clone',
+      slotNumber: (m['slotNumber'] as num?)?.toInt() ?? 1,
+      versionName: m['versionName']?.toString() ?? '',
+      ramMb: (m['ramMb'] as num?)?.toInt() ?? 0,
+      isRunning: m['isRunning'] == true,
+      state: m['state']?.toString() ?? 'STOPPED',
+      detail: m['detail']?.toString() ?? 'Not running',
+      relaunchCount: (m['relaunchCount'] as num?)?.toInt() ?? 0,
+      lastLaunchAtMs: (m['lastLaunchAtMs'] as num?)?.toInt() ?? 0,
+      iconBytes: (b64 != null && b64.isNotEmpty) ? _safeB64(b64) : null,
+    );
+  }
+}
+
+class RejoinerStatusInfo {
+  final bool running;
+  final int startedAtMs;
+  final int lastTickAtMs;
+  final int totalRelaunches;
+  final List<RejoinerCloneStatus> clones;
+
+  const RejoinerStatusInfo({
+    this.running = false,
+    this.startedAtMs = 0,
+    this.lastTickAtMs = 0,
+    this.totalRelaunches = 0,
+    this.clones = const [],
+  });
+
+  factory RejoinerStatusInfo.fromMap(Map<dynamic, dynamic> m) {
+    final rawList = m['clones'] as List<dynamic>? ?? const [];
+    return RejoinerStatusInfo(
+      running: m['running'] == true,
+      startedAtMs: (m['startedAtMs'] as num?)?.toInt() ?? 0,
+      lastTickAtMs: (m['lastTickAtMs'] as num?)?.toInt() ?? 0,
+      totalRelaunches: (m['totalRelaunches'] as num?)?.toInt() ?? 0,
+      clones: rawList.whereType<Map>().map(RejoinerCloneStatus.fromMap).toList(),
+    );
+  }
+}
+
+Uint8List? _safeB64(String b64) {
+  try {
+    return base64Decode(b64);
+  } catch (_) {
+    return null;
+  }
+}

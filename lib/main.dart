@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'models/clone_models.dart';
 import 'services/cloner_bridge.dart';
 import 'theme/cyber_theme.dart';
+import 'widgets/configure_tab.dart';
 import 'widgets/cyber_chrome.dart';
+import 'widgets/rejoiner_tab.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -37,12 +39,17 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
   bool _downloading = false;
   bool _checkingLicense = false;
   bool _autoUpdateClones = true;
+  bool _togglingRejoiner = false;
+  int _tabIndex = 0;
   String _lastAutoSignature = '';
   Timer? _autoCheckTimer;
+  Timer? _rejoinerPollTimer;
   String _driveSourceUrl = '';
   LicenseStatusInfo? _license;
   SystemReadiness? _readiness;
   UpdateStatusInfo? _updateInfo;
+  RejoinerConfig _rejoinerConfig = const RejoinerConfig();
+  RejoinerStatusInfo _rejoinerStatus = const RejoinerStatusInfo();
   List<InstalledClone> _clones = const [];
 
   int _cloneDone = 0;
@@ -58,12 +65,67 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
       if (!mounted || _cloning || _downloading || _loading) return;
       _refresh(runAutoPipeline: true);
     });
+    _rejoinerPollTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (!mounted || _tabIndex != 1 || _loading || _togglingRejoiner) return;
+      if (!(_license?.valid ?? false)) return;
+      _pollRejoinerStatus();
+    });
   }
 
   @override
   void dispose() {
     _autoCheckTimer?.cancel();
+    _rejoinerPollTimer?.cancel();
     super.dispose();
+  }
+
+  Future<void> _pollRejoinerStatus() async {
+    try {
+      final st = await ClonerBridge.getRejoinerStatus();
+      if (mounted) setState(() => _rejoinerStatus = st);
+    } catch (_) {}
+  }
+
+  Future<void> _toggleRejoiner() async {
+    if (_togglingRejoiner) return;
+    setState(() => _togglingRejoiner = true);
+    try {
+      if (_rejoinerStatus.running) {
+        await ClonerBridge.stopRejoiner();
+        _snack('Rejoiner stopped.');
+      } else {
+        final res = await ClonerBridge.startRejoiner();
+        if (res['ok'] == true) {
+          _snack('Rejoiner started! Monitoring clones in background.');
+        } else {
+          _snack(res['message']?.toString() ?? 'Could not start Rejoiner.', error: true);
+        }
+      }
+      await Future.delayed(const Duration(milliseconds: 350));
+      await _pollRejoinerStatus();
+    } catch (e) {
+      if (mounted) _snack('Rejoiner error: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _togglingRejoiner = false);
+    }
+  }
+
+  Future<void> _saveConfigureSettings(RejoinerConfig cfg, String driveUrl) async {
+    try {
+      final saved = await ClonerBridge.saveRejoinerConfig(cfg);
+      if (driveUrl != _driveSourceUrl) {
+        await ClonerBridge.setDriveSource(driveUrl);
+      }
+      if (!mounted) return;
+      setState(() {
+        _rejoinerConfig = saved;
+        _autoUpdateClones = saved.autoUpdateClones;
+        _driveSourceUrl = driveUrl;
+      });
+      _snack('Configuration saved!');
+    } catch (e) {
+      if (mounted) _snack('Save failed: $e', error: true);
+    }
   }
 
   Future<void> _refresh({bool runAutoPipeline = true}) async {
@@ -83,13 +145,22 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
         ClonerBridge.getSystemReadiness(),
         ClonerBridge.listInstalledClones(),
         ClonerBridge.getDriveSource(),
+        ClonerBridge.getRejoinerConfig(),
+        ClonerBridge.getRejoinerStatus(),
       ]);
       if (!mounted) return;
+      var loadedCfg = results[3] as RejoinerConfig;
+      if (loadedCfg.webhookUrl.isEmpty && lic.webhookUrl.isNotEmpty) {
+        loadedCfg = loadedCfg.copyWith(webhookUrl: lic.webhookUrl);
+      }
       setState(() {
         _license = lic;
         _readiness = results[0] as SystemReadiness;
         _clones = results[1] as List<InstalledClone>;
         _driveSourceUrl = (results[2] as String).trim();
+        _rejoinerConfig = loadedCfg;
+        _autoUpdateClones = loadedCfg.autoUpdateClones;
+        _rejoinerStatus = results[4] as RejoinerStatusInfo;
         _loading = false;
       });
       // Run Auto-Update Detector asynchronously so initial screen renders instantaneously
@@ -795,81 +866,169 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
             child: Container(height: 1, color: CyberColors.border),
           ),
         ),
-        body: ListView(
-          padding: const EdgeInsets.fromLTRB(18, 22, 18, 40),
+        body: IndexedStack(
+          index: _tabIndex,
           children: [
-            if (lic.hasAppUpdate) ...[
-              _buildAppUpdateBanner(lic),
-              const SizedBox(height: 12),
-            ],
-            _buildHeroCloneButton(),
-            const SizedBox(height: 10),
-            _buildDownloadDeltaButton(),
-            if (_updateInfo != null &&
-                (_updateInfo!.localUpdateReady ||
-                    _updateInfo!.driveUpdateAvailable ||
-                    _updateInfo!.onlineUpdateAvailable ||
-                    _updateInfo!.onlineVer.isNotEmpty ||
-                    _updateInfo!.driveError.isNotEmpty ||
-                    _updateInfo!.sourceUrl.isNotEmpty)) ...[
-              const SizedBox(height: 12),
-              _buildUpdateDetectorBanner(_updateInfo!),
-            ],
-            if (_cloning || _downloading || _statusText.isNotEmpty) ...[
-              const SizedBox(height: 14),
-              _buildProgressCard(),
-            ],
-            const SizedBox(height: 24),
-            Row(
-              children: [
-                const Text(
-                  'CLONED APPS',
-                  style: TextStyle(
-                    color: CyberColors.textSecondary,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 1.2,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                CyberTag(text: '${_clones.length}', color: CyberColors.cyan),
-                const Spacer(),
-                GestureDetector(
-                  onTap: () {
-                    setState(() => _autoUpdateClones = !_autoUpdateClones);
-                    _snack(
-                      _autoUpdateClones
-                          ? 'Auto-Update Clones ON (auto-downloads Drive & updates in-place)'
-                          : 'Auto-Update Clones paused',
-                    );
-                  },
-                  child: CyberTag(
-                    text: _autoUpdateClones ? 'AUTO-UPDATE ON' : 'AUTO-UPDATE OFF',
-                    color: _autoUpdateClones ? CyberColors.emerald : CyberColors.amber,
-                  ),
-                ),
-              ],
+            _buildClonerTab(lic),
+            RejoinerTab(
+              status: _rejoinerStatus,
+              busy: _togglingRejoiner,
+              onToggleRejoiner: _toggleRejoiner,
             ),
-            const SizedBox(height: 10),
-            if (_clones.isEmpty && !_loading)
-              Container(
-                padding: const EdgeInsets.all(22),
-                decoration: BoxDecoration(
-                  color: CyberColors.surface,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: CyberColors.border),
-                ),
-                child: const Text(
-                  'No cloned apps yet.\nTap Clone App above, pick Roblox / Delta (or any app), choose 1–9 clones, and press Clone.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: CyberColors.textSecondary, fontSize: 12.5, height: 1.5),
-                ),
-              )
-            else
-              ..._clones.map(_buildCloneRow),
+            ConfigureTab(
+              initialConfig: _rejoinerConfig,
+              driveSourceUrl: _driveSourceUrl,
+              clones: _clones,
+              onSave: _saveConfigureSettings,
+              onTestWebhook: (url) async {
+                final res = await ClonerBridge.testRejoinerWebhook(url);
+                _snack(
+                  res['message']?.toString() ?? (res['ok'] == true ? 'Webhook sent!' : 'Webhook failed'),
+                  error: res['ok'] != true,
+                );
+              },
+              onApplyGrid: (preset) async {
+                final pkgs = _clones.map((c) => c.pkg).toList();
+                final count = await ClonerBridge.applyGridPreset(pkgs, preset);
+                _snack('Arranged $count clone(s) into $preset grid!');
+              },
+              onGrantPermissions: () async {
+                await ClonerBridge.requestOverlayPermission();
+                await ClonerBridge.grantRootPermissions();
+                _refresh(runAutoPipeline: false);
+                _snack('Updated Root / Overlay / Battery permissions.');
+              },
+              onCheckUpdates: () async {
+                _snack('Checking Drive & server updates...');
+                final upd = await ClonerBridge.checkUpdates(checkRemote: true);
+                if (!mounted) return;
+                setState(() => _updateInfo = upd);
+                if (upd.driveUpdateAvailable) {
+                  _snack('New Drive update found: ${upd.driveFileName}!');
+                } else if (upd.localUpdateReady) {
+                  _snack('Local update ready: v${upd.bestLocalVer}!');
+                } else {
+                  _snack('Already up to date.');
+                }
+              },
+            ),
           ],
         ),
+        bottomNavigationBar: Container(
+          decoration: const BoxDecoration(
+            color: CyberColors.surface,
+            border: Border(top: BorderSide(color: CyberColors.border, width: 1)),
+          ),
+          child: NavigationBar(
+            backgroundColor: Colors.transparent,
+            indicatorColor: CyberColors.cyan.withValues(alpha: 0.16),
+            selectedIndex: _tabIndex,
+            onDestinationSelected: (idx) {
+              setState(() => _tabIndex = idx);
+              if (idx == 1) _pollRejoinerStatus();
+            },
+            destinations: const [
+              NavigationDestination(
+                icon: Icon(Icons.copy_all_outlined, color: CyberColors.textSecondary),
+                selectedIcon: Icon(Icons.copy_all_rounded, color: CyberColors.cyan),
+                label: 'Cloner',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.autorenew_outlined, color: CyberColors.textSecondary),
+                selectedIcon: Icon(Icons.autorenew_rounded, color: CyberColors.emerald),
+                label: 'Rejoiner',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.tune_outlined, color: CyberColors.textSecondary),
+                selectedIcon: Icon(Icons.tune_rounded, color: CyberColors.cyan),
+                label: 'Configure',
+              ),
+            ],
+          ),
+        ),
       ),
+    );
+  }
+
+  Widget _buildClonerTab(LicenseStatusInfo lic) {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(18, 22, 18, 40),
+      children: [
+        if (lic.hasAppUpdate) ...[
+          _buildAppUpdateBanner(lic),
+          const SizedBox(height: 12),
+        ],
+        _buildHeroCloneButton(),
+        const SizedBox(height: 10),
+        _buildDownloadDeltaButton(),
+        if (_updateInfo != null &&
+            (_updateInfo!.localUpdateReady ||
+                _updateInfo!.driveUpdateAvailable ||
+                _updateInfo!.onlineUpdateAvailable ||
+                _updateInfo!.onlineVer.isNotEmpty ||
+                _updateInfo!.driveError.isNotEmpty ||
+                _updateInfo!.sourceUrl.isNotEmpty)) ...[
+          const SizedBox(height: 12),
+          _buildUpdateDetectorBanner(_updateInfo!),
+        ],
+        if (_cloning || _downloading || _statusText.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          _buildProgressCard(),
+        ],
+        const SizedBox(height: 24),
+        Row(
+          children: [
+            const Text(
+              'CLONED APPS',
+              style: TextStyle(
+                color: CyberColors.textSecondary,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 1.2,
+              ),
+            ),
+            const SizedBox(width: 8),
+            CyberTag(text: '${_clones.length}', color: CyberColors.cyan),
+            const Spacer(),
+            GestureDetector(
+              onTap: () {
+                final nextVal = !_autoUpdateClones;
+                setState(() {
+                  _autoUpdateClones = nextVal;
+                  _rejoinerConfig = _rejoinerConfig.copyWith(autoUpdateClones: nextVal);
+                });
+                ClonerBridge.saveRejoinerConfig(_rejoinerConfig);
+                _snack(
+                  nextVal
+                      ? 'Auto-Update Clones ON (auto-downloads Drive & updates in-place)'
+                      : 'Auto-Update Clones paused',
+                );
+              },
+              child: CyberTag(
+                text: _autoUpdateClones ? 'AUTO-UPDATE ON' : 'AUTO-UPDATE OFF',
+                color: _autoUpdateClones ? CyberColors.emerald : CyberColors.amber,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        if (_clones.isEmpty && !_loading)
+          Container(
+            padding: const EdgeInsets.all(22),
+            decoration: BoxDecoration(
+              color: CyberColors.surface,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: CyberColors.border),
+            ),
+            child: const Text(
+              'No cloned apps yet.\nTap Clone App above, pick Roblox / Delta (or any app), choose 1–9 clones, and press Clone.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: CyberColors.textSecondary, fontSize: 12.5, height: 1.5),
+            ),
+          )
+        else
+          ..._clones.map(_buildCloneRow),
+      ],
     );
   }
 

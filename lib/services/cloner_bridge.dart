@@ -160,4 +160,47 @@ class ClonerBridge {
 
   static Future<bool> openExternalUrl(String url) async =>
       (await _method.invokeMethod<bool>('openExternalUrl', {'url': url.trim()})) == true;
+
+  static Future<RejoinerConfig> getRejoinerConfig() async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('getRejoinerConfig');
+    return RejoinerConfig.fromMap(res ?? const {});
+  }
+
+  static Future<RejoinerConfig> saveRejoinerConfig(RejoinerConfig cfg) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('saveRejoinerConfig', cfg.toMap());
+    return RejoinerConfig.fromMap(res ?? cfg.toMap());
+  }
+
+  static Future<RejoinerStatusInfo> getRejoinerStatus() async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('getRejoinerStatus');
+    return RejoinerStatusInfo.fromMap(res ?? const {});
+  }
+
+  static Future<Map<String, dynamic>> startRejoiner() async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('startRejoiner');
+    return {
+      'ok': res?['ok'] == true,
+      'running': res?['running'] == true,
+      'message': res?['message']?.toString() ?? '',
+    };
+  }
+
+  static Future<Map<String, dynamic>> stopRejoiner() async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('stopRejoiner');
+    return {
+      'ok': res?['ok'] == true,
+      'running': res?['running'] == true,
+    };
+  }
+
+  static Future<Map<String, dynamic>> testRejoinerWebhook(String url) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'testRejoinerWebhook',
+      {'url': url.trim()},
+    );
+    return {
+      'ok': res?['ok'] == true,
+      'message': res?['message']?.toString() ?? '',
+    };
+  }
 }

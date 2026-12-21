@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:delta_cloner/models/clone_models.dart';
 import 'package:delta_cloner/widgets/cyber_chrome.dart';
+import 'package:delta_cloner/widgets/rejoiner_tab.dart';
 import 'package:delta_cloner/theme/cyber_theme.dart';
 
 void main() {
@@ -59,6 +60,62 @@ void main() {
     expect(lic.hasAppUpdate, true);
     expect(lic.forceUpdateRequired, true);
     expect(lic.updateEpoch, 2);
+  });
+
+  test('RejoinerConfig round-trips and clamps timing values safely', () {
+    final cfg = RejoinerConfig.fromMap({
+      'targetPlaceId': '2753915549',
+      'autoStartOnBoot': false,
+      'staggerDelaySec': 999,
+      'startupGraceSec': 10,
+      'checkIntervalSec': 30,
+      'webhookEnabled': true,
+    });
+    expect(cfg.targetPlaceId, '2753915549');
+    expect(cfg.autoStartOnBoot, false);
+    expect(cfg.staggerDelaySec, 60);
+    expect(cfg.startupGraceSec, 45);
+    expect(cfg.checkIntervalSec, 30);
+    expect(cfg.webhookEnabled, true);
+    expect(cfg.toMap()['targetPlaceId'], '2753915549');
+  });
+
+  testWidgets('RejoinerTab renders button and live clone status list', (WidgetTester tester) async {
+    bool tapped = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildCyberTheme(),
+        home: Scaffold(
+          body: RejoinerTab(
+            status: RejoinerStatusInfo.fromMap({
+              'running': true,
+              'clones': [
+                {
+                  'pkg': 'com.roblox.clienv',
+                  'label': 'Roblox Delta 1',
+                  'slotNumber': 1,
+                  'versionName': '2.750.2046',
+                  'ramMb': 1420,
+                  'isRunning': true,
+                  'state': 'RUNNING',
+                  'detail': 'Active • 1420MB RAM',
+                  'relaunchCount': 2,
+                },
+              ],
+            }),
+            busy: false,
+            onToggleRejoiner: () => tapped = true,
+          ),
+        ),
+      ),
+    );
+    expect(find.text('STOP REJOINER'), findsOneWidget);
+    expect(find.text('CLONE STATUS'), findsOneWidget);
+    expect(find.text('1/1 ONLINE'), findsOneWidget);
+    expect(find.text('Roblox Delta 1'), findsOneWidget);
+    expect(find.text('RUNNING'), findsOneWidget);
+    await tester.tap(find.text('STOP REJOINER'));
+    expect(tapped, true);
   });
 
   testWidgets('BadgedCloneIcon renders slot badge number', (WidgetTester tester) async {
