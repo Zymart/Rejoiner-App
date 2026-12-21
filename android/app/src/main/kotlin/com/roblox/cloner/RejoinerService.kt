@@ -55,6 +55,7 @@ class RejoinerService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                RejoinerOverlayController.hide()
                 RejoinerEngine.stop(this, clearSavedState = true)
                 releaseWakeLock()
                 stopForeground(STOP_FOREGROUND_REMOVE)

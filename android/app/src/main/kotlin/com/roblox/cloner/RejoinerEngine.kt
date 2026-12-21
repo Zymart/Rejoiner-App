@@ -166,7 +166,8 @@ object RejoinerEngine {
         @Volatile var lastCpuTicks: Long = -1L,
         @Volatile var freezeStrikes: Int = 0,
         @Volatile var lastPid: Int = 0,
-        @Volatile var logoutAlertSent: Boolean = false
+        @Volatile var logoutAlertSent: Boolean = false,
+        @Volatile var pendingCrashSummary: String = ""
     )
 
     private val running = AtomicBoolean(false)
@@ -308,20 +309,24 @@ object RejoinerEngine {
             }
             lastGlobalLaunchMs = 0L
             if (!skipPurge && !restoreFromSaved) {
+                DeltaCrashWatcher.markBaseline()
                 pendingInitialPurge.set(true)
                 slotStates.values.forEach {
                     it.lastLaunchMs = 0L
                     it.lastPid = 0
                     it.lastCpuTicks = -1L
                     it.freezeStrikes = 0
+                    it.pendingCrashSummary = ""
                     it.state = "STOPPED"
                     it.detail = "Clearing background apps..."
                 }
             } else {
+                DeltaCrashWatcher.markBaseline()
                 pendingInitialPurge.set(false)
             }
         }
         persistRuntimeState(appCtx)
+        RejoinerOverlayController.showOrUpdate(appCtx, paused.get())
         if (cfg.fpsOptimization && RobloxInspector.isRootAvailable()) {
             runCatching {
                 RobloxInspector.execRoot(
@@ -343,6 +348,7 @@ object RejoinerEngine {
         if (!running.get()) return
         paused.set(true)
         persistRuntimeState(ctx.applicationContext)
+        RejoinerOverlayController.showOrUpdate(ctx.applicationContext, isPaused = true)
         slotStates.values.forEach {
             it.freezeStrikes = 0
             it.lastCpuTicks = -1L
@@ -359,6 +365,7 @@ object RejoinerEngine {
         paused.set(false)
         lastGlobalLaunchMs = 0L
         persistRuntimeState(ctx.applicationContext)
+        RejoinerOverlayController.showOrUpdate(ctx.applicationContext, isPaused = false)
         sendWebhookAsync(loadConfig(ctx.applicationContext), "▶️ **ReLife Auto-Rejoiner Resumed**")
     }
 
@@ -375,6 +382,7 @@ object RejoinerEngine {
             it.detail = "Monitor stopped"
         }
         val appCtx = ctx.applicationContext
+        RejoinerOverlayController.hide()
         if (clearSavedState) {
             persistRuntimeState(appCtx)
             val cfg = loadConfig(appCtx)
@@ -411,6 +419,26 @@ object RejoinerEngine {
                 purgingNow.set(false)
             }
             if (!running.get() || paused.get()) return
+        }
+
+        // Detect newly written Delta crash logs (`/storage/emulated/0/Delta/Crashes/Crash-*.txt`)
+        val newCrashes = runCatching { DeltaCrashWatcher.pollNewCrashes() }.getOrDefault(emptyList())
+        for (crash in newCrashes) {
+            val st = slotStates.getOrPut(crash.pkg) { SlotRuntime() }
+            st.pendingCrashSummary = crash.shortSummary()
+            st.freezeStrikes = 0
+            st.lastCpuTicks = -1L
+            st.state = "CRASHED"
+            st.detail = crash.shortSummary()
+            val detailMsg = buildString {
+                append("💥 **Delta Crash Detected** (`${crash.pkg}`")
+                if (st.username.isNotBlank()) append(" • @${st.username}")
+                append(") — **${crash.signalName}**")
+                if (crash.placeId.isNotBlank()) append(" | Place `${crash.placeId}`")
+                if (crash.lastAction.isNotBlank()) append(" | Last: `${crash.lastAction}`")
+                if (crash.faultAddress.isNotBlank()) append(" | Fault: `${crash.faultAddress}`")
+            }
+            sendWebhookAsync(cfg, detailMsg)
         }
 
         val clones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx)
@@ -461,6 +489,24 @@ object RejoinerEngine {
                     if (ramMb > 0) "Paused • ${ramMb}MB RAM" else "Paused • Running"
                 } else {
                     "Paused • Stopped"
+                }
+                return@forEachIndexed
+            }
+
+            // If Delta logged a native crash for this EXACT clone, immediately force-stop & rejoin ONLY this clone!
+            val crashNote = st.pendingCrashSummary
+            if (crashNote.isNotEmpty()) {
+                if (cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
+                    st.pendingCrashSummary = ""
+                    st.freezeStrikes = 0
+                    st.lastCpuTicks = -1L
+                    if (root) RobloxInspector.stopPackage(pkg)
+                    Thread.sleep(600L)
+                    relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Delta Crash: $crashNote")
+                    launchedThisTick = true
+                } else {
+                    st.state = "CRASHED"
+                    st.detail = "$crashNote (queued)"
                 }
                 return@forEachIndexed
             }
