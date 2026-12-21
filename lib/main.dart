@@ -162,6 +162,45 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
     );
   }
 
+  Future<void> _runSelfUpdate() async {
+    if (_cloning || _downloading) return;
+    setState(() {
+      _downloading = true;
+      _cloneDone = 0;
+      _cloneTotal = 1;
+      _stepPercent = 5;
+      _statusText = 'Fetching ReLife OTA update...';
+    });
+
+    final sub = ClonerBridge.progressStream().listen((ev) {
+      if (!mounted) return;
+      setState(() {
+        _stepPercent = ev.percent;
+        _statusText = ev.detail;
+      });
+    });
+
+    Map<String, dynamic> res = const {'ok': false, 'message': 'Cancelled'};
+    try {
+      res = await ClonerBridge.installSelfUpdate(url: _license?.clonerApkUrl);
+    } catch (e) {
+      res = {'ok': false, 'message': '$e'};
+    } finally {
+      await sub.cancel();
+    }
+
+    if (!mounted) return;
+    final ok = res['ok'] == true;
+    final msg = res['message']?.toString() ?? '';
+    setState(() {
+      _downloading = false;
+      _stepPercent = ok ? 100 : 0;
+      _statusText = msg;
+    });
+    _snack(msg.isNotEmpty ? msg : (ok ? 'Update ready!' : 'Update failed'), error: !ok);
+    if (ok) _refresh();
+  }
+
   void _snack(String msg, {bool error = false}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
@@ -563,6 +602,79 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
       );
     }
 
+    if (lic.forceUpdateRequired) {
+      return CyberGridBackground(
+        child: Scaffold(
+          backgroundColor: Colors.transparent,
+          body: SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: Container(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  padding: const EdgeInsets.all(22),
+                  decoration: BoxDecoration(
+                    color: CyberColors.surface.withValues(alpha: 0.96),
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: CyberColors.amber, width: 1.5),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.system_update_rounded, color: CyberColors.amber, size: 28),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'RELIFE UPDATE REQUIRED${lic.latestAppVersion.isNotEmpty ? " • v${lic.latestAppVersion}" : ""}',
+                              style: const TextStyle(color: CyberColors.amber, fontSize: 15, fontWeight: FontWeight.w900),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        lic.updateNotes.isNotEmpty
+                            ? lic.updateNotes
+                            : 'The owner pushed a mandatory ReLife Update All release (${lic.installedAppVersion} -> ${lic.latestAppVersion.isNotEmpty ? lic.latestAppVersion : "Latest"}).',
+                        style: const TextStyle(color: CyberColors.textSecondary, fontSize: 12.5, height: 1.45),
+                      ),
+                      if (_downloading || _statusText.isNotEmpty) ...[
+                        const SizedBox(height: 14),
+                        _buildProgressCard(),
+                      ],
+                      const SizedBox(height: 18),
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          onPressed: _downloading ? null : _runSelfUpdate,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: CyberColors.amber,
+                            foregroundColor: CyberColors.bg,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+                          ),
+                          icon: _downloading
+                              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.2, color: CyberColors.bg))
+                              : const Icon(Icons.download_rounded, size: 19),
+                          label: Text(
+                            _downloading ? 'UPDATING RELIFE...' : 'UPDATE RELIFE NOW',
+                            style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     final r = _readiness;
     return CyberGridBackground(
       child: Scaffold(
@@ -640,6 +752,10 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
         body: ListView(
           padding: const EdgeInsets.fromLTRB(18, 22, 18, 40),
           children: [
+            if (lic.hasAppUpdate) ...[
+              _buildAppUpdateBanner(lic),
+              const SizedBox(height: 12),
+            ],
             _buildHeroCloneButton(),
             const SizedBox(height: 10),
             _buildDownloadDeltaButton(),
@@ -692,6 +808,51 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
               ..._clones.map(_buildCloneRow),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildAppUpdateBanner(LicenseStatusInfo lic) {
+    final busy = _cloning || _downloading;
+    return Container(
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: CyberColors.violet.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: CyberColors.violet.withValues(alpha: 0.65)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.rocket_launch_rounded, color: CyberColors.cyan, size: 22),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'RELIFE OTA UPDATE${lic.latestAppVersion.isNotEmpty ? " • v${lic.latestAppVersion}" : ""}',
+                  style: const TextStyle(color: CyberColors.cyan, fontWeight: FontWeight.w900, fontSize: 12),
+                ),
+                Text(
+                  lic.updateNotes.isNotEmpty
+                      ? lic.updateNotes
+                      : 'Update pushed by Owner from ReLife Dashboard (Signal #${lic.updateEpoch})',
+                  style: const TextStyle(color: CyberColors.textSecondary, fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+          ElevatedButton(
+            onPressed: busy ? null : _runSelfUpdate,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: CyberColors.cyan,
+              foregroundColor: CyberColors.bg,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            child: Text(_downloading ? 'Updating...' : 'Update', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12)),
+          ),
+        ],
       ),
     );
   }

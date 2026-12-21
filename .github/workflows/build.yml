@@ -32,8 +32,9 @@ jobs:
         run: |
           echo "sdk.dir=$ANDROID_SDK_ROOT" > android/local.properties
           echo "flutter.sdk=$FLUTTER_ROOT" >> android/local.properties
-          echo "flutter.versionName=1.0.0" >> android/local.properties
-          echo "flutter.versionCode=1" >> android/local.properties
+          APP_VER=$(grep '^version:' pubspec.yaml | awk '{print $2}')
+          echo "flutter.versionName=${APP_VER%%+*}" >> android/local.properties
+          echo "flutter.versionCode=${APP_VER##*+}" >> android/local.properties
           if [ ! -f android/gradlew ]; then
             (cd android && gradle wrapper --gradle-version 9.5.0)
           fi
@@ -60,7 +61,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Delta Cloner v1.0.0
+          name: ReLife Cloner & Rejoiner APK
           body: |
-            Dedicated Roblox & Delta APK Cloner (Flutter + Kotlin + Built-in Floating Windows).
+            ReLife Strict 1-HWID Hardware-Locked Cloner & Auto-Updater APK.
           files: build/app/outputs/flutter-apk/DeltaCloner.apk

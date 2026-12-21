@@ -378,6 +378,15 @@ class LicenseStatusInfo {
   final String message;
   final String hwidPreview;
   final String serverUrl;
+  final String installedAppVersion;
+  final String latestAppVersion;
+  final String minAppVersion;
+  final bool forceUpdate;
+  final String updateNotes;
+  final String clonerApkUrl;
+  final int updateEpoch;
+  final bool hasAppUpdate;
+  final bool forceUpdateRequired;
 
   const LicenseStatusInfo({
     required this.valid,
@@ -390,6 +399,15 @@ class LicenseStatusInfo {
     required this.message,
     required this.hwidPreview,
     required this.serverUrl,
+    this.installedAppVersion = '',
+    this.latestAppVersion = '',
+    this.minAppVersion = '',
+    this.forceUpdate = false,
+    this.updateNotes = '',
+    this.clonerApkUrl = '',
+    this.updateEpoch = 0,
+    this.hasAppUpdate = false,
+    this.forceUpdateRequired = false,
   });
 
   factory LicenseStatusInfo.fromMap(Map<dynamic, dynamic> m) {
@@ -404,6 +422,15 @@ class LicenseStatusInfo {
       message: m['message']?.toString() ?? '',
       hwidPreview: m['hwidPreview']?.toString() ?? '',
       serverUrl: m['serverUrl']?.toString() ?? '',
+      installedAppVersion: m['installedAppVersion']?.toString() ?? '',
+      latestAppVersion: m['latestAppVersion']?.toString() ?? '',
+      minAppVersion: m['minAppVersion']?.toString() ?? '',
+      forceUpdate: m['forceUpdate'] == true,
+      updateNotes: m['updateNotes']?.toString() ?? '',
+      clonerApkUrl: m['clonerApkUrl']?.toString() ?? '',
+      updateEpoch: (m['updateEpoch'] as num?)?.toInt() ?? 0,
+      hasAppUpdate: m['hasAppUpdate'] == true,
+      forceUpdateRequired: m['forceUpdateRequired'] == true,
     );
   }
 }

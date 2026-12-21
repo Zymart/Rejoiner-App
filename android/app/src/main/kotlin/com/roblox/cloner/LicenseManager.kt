@@ -22,6 +22,7 @@ object LicenseManager {
     private const val PREF_NAME = "delta_cloner_license"
     private const val KEY_SAVED_LICENSE = "saved_license_key"
     private const val KEY_SERVER_URL = "saved_server_url"
+    private const val KEY_SEEN_UPDATE_EPOCH = "seen_update_epoch"
 
     const val DEFAULT_DASHBOARD_URL = "https://relife-app.netlify.app"
     private const val VAULT_FILENAME = ".relife_vault.json"
@@ -41,6 +42,15 @@ object LicenseManager {
         val code: String,
         val message: String,
         val hwidPreview: String,
+        val installedAppVersion: String,
+        val latestAppVersion: String,
+        val minAppVersion: String,
+        val forceUpdate: Boolean,
+        val updateNotes: String,
+        val clonerApkUrl: String,
+        val updateEpoch: Int,
+        val hasAppUpdate: Boolean,
+        val forceUpdateRequired: Boolean,
         val verifiedAtMs: Long
     )
 
@@ -172,7 +182,16 @@ object LicenseManager {
             "code" to (cur?.code ?: if (getSavedKey(ctx).isEmpty()) "NOT_ACTIVATED" else "UNVERIFIED"),
             "message" to (cur?.message ?: ""),
             "hwidPreview" to DeviceIdentity.getShortPreview(ctx),
-            "serverUrl" to getServerUrl(ctx)
+            "serverUrl" to getServerUrl(ctx),
+            "installedAppVersion" to (cur?.installedAppVersion ?: ""),
+            "latestAppVersion" to (cur?.latestAppVersion ?: ""),
+            "minAppVersion" to (cur?.minAppVersion ?: ""),
+            "forceUpdate" to (cur?.forceUpdate == true),
+            "updateNotes" to (cur?.updateNotes ?: ""),
+            "clonerApkUrl" to (cur?.clonerApkUrl ?: ""),
+            "updateEpoch" to (cur?.updateEpoch ?: 0),
+            "hasAppUpdate" to (cur?.hasAppUpdate == true),
+            "forceUpdateRequired" to (cur?.forceUpdateRequired == true)
         )
     }
 
@@ -312,12 +331,34 @@ object LicenseManager {
             writeVaultField("key", key)
             writeVaultField("serverUrl", baseUrl)
 
+            var appUpdObj = json.optJSONObject("appUpdate")
+            if (appUpdObj == null) {
+                appUpdObj = fetchWebsiteConfig(baseUrl)
+            }
             if (driveUrl.isBlank()) {
-                driveUrl = fetchWebsiteDriveUrl(baseUrl)
+                driveUrl = appUpdObj?.optString("deltaDriveUrl", "").orEmpty().trim()
             }
             if (driveUrl.isNotBlank()) {
                 DeltaDriveDownloader.setWebsiteDefaultUrl(ctx, driveUrl)
             }
+
+            val latestAppVer = appUpdObj?.optString("latestAppVersion", "").orEmpty().trim()
+            val minAppVer = appUpdObj?.optString("minAppVersion", "").orEmpty().trim()
+            val forceUpd = appUpdObj?.optBoolean("forceUpdate", false) == true
+            val notes = appUpdObj?.optString("updateNotes", "").orEmpty().trim()
+            val clonerUrl = appUpdObj?.optString("clonerApkUrl", "").orEmpty().trim()
+            val remoteEpoch = appUpdObj?.optInt("updateEpoch", 0) ?: 0
+
+            val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            if (!prefs.contains(KEY_SEEN_UPDATE_EPOCH)) {
+                prefs.edit().putInt(KEY_SEEN_UPDATE_EPOCH, remoteEpoch).apply()
+            }
+            val seenEpoch = prefs.getInt(KEY_SEEN_UPDATE_EPOCH, remoteEpoch)
+            val newerVer = latestAppVer.isNotBlank() && DeltaUpdateDetector.compareVersions(latestAppVer, appVer) > 0
+            val newerEpoch = remoteEpoch > 0 && remoteEpoch > seenEpoch
+            val belowMin = minAppVer.isNotBlank() && DeltaUpdateDetector.compareVersions(minAppVer, appVer) > 0
+            val hasAppUpdate = newerVer || newerEpoch || belowMin
+            val forceUpdateRequired = forceUpd && hasAppUpdate
 
             val verified = VerifiedLicense(
                 valid = true,
@@ -329,6 +370,15 @@ object LicenseManager {
                 code = respCode,
                 message = msg,
                 hwidPreview = preview,
+                installedAppVersion = appVer,
+                latestAppVersion = latestAppVer,
+                minAppVersion = minAppVer,
+                forceUpdate = forceUpd,
+                updateNotes = notes,
+                clonerApkUrl = clonerUrl,
+                updateEpoch = remoteEpoch,
+                hasAppUpdate = hasAppUpdate,
+                forceUpdateRequired = forceUpdateRequired,
                 verifiedAtMs = System.currentTimeMillis()
             )
             activeSession = verified
@@ -346,7 +396,61 @@ object LicenseManager {
         }
     }
 
-    private fun fetchWebsiteDriveUrl(baseUrl: String): String {
+    fun installSelfUpdate(
+        ctx: Context,
+        customUrl: String?,
+        onProgress: (Int, String) -> Unit
+    ): Map<String, Any?> {
+        val targetUrl = customUrl?.trim()?.takeIf { it.isNotBlank() }
+            ?: activeSession?.clonerApkUrl?.takeIf { it.isNotBlank() }
+            ?: "https://github.com/Zymart/Rejoiner-App/releases/download/latest/DeltaCloner.apk"
+
+        onProgress(5, "Downloading ReLife update...")
+        val dl = DeltaDriveDownloader.downloadLatestApk(ctx, targetUrl, onProgress)
+        if (!dl.ok || dl.apkPath.isBlank()) {
+            return mapOf("ok" to false, "message" to dl.message.ifBlank { "Download failed" })
+        }
+
+        val apkFile = File(dl.apkPath)
+        val zipOk = runCatching {
+            java.util.zip.ZipFile(apkFile).use { z ->
+                z.getEntry("AndroidManifest.xml") != null && z.getEntry("classes.dex") != null
+            }
+        }.getOrDefault(false)
+        val pkgInfo = runCatching { ctx.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0) }.getOrNull()
+        if (!zipOk || pkgInfo == null || pkgInfo.packageName != ctx.packageName) {
+            return mapOf("ok" to false, "message" to "Downloaded file is not a valid ReLife APK (${pkgInfo?.packageName ?: "corrupt"}).")
+        }
+
+        val curEpoch = activeSession?.updateEpoch ?: 0
+        if (curEpoch > 0) {
+            ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .edit().putInt(KEY_SEEN_UPDATE_EPOCH, curEpoch).apply()
+        }
+
+        if (RobloxInspector.isRootAvailable()) {
+            onProgress(95, "Installing ReLife APK via Root...")
+            val tmpPath = "/data/local/tmp/relife_self_upd.apk"
+            val out = RobloxInspector.execRoot(
+                "settings put global verifier_verify_adb_installs 0 >/dev/null 2>&1; " +
+                    "rm -f '$tmpPath'; cat '${apkFile.absolutePath}' > '$tmpPath' && chmod 644 '$tmpPath' && " +
+                    "pm install -r -d '$tmpPath' 2>&1"
+            )
+            if (out.contains("Success", ignoreCase = true)) {
+                return mapOf("ok" to true, "installedViaRoot" to true, "message" to "Installed ReLife update!")
+            }
+        }
+
+        onProgress(95, "Opening Android Installer...")
+        val launched = ApkClonerEngine.launchPackageInstaller(ctx, apkFile)
+        return mapOf(
+            "ok" to launched,
+            "installedViaRoot" to false,
+            "message" to if (launched) "Installer opened — tap Update to finish." else "Could not open package installer."
+        )
+    }
+
+    private fun fetchWebsiteConfig(baseUrl: String): JSONObject? {
         return runCatching {
             val conn = (URL("$baseUrl/api/config").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -355,12 +459,11 @@ object LicenseManager {
                 setRequestProperty("Accept", "application/json")
             }
             if (conn.responseCode in 200..299) {
-                val txt = conn.inputStream.bufferedReader().use { it.readText() }
-                JSONObject(txt).optString("deltaDriveUrl", "").trim()
+                JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
             } else {
-                ""
+                null
             }
-        }.getOrDefault("")
+        }.getOrNull()
     }
 
     private fun verifyServerSignature(

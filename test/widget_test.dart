@@ -46,11 +46,19 @@ void main() {
       'hwidPreview': '12ab34cd...99ff',
       'code': 'OK',
       'serverUrl': 'https://relife-app.netlify.app',
+      'latestAppVersion': '1.0.2',
+      'hasAppUpdate': true,
+      'forceUpdate': true,
+      'forceUpdateRequired': true,
+      'updateEpoch': 2,
     });
     expect(lic.valid, true);
     expect(lic.tier, 'pro');
     expect(lic.maxClones, 9);
     expect(lic.boundDeviceLabel, 'UGPhone 1');
+    expect(lic.hasAppUpdate, true);
+    expect(lic.forceUpdateRequired, true);
+    expect(lic.updateEpoch, 2);
   });
 
   testWidgets('BadgedCloneIcon renders slot badge number', (WidgetTester tester) async {

@@ -146,6 +146,18 @@ class ClonerBridge {
     return LicenseStatusInfo.fromMap(res ?? const {});
   }
 
+  static Future<Map<String, dynamic>> installSelfUpdate({String? url}) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'installSelfUpdate',
+      url != null && url.trim().isNotEmpty ? {'url': url.trim()} : null,
+    );
+    return {
+      'ok': res?['ok'] == true,
+      'installedViaRoot': res?['installedViaRoot'] == true,
+      'message': res?['message']?.toString() ?? '',
+    };
+  }
+
   static Future<bool> openExternalUrl(String url) async =>
       (await _method.invokeMethod<bool>('openExternalUrl', {'url': url.trim()})) == true;
 }

@@ -79,6 +79,20 @@ class MainActivity : FlutterActivity() {
                 result.success(LicenseManager.getCurrentMap(this))
             }
 
+            "installSelfUpdate" -> {
+                val url = call.argument<String>("url")
+                ioExec.execute {
+                    val res = LicenseManager.installSelfUpdate(this, url) { pct, detail ->
+                        mainHandler.post {
+                            progressSink?.success(
+                                mapOf("stage" to "self_update", "percent" to pct, "detail" to detail)
+                            )
+                        }
+                    }
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
             "setLicenseServerUrl" -> {
                 val url = call.argument<String>("url").orEmpty()
                 LicenseManager.setServerUrl(this, url)
