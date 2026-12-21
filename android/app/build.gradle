@@ -70,13 +70,14 @@ tasks.register("buildCloneRuntimeDex") {
 
     doLast {
         outAssetsDir.mkdirs()
-        def javacOutDir = new File(runtimeProj.buildDir, "intermediates/javac/release/classes")
+        def rtBuild = runtimeProj.layout.buildDirectory.get().asFile
+        def javacOutDir = new File(rtBuild, "intermediates/javac/release/compileReleaseJavaWithJavac/classes")
         if (!javacOutDir.exists()) {
-            javacOutDir = new File(runtimeProj.buildDir, "intermediates/javac/release/compileReleaseJavaWithJavac/classes")
+            javacOutDir = new File(rtBuild, "intermediates/javac/release/classes")
         }
         def classFiles = fileTree(javacOutDir).matching { include "**/*.class" }.files
         if (classFiles.isEmpty()) {
-            throw new GradleException("No compiled :clone-runtime classes found in " + runtimeProj.buildDir)
+            throw new GradleException("No compiled :clone-runtime classes found in " + rtBuild)
         }
 
         def sdkDir = android.sdkDirectory
@@ -91,7 +92,7 @@ tasks.register("buildCloneRuntimeDex") {
             androidJar = new File(sdkDir, "platforms/android-34/android.jar")
         }
 
-        def tmpDexDir = new File(buildDir, "tmp/clone_runtime_dex")
+        def tmpDexDir = layout.buildDirectory.dir("tmp/clone_runtime_dex").get().asFile
         tmpDexDir.deleteDir()
         tmpDexDir.mkdirs()
 

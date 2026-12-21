@@ -25,7 +25,7 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.10.2'
+          gradle-version: '9.4.0'
           validate-wrappers: false
 
       - name: Generate local.properties & Gradle Wrapper
@@ -35,7 +35,7 @@ jobs:
           echo "flutter.versionName=1.0.0" >> android/local.properties
           echo "flutter.versionCode=1" >> android/local.properties
           if [ ! -f android/gradlew ]; then
-            (cd android && gradle wrapper --gradle-version 8.10.2)
+            (cd android && gradle wrapper --gradle-version 9.4.0)
           fi
           chmod +x android/gradlew
 
