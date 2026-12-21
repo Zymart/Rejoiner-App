@@ -17,7 +17,7 @@ def flutterVersionName = localProperties.getProperty("flutter.versionName") ?: "
 
 android {
     namespace = "com.roblox.cloner"
-    compileSdk = 34
+    compileSdk = 36
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -87,9 +87,11 @@ tasks.register("buildCloneRuntimeDex") {
             throw new GradleException("Android SDK build-tools with lib/d8.jar not found in " + buildToolsDir)
         }
         def d8Jar = new File(btVerDir, "lib/d8.jar")
-        def androidJar = new File(sdkDir, "platforms/android-${android.compileSdkVersion.replaceAll('[^0-9]', '')}/android.jar")
+        def platformsDir = new File(sdkDir, "platforms")
+        def androidJar = new File(platformsDir, "android-${android.compileSdkVersion.replaceAll('[^0-9]', '')}/android.jar")
         if (!androidJar.exists()) {
-            androidJar = new File(sdkDir, "platforms/android-34/android.jar")
+            def pDir = platformsDir.listFiles()?.findAll { new File(it, "android.jar").exists() }?.sort { a, b -> b.name <=> a.name }?.first()
+            androidJar = new File(pDir, "android.jar")
         }
 
         def tmpDexDir = layout.buildDirectory.dir("tmp/clone_runtime_dex").get().asFile
