@@ -121,4 +121,31 @@ class ClonerBridge {
       'name': res['name']?.toString() ?? 'Delta.apk',
     };
   }
+
+  static Future<LicenseStatusInfo> getLicenseStatus({bool forceCheck = true}) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'getLicenseStatus',
+      {'forceCheck': forceCheck},
+    );
+    return LicenseStatusInfo.fromMap(res ?? const {});
+  }
+
+  static Future<LicenseStatusInfo> activateLicense(String key, {String? serverUrl}) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'activateLicense',
+      {
+        'key': key.trim(),
+        if (serverUrl != null && serverUrl.trim().isNotEmpty) 'serverUrl': serverUrl.trim(),
+      },
+    );
+    return LicenseStatusInfo.fromMap(res ?? const {});
+  }
+
+  static Future<LicenseStatusInfo> logoutLicense() async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('logoutLicense');
+    return LicenseStatusInfo.fromMap(res ?? const {});
+  }
+
+  static Future<bool> openExternalUrl(String url) async =>
+      (await _method.invokeMethod<bool>('openExternalUrl', {'url': url.trim()})) == true;
 }

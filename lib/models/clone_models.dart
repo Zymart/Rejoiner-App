@@ -366,3 +366,44 @@ class UpdateStatusInfo {
     );
   }
 }
+
+class LicenseStatusInfo {
+  final bool valid;
+  final String key;
+  final String tier;
+  final int maxClones;
+  final String boundDeviceLabel;
+  final String webhookUrl;
+  final String code;
+  final String message;
+  final String hwidPreview;
+  final String serverUrl;
+
+  const LicenseStatusInfo({
+    required this.valid,
+    required this.key,
+    required this.tier,
+    required this.maxClones,
+    required this.boundDeviceLabel,
+    required this.webhookUrl,
+    required this.code,
+    required this.message,
+    required this.hwidPreview,
+    required this.serverUrl,
+  });
+
+  factory LicenseStatusInfo.fromMap(Map<dynamic, dynamic> m) {
+    return LicenseStatusInfo(
+      valid: m['valid'] == true,
+      key: m['key']?.toString() ?? '',
+      tier: m['tier']?.toString() ?? '',
+      maxClones: (m['maxClones'] as num?)?.toInt() ?? 0,
+      boundDeviceLabel: m['boundDeviceLabel']?.toString() ?? '',
+      webhookUrl: m['webhookUrl']?.toString() ?? '',
+      code: m['code']?.toString() ?? '',
+      message: m['message']?.toString() ?? '',
+      hwidPreview: m['hwidPreview']?.toString() ?? '',
+      serverUrl: m['serverUrl']?.toString() ?? '',
+    );
+  }
+}

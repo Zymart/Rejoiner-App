@@ -34,7 +34,9 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
   bool _loading = true;
   bool _cloning = false;
   bool _downloading = false;
+  bool _checkingLicense = false;
   String _driveSourceUrl = '';
+  LicenseStatusInfo? _license;
   SystemReadiness? _readiness;
   UpdateStatusInfo? _updateInfo;
   List<InstalledClone> _clones = const [];
@@ -53,6 +55,16 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
   Future<void> _refresh() async {
     setState(() => _loading = true);
     try {
+      final lic = await ClonerBridge.getLicenseStatus(forceCheck: true);
+      if (!mounted) return;
+      if (!lic.valid) {
+        setState(() {
+          _license = lic;
+          _loading = false;
+        });
+        return;
+      }
+
       final results = await Future.wait([
         ClonerBridge.getSystemReadiness(),
         ClonerBridge.listInstalledClones(),
@@ -60,6 +72,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
       ]);
       if (!mounted) return;
       setState(() {
+        _license = lic;
         _readiness = results[0] as SystemReadiness;
         _clones = results[1] as List<InstalledClone>;
         _driveSourceUrl = (results[2] as String).trim();
@@ -74,6 +87,79 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
       setState(() => _loading = false);
       _snack('Load error: $e', error: true);
     }
+  }
+
+  Future<void> _activateLicenseKey(String key, String serverUrl) async {
+    if (_checkingLicense) return;
+    setState(() => _checkingLicense = true);
+    try {
+      final lic = await ClonerBridge.activateLicense(key, serverUrl: serverUrl);
+      if (!mounted) return;
+      setState(() {
+        _license = lic;
+        _checkingLicense = false;
+      });
+      if (lic.valid) {
+        _snack('Activated! Strictly locked to this 1 HWID (${lic.tier.toUpperCase()} • max ${lic.maxClones}).');
+        _refresh();
+      } else {
+        _snack(lic.message.isNotEmpty ? lic.message : 'Activation rejected (${lic.code})', error: true);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _checkingLicense = false);
+      _snack('License check failed: $e', error: true);
+    }
+  }
+
+  Future<void> _showLicenseDetailsDialog() async {
+    final lic = _license;
+    if (lic == null) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: CyberColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: CyberColors.emerald.withValues(alpha: 0.5)),
+        ),
+        title: const Row(
+          children: [
+            Icon(Icons.verified_user_rounded, color: CyberColors.emerald, size: 22),
+            SizedBox(width: 10),
+            Text('Strict 1-HWID License', style: TextStyle(color: CyberColors.textPrimary, fontSize: 15, fontWeight: FontWeight.w800)),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Key: ${lic.key}', style: const TextStyle(color: CyberColors.cyan, fontFamily: 'monospace', fontSize: 12.5, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 6),
+            Text('Tier: ${lic.tier.toUpperCase()} (Max ${lic.maxClones} clones)', style: const TextStyle(color: CyberColors.textPrimary, fontSize: 12.5)),
+            const SizedBox(height: 4),
+            Text('Device Lock: ${lic.boundDeviceLabel.isNotEmpty ? lic.boundDeviceLabel : lic.hwidPreview}', style: const TextStyle(color: CyberColors.textSecondary, fontSize: 12)),
+            const SizedBox(height: 4),
+            Text('HWID Hash: ${lic.hwidPreview}', style: const TextStyle(color: CyberColors.textSecondary, fontFamily: 'monospace', fontSize: 11)),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              final cleared = await ClonerBridge.logoutLicense();
+              if (mounted) setState(() => _license = cleared);
+            },
+            child: const Text('Clear Key', style: TextStyle(color: CyberColors.crimson)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx),
+            style: ElevatedButton.styleFrom(backgroundColor: CyberColors.cyan, foregroundColor: CyberColors.bg),
+            child: const Text('Done', style: TextStyle(fontWeight: FontWeight.w800)),
+          ),
+        ],
+      ),
+    );
   }
 
   void _snack(String msg, {bool error = false}) {
@@ -123,11 +209,12 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
     );
     if (chosenApp == null || !mounted) return;
 
+    final maxAllowed = (_license?.maxClones ?? 4).clamp(1, 9);
     final count = await showModalBottomSheet<int>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => _PickCountSheet(app: chosenApp),
+      builder: (ctx) => _PickCountSheet(app: chosenApp, maxAllowed: maxAllowed),
     );
     if (count == null || count < 1 || count > 9 || !mounted) return;
 
@@ -260,11 +347,12 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
     if (_clones.isNotEmpty) {
       await _updateOutdatedClonesFromApk(info, _clones.map((c) => c.pkg).toList());
     } else {
+      final maxAllowed = (_license?.maxClones ?? 4).clamp(1, 9);
       final count = await showModalBottomSheet<int>(
         context: context,
         isScrollControlled: true,
         backgroundColor: Colors.transparent,
-        builder: (ctx) => _PickCountSheet(app: info),
+        builder: (ctx) => _PickCountSheet(app: info, maxAllowed: maxAllowed),
       );
       if (count != null && count >= 1 && count <= 9 && mounted) {
         await _runCloningBatch(info, count);
@@ -453,6 +541,28 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final lic = _license;
+    if (lic == null && _loading) {
+      return const CyberGridBackground(
+        child: Scaffold(
+          backgroundColor: Colors.transparent,
+          body: Center(
+            child: CircularProgressIndicator(color: CyberColors.cyan),
+          ),
+        ),
+      );
+    }
+    if (lic == null || !lic.valid) {
+      return CyberGridBackground(
+        child: _LicenseGateView(
+          initialInfo: lic,
+          busy: _checkingLicense || _loading,
+          onActivate: _activateLicenseKey,
+          onOpenDashboard: (url) => ClonerBridge.openExternalUrl(url),
+        ),
+      );
+    }
+
     final r = _readiness;
     return CyberGridBackground(
       child: Scaffold(
@@ -485,6 +595,18 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
             ],
           ),
           actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: GestureDetector(
+                onTap: _showLicenseDetailsDialog,
+                child: Center(
+                  child: CyberTag(
+                    text: '${lic.tier.toUpperCase()} • ${lic.maxClones}',
+                    color: CyberColors.emerald,
+                  ),
+                ),
+              ),
+            ),
             if (r != null) ...[
               Padding(
                 padding: const EdgeInsets.only(right: 6),
@@ -1102,7 +1224,8 @@ class _PickAppSheetState extends State<_PickAppSheet> {
 
 class _PickCountSheet extends StatefulWidget {
   final SourceApkInfo app;
-  const _PickCountSheet({required this.app});
+  final int maxAllowed;
+  const _PickCountSheet({required this.app, this.maxAllowed = 9});
 
   @override
   State<_PickCountSheet> createState() => _PickCountSheetState();
@@ -1113,6 +1236,8 @@ class _PickCountSheetState extends State<_PickCountSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final maxAllowed = widget.maxAllowed.clamp(1, 9);
+    if (_selected > maxAllowed) _selected = maxAllowed;
     return Container(
       decoration: const BoxDecoration(
         color: CyberColors.surface,
@@ -1148,7 +1273,7 @@ class _PickCountSheetState extends State<_PickCountSheet> {
                       style: const TextStyle(color: CyberColors.textPrimary, fontWeight: FontWeight.w800, fontSize: 15),
                     ),
                     Text(
-                      'How many clones? (Max 9)',
+                      'How many clones? (License max: $maxAllowed)',
                       style: const TextStyle(color: CyberColors.cyan, fontSize: 12, fontWeight: FontWeight.w600),
                     ),
                   ],
@@ -1166,28 +1291,53 @@ class _PickCountSheetState extends State<_PickCountSheet> {
             physics: const NeverScrollableScrollPhysics(),
             children: List.generate(9, (idx) {
               final num = idx + 1;
-              final active = _selected == num;
+              final allowed = num <= maxAllowed;
+              final active = _selected == num && allowed;
               return Material(
-                color: active ? CyberColors.cyan : CyberColors.surfaceElevated,
+                color: !allowed
+                    ? CyberColors.bg
+                    : (active ? CyberColors.cyan : CyberColors.surfaceElevated),
                 borderRadius: BorderRadius.circular(12),
                 child: InkWell(
-                  onTap: () => setState(() => _selected = num),
+                  onTap: allowed ? () => setState(() => _selected = num) : null,
                   borderRadius: BorderRadius.circular(12),
                   child: Container(
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: active ? CyberColors.cyan : CyberColors.border, width: 1.4),
-                    ),
-                    alignment: Alignment.center,
-                    child: Text(
-                      '$num',
-                      style: TextStyle(
-                        color: active ? CyberColors.bg : CyberColors.textPrimary,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w900,
-                        fontFamily: 'monospace',
+                      border: Border.all(
+                        color: !allowed
+                            ? CyberColors.border.withValues(alpha: 0.35)
+                            : (active ? CyberColors.cyan : CyberColors.border),
+                        width: 1.4,
                       ),
                     ),
+                    alignment: Alignment.center,
+                    child: allowed
+                        ? Text(
+                            '$num',
+                            style: TextStyle(
+                              color: active ? CyberColors.bg : CyberColors.textPrimary,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w900,
+                              fontFamily: 'monospace',
+                            ),
+                          )
+                        : Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.lock_rounded, size: 13, color: CyberColors.textSecondary.withValues(alpha: 0.45)),
+                              const SizedBox(width: 4),
+                              Text(
+                                '$num',
+                                style: TextStyle(
+                                  color: CyberColors.textSecondary.withValues(alpha: 0.45),
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                  fontFamily: 'monospace',
+                                ),
+                              ),
+                            ],
+                          ),
                   ),
                 ),
               );
@@ -1326,6 +1476,260 @@ class _DriveLinkDialogState extends State<_DriveLinkDialog> {
           child: Text(widget.primaryLabel, style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12)),
         ),
       ],
+    );
+  }
+}
+
+class _LicenseGateView extends StatefulWidget {
+  final LicenseStatusInfo? initialInfo;
+  final bool busy;
+  final Future<void> Function(String key, String serverUrl) onActivate;
+  final Future<bool> Function(String url) onOpenDashboard;
+
+  const _LicenseGateView({
+    required this.initialInfo,
+    required this.busy,
+    required this.onActivate,
+    required this.onOpenDashboard,
+  });
+
+  @override
+  State<_LicenseGateView> createState() => _LicenseGateViewState();
+}
+
+class _LicenseGateViewState extends State<_LicenseGateView> {
+  late final TextEditingController _keyCtrl;
+  late final TextEditingController _urlCtrl;
+  bool _showUrl = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _keyCtrl = TextEditingController(text: widget.initialInfo?.key ?? '');
+    _urlCtrl = TextEditingController(
+      text: (widget.initialInfo?.serverUrl.isNotEmpty ?? false)
+          ? widget.initialInfo!.serverUrl
+          : 'https://delta-cloner-hub.netlify.app',
+    );
+  }
+
+  @override
+  void dispose() {
+    _keyCtrl.dispose();
+    _urlCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final info = widget.initialInfo;
+    final hasErr = info != null &&
+        !info.valid &&
+        info.message.isNotEmpty &&
+        info.code != 'NOT_ACTIVATED';
+
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 440),
+              padding: const EdgeInsets.all(22),
+              decoration: BoxDecoration(
+                color: CyberColors.surface.withValues(alpha: 0.96),
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(color: CyberColors.cyan.withValues(alpha: 0.5), width: 1.4),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(11),
+                          gradient: const LinearGradient(colors: [CyberColors.cyan, CyberColors.emerald]),
+                        ),
+                        child: const Icon(Icons.lock_rounded, color: CyberColors.bg, size: 22),
+                      ),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'DELTA CLONER LICENSE',
+                              style: TextStyle(color: CyberColors.textPrimary, fontSize: 16, fontWeight: FontWeight.w900, letterSpacing: 0.9),
+                            ),
+                            Text(
+                              'Strictly 1-HWID Hardware Lock',
+                              style: TextStyle(color: CyberColors.emerald, fontSize: 11.5, fontWeight: FontWeight.w700),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    '1. Tap "Get Key via Discord" below and log in — your key is created automatically.\n2. Paste your key here to bind strictly to this 1 device (anti-HWID-changer protected).',
+                    style: TextStyle(color: CyberColors.textSecondary, fontSize: 12.5, height: 1.45),
+                  ),
+                  const SizedBox(height: 12),
+                  if ((info?.hwidPreview ?? '').isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: CyberColors.bg,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: CyberColors.border),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.memory_rounded, size: 15, color: CyberColors.cyan),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'HWID: ${info!.hwidPreview}',
+                              style: const TextStyle(color: CyberColors.textSecondary, fontSize: 11, fontFamily: 'monospace'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (hasErr) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(11),
+                      decoration: BoxDecoration(
+                        color: CyberColors.crimson.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: CyberColors.crimson.withValues(alpha: 0.7)),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(Icons.gpp_bad_rounded, color: CyberColors.crimson, size: 18),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '${info.code}: ${info.message}',
+                              style: const TextStyle(color: CyberColors.textPrimary, fontSize: 11.5, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: _keyCtrl,
+                    textCapitalization: TextCapitalization.characters,
+                    style: const TextStyle(
+                      color: CyberColors.cyan,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      fontFamily: 'monospace',
+                      letterSpacing: 1.0,
+                    ),
+                    decoration: InputDecoration(
+                      labelText: 'LICENSE KEY',
+                      labelStyle: const TextStyle(color: CyberColors.textSecondary, fontSize: 11.5),
+                      hintText: 'DC-XXXX-XXXX-XXXX',
+                      hintStyle: TextStyle(color: CyberColors.textSecondary.withValues(alpha: 0.5)),
+                      filled: true,
+                      fillColor: CyberColors.surfaceElevated,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: CyberColors.border),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: CyberColors.cyan, width: 1.5),
+                      ),
+                    ),
+                  ),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: () => setState(() => _showUrl = !_showUrl),
+                      child: Text(
+                        _showUrl ? 'Hide Dashboard URL' : 'Change Dashboard URL',
+                        style: const TextStyle(color: CyberColors.textSecondary, fontSize: 11.5),
+                      ),
+                    ),
+                  ),
+                  if (_showUrl) ...[
+                    TextField(
+                      controller: _urlCtrl,
+                      style: const TextStyle(color: CyberColors.textPrimary, fontSize: 12, fontFamily: 'monospace'),
+                      decoration: InputDecoration(
+                        labelText: 'NETLIFY DASHBOARD URL',
+                        labelStyle: const TextStyle(color: CyberColors.textSecondary, fontSize: 11),
+                        filled: true,
+                        fillColor: CyberColors.surfaceElevated,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: const BorderSide(color: CyberColors.border),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: const BorderSide(color: CyberColors.cyan),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      onPressed: widget.busy ? null : () => widget.onActivate(_keyCtrl.text.trim(), _urlCtrl.text.trim()),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: CyberColors.emerald,
+                        foregroundColor: CyberColors.bg,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+                      ),
+                      icon: widget.busy
+                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.2, color: CyberColors.bg))
+                          : const Icon(Icons.verified_user_rounded, size: 19),
+                      label: Text(
+                        widget.busy ? 'VERIFYING HARDWARE LOCK...' : 'ACTIVATE & LOCK TO THIS DEVICE',
+                        style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5, letterSpacing: 0.6),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: widget.busy ? null : () => widget.onOpenDashboard(_urlCtrl.text.trim()),
+                      style: OutlinedButton.styleFrom(
+                        side: BorderSide(color: CyberColors.cyan.withValues(alpha: 0.6)),
+                        foregroundColor: CyberColors.cyan,
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+                      ),
+                      icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                      label: const Text(
+                        'GET KEY VIA DISCORD DASHBOARD',
+                        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12, letterSpacing: 0.5),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

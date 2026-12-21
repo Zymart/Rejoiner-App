@@ -36,6 +36,23 @@ void main() {
     expect(upd.driveError, '');
   });
 
+  test('LicenseStatusInfo parses strict 1-HWID fields cleanly', () {
+    final lic = LicenseStatusInfo.fromMap({
+      'valid': true,
+      'key': 'DC-AABB-CCDD-EEFF',
+      'tier': 'pro',
+      'maxClones': 9,
+      'boundDeviceLabel': 'UGPhone 1',
+      'hwidPreview': '12ab34cd...99ff',
+      'code': 'OK',
+      'serverUrl': 'https://delta-cloner-hub.netlify.app',
+    });
+    expect(lic.valid, true);
+    expect(lic.tier, 'pro');
+    expect(lic.maxClones, 9);
+    expect(lic.boundDeviceLabel, 'UGPhone 1');
+  });
+
   testWidgets('BadgedCloneIcon renders slot badge number', (WidgetTester tester) async {
     await tester.pumpWidget(
       const MaterialApp(

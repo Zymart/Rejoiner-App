@@ -52,6 +52,51 @@ class MainActivity : FlutterActivity() {
 
     private fun handleMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "getLicenseStatus" -> {
+                val forceCheck = call.argument<Boolean>("forceCheck") ?: true
+                ioExec.execute {
+                    val saved = LicenseManager.getSavedKey(this)
+                    val res = if (forceCheck && saved.isNotBlank()) {
+                        LicenseManager.verifyAndActivate(this, saved)
+                    } else {
+                        LicenseManager.getCurrentMap(this)
+                    }
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "activateLicense" -> {
+                val key = call.argument<String>("key").orEmpty()
+                val serverUrl = call.argument<String>("serverUrl")
+                ioExec.execute {
+                    val res = LicenseManager.verifyAndActivate(this, key, serverUrl)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "logoutLicense" -> {
+                LicenseManager.clearSession(this)
+                result.success(LicenseManager.getCurrentMap(this))
+            }
+
+            "setLicenseServerUrl" -> {
+                val url = call.argument<String>("url").orEmpty()
+                LicenseManager.setServerUrl(this, url)
+                result.success(true)
+            }
+
+            "openExternalUrl" -> {
+                val url = call.argument<String>("url").orEmpty().trim()
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    runCatching {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                    result.success(true)
+                } else {
+                    result.success(false)
+                }
+            }
+
             "getSystemReadiness" -> ioExec.execute {
                 val res = RobloxInspector.getSystemReadiness(this)
                 mainHandler.post { result.success(res) }
@@ -174,6 +219,35 @@ class MainActivity : FlutterActivity() {
                     autoInstall = args["autoInstall"] as? Boolean ?: true,
                     grantOverlayAfterInstall = args["grantOverlayAfterInstall"] as? Boolean ?: true
                 )
+                if (!LicenseManager.isLicensedInSession()) {
+                    result.success(
+                        mapOf(
+                            "ok" to false,
+                            "outputApkPath" to "",
+                            "targetPkg" to req.targetPkg,
+                            "cloneLabel" to req.cloneLabel,
+                            "installedViaRoot" to false,
+                            "launchedSystemInstaller" to false,
+                            "message" to "Strict 1-HWID license verification required before cloning."
+                        )
+                    )
+                    return
+                }
+                val maxAllowed = LicenseManager.getMaxClonesAllowed()
+                if (req.slotNumber > maxAllowed) {
+                    result.success(
+                        mapOf(
+                            "ok" to false,
+                            "outputApkPath" to "",
+                            "targetPkg" to req.targetPkg,
+                            "cloneLabel" to req.cloneLabel,
+                            "installedViaRoot" to false,
+                            "launchedSystemInstaller" to false,
+                            "message" to "License tier limit reached (max $maxAllowed clones allowed)."
+                        )
+                    )
+                    return
+                }
                 ioExec.execute {
                     val res = ApkClonerEngine.cloneApk(this, req) { stage, pct, detail ->
                         mainHandler.post {

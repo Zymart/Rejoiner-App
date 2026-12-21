@@ -1,0 +1,277 @@
+package com.roblox.cloner
+
+import android.content.Context
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.KeyFactory
+import java.security.Signature
+import java.security.spec.X509EncodedKeySpec
+import java.util.UUID
+
+/**
+ * Enforces strictly 1-HWID server-signed license verification against Delta Dashboard (Netlify).
+ * Responses are verified with a pinned ECDSA P-256 Public Key so offline/HTTP-proxy mocks cannot bypass.
+ */
+object LicenseManager {
+    private const val PREF_NAME = "delta_cloner_license"
+    private const val KEY_SAVED_LICENSE = "saved_license_key"
+    private const val KEY_SERVER_URL = "saved_server_url"
+
+    const val DEFAULT_DASHBOARD_URL = "https://delta-cloner-hub.netlify.app"
+
+    // Pinned ECDSA P-256 SPKI Public Key matching Netlify LICENSE_PRIVATE_KEY (public key only!)
+    private const val SERVER_PUBLIC_KEY_B64 =
+        "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGjXfVuofimtDSvGdQzkSdm4hlOKY9zr4hwKemj90HF4SlURryx1janIWOf1TdS/+fzV/7fqqFHi30HgQO5p7gQ=="
+
+    data class VerifiedLicense(
+        val valid: Boolean,
+        val key: String,
+        val tier: String,
+        val maxClones: Int,
+        val boundDeviceLabel: String,
+        val webhookUrl: String,
+        val code: String,
+        val message: String,
+        val hwidPreview: String,
+        val verifiedAtMs: Long
+    )
+
+    @Volatile
+    private var activeSession: VerifiedLicense? = null
+
+    fun getSavedKey(ctx: Context): String =
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_LICENSE, "").orEmpty().trim()
+
+    fun getServerUrl(ctx: Context): String =
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SERVER_URL, DEFAULT_DASHBOARD_URL)
+            ?.trim()
+            ?.trimEnd('/')
+            ?.ifBlank { DEFAULT_DASHBOARD_URL }
+            ?: DEFAULT_DASHBOARD_URL
+
+    fun setServerUrl(ctx: Context, url: String) {
+        val clean = url.trim().trimEnd('/').ifBlank { DEFAULT_DASHBOARD_URL }
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_SERVER_URL, clean).apply()
+    }
+
+    fun clearSession(ctx: Context) {
+        activeSession = null
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().remove(KEY_SAVED_LICENSE).apply()
+    }
+
+    fun isLicensedInSession(): Boolean {
+        val cur = activeSession ?: return false
+        if (!cur.valid) return false
+        // Require periodic re-check every 12 hours
+        return (System.currentTimeMillis() - cur.verifiedAtMs) < 12L * 3600L * 1000L
+    }
+
+    fun getMaxClonesAllowed(): Int =
+        (activeSession?.takeIf { it.valid }?.maxClones ?: 0).coerceIn(0, 9)
+
+    fun getCurrentMap(ctx: Context): Map<String, Any?> {
+        val cur = activeSession
+        return mapOf(
+            "valid" to isLicensedInSession(),
+            "key" to (cur?.key ?: getSavedKey(ctx)),
+            "tier" to (cur?.tier ?: ""),
+            "maxClones" to (cur?.maxClones ?: 0),
+            "boundDeviceLabel" to (cur?.boundDeviceLabel ?: ""),
+            "webhookUrl" to (cur?.webhookUrl ?: ""),
+            "code" to (cur?.code ?: if (getSavedKey(ctx).isEmpty()) "NOT_ACTIVATED" else "UNVERIFIED"),
+            "message" to (cur?.message ?: ""),
+            "hwidPreview" to DeviceIdentity.getShortPreview(ctx),
+            "serverUrl" to getServerUrl(ctx)
+        )
+    }
+
+    fun verifyAndActivate(
+        ctx: Context,
+        rawKey: String,
+        serverUrlOverride: String? = null
+    ): Map<String, Any?> {
+        val key = rawKey.trim().uppercase()
+        if (!serverUrlOverride.isNullOrBlank()) {
+            setServerUrl(ctx, serverUrlOverride)
+        }
+        val baseUrl = getServerUrl(ctx)
+        val preview = DeviceIdentity.getShortPreview(ctx)
+
+        if (key.isBlank()) {
+            activeSession = null
+            return mapOf(
+                "valid" to false,
+                "code" to "EMPTY_KEY",
+                "message" to "Please enter your license key from the dashboard.",
+                "hwidPreview" to preview,
+                "serverUrl" to baseUrl
+            )
+        }
+
+        val nonce = UUID.randomUUID().toString().replace("-", "").take(24)
+        val timestamp = System.currentTimeMillis()
+        val attestation = DeviceIdentity.buildSignedAttestation(ctx, key, nonce, timestamp)
+
+        val clones = runCatching {
+            RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx).size
+        }.getOrDefault(0)
+
+        val appVer = runCatching {
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "1.0"
+        }.getOrDefault("1.0")
+
+        val payload = JSONObject().apply {
+            put("key", key)
+            put("nonce", nonce)
+            put("timestamp", timestamp)
+            put("fingerprint", JSONObject().apply {
+                put("hardwareHash", attestation.hardwareHash)
+                put("widevineId", attestation.widevineId)
+                put("androidId", attestation.androidId)
+                put("keystorePubKey", attestation.keystorePubKey)
+                put("signature", attestation.signature)
+                put("deviceLabel", attestation.deviceLabel)
+                put("tamperFlags", JSONArray(attestation.tamperFlags))
+            })
+            put("telemetry", JSONObject().apply {
+                put("cloneCount", clones)
+                put("appVersion", appVer)
+            })
+        }
+
+        val endpoint = "$baseUrl/api/verify-key"
+        return try {
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15000
+                readTimeout = 20000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val bodyStr = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val json = JSONObject(bodyStr.ifBlank { "{}" })
+
+            val validFlag = json.optBoolean("valid", false)
+            val respCode = json.optString("code", if (validFlag) "OK" else "HTTP_$code")
+            val msg = json.optString("message", "Verification failed ($code)")
+            val sig = json.optString("sig", "")
+            val respNonce = json.optString("nonce", "")
+            val serverTime = json.optLong("serverTime", 0L)
+            val tier = json.optString("tier", "starter")
+            val maxClones = json.optInt("maxClones", 4).coerceIn(1, 9)
+            val expiresAt = json.optString("expiresAt", "")
+            val boundLabel = json.optString("boundDeviceLabel", attestation.deviceLabel)
+            val webhookUrl = json.optString("webhookUrl", "")
+
+            if (!validFlag || code !in 200..299) {
+                activeSession = null
+                return mapOf(
+                    "valid" to false,
+                    "key" to key,
+                    "code" to respCode,
+                    "message" to msg,
+                    "hwidPreview" to preview,
+                    "serverUrl" to baseUrl
+                )
+            }
+
+            if (respNonce != nonce) {
+                activeSession = null
+                return mapOf(
+                    "valid" to false,
+                    "key" to key,
+                    "code" to "NONCE_MISMATCH",
+                    "message" to "Server nonce mismatch (possible replay/proxy).",
+                    "hwidPreview" to preview,
+                    "serverUrl" to baseUrl
+                )
+            }
+
+            if (!verifyServerSignature(
+                    valid = true,
+                    key = key,
+                    nonce = respNonce,
+                    serverTime = serverTime,
+                    tier = tier,
+                    maxClones = maxClones,
+                    expiresAt = expiresAt,
+                    hardwareHash = attestation.hardwareHash,
+                    signatureB64 = sig
+                )
+            ) {
+                activeSession = null
+                return mapOf(
+                    "valid" to false,
+                    "key" to key,
+                    "code" to "INVALID_SERVER_SIGNATURE",
+                    "message" to "Server cryptographic signature invalid (ensure LICENSE_PRIVATE_KEY is set on Netlify).",
+                    "hwidPreview" to preview,
+                    "serverUrl" to baseUrl
+                )
+            }
+
+            ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .edit().putString(KEY_SAVED_LICENSE, key).apply()
+
+            val verified = VerifiedLicense(
+                valid = true,
+                key = key,
+                tier = tier,
+                maxClones = maxClones,
+                boundDeviceLabel = boundLabel,
+                webhookUrl = webhookUrl,
+                code = respCode,
+                message = msg,
+                hwidPreview = preview,
+                verifiedAtMs = System.currentTimeMillis()
+            )
+            activeSession = verified
+            getCurrentMap(ctx)
+        } catch (t: Throwable) {
+            activeSession = null
+            mapOf(
+                "valid" to false,
+                "key" to key,
+                "code" to "NETWORK_ERROR",
+                "message" to "License check error: ${t.message ?: t.javaClass.simpleName}",
+                "hwidPreview" to preview,
+                "serverUrl" to baseUrl
+            )
+        }
+    }
+
+    private fun verifyServerSignature(
+        valid: Boolean,
+        key: String,
+        nonce: String,
+        serverTime: Long,
+        tier: String,
+        maxClones: Int,
+        expiresAt: String,
+        hardwareHash: String,
+        signatureB64: String
+    ): Boolean {
+        if (signatureB64.isBlank()) return false
+        return runCatching {
+            val spkiBytes = Base64.decode(SERVER_PUBLIC_KEY_B64, Base64.DEFAULT)
+            val pubKey = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(spkiBytes))
+            val canonical = "${if (valid) "1" else "0"}|$key|$nonce|$serverTime|$tier|$maxClones|$expiresAt|$hardwareHash"
+            val verifier = Signature.getInstance("SHA256withECDSA")
+            verifier.initVerify(pubKey)
+            verifier.update(canonical.toByteArray(Charsets.UTF_8))
+            verifier.verify(Base64.decode(signatureB64, Base64.DEFAULT))
+        }.getOrDefault(false)
+    }
+}
