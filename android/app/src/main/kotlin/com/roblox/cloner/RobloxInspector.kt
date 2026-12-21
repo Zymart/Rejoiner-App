@@ -509,6 +509,48 @@ $sizeLines
         }.getOrDefault(false)
     }
 
+    /**
+     * Checks `dumpsys window windows` in a single root call to find which clone packages
+     * actually have a visible/on-screen Activity window right now (vs sitting closed/hidden in Recents).
+     * Returns `null` if dumpsys output is unavailable/unparseable so callers fail-open safely.
+     */
+    fun readVisibleClonePackages(pkgs: List<String>): Set<String>? {
+        if (!isRootAvailable() || pkgs.isEmpty()) return null
+        val out = execRoot("dumpsys window windows 2>/dev/null", timeoutSec = 8L)
+        if (out.isBlank() || (!out.contains("Window #") && !out.contains("Window{"))) {
+            return null
+        }
+
+        val targetSet = pkgs.toSet()
+        val visible = mutableSetOf<String>()
+        val headerRegex = Regex("""Window\{[^}]+\s([a-zA-Z0-9._]+)/""")
+        val chunks = out.split(Regex("(?=\\s*Window #\\d+\\s+Window\\{)"))
+
+        for (chunk in chunks) {
+            val firstLine = chunk.lineSequence().firstOrNull() ?: continue
+            val pkg = headerRegex.find(firstLine)?.groupValues?.get(1) ?: continue
+            if (pkg !in targetSet) continue
+
+            // Ignore invisible / hidden / non-application helper windows
+            if (chunk.contains("ty=APPLICATION_OVERLAY") || chunk.contains("ty=TOAST")) continue
+            val isExplicitlyHidden =
+                chunk.contains("mViewVisibility=0x8") ||
+                    chunk.contains("mViewVisibility=0x4") ||
+                    chunk.contains("mHidden=true")
+            if (isExplicitlyHidden) continue
+
+            val hasLiveSurface =
+                chunk.contains("mHasSurface=true") ||
+                    chunk.contains("isOnScreen=true") ||
+                    chunk.contains("isVisible=true") ||
+                    (chunk.contains("mViewVisibility=0x0") && chunk.contains("ty=BASE_APPLICATION"))
+            if (hasLiveSurface) {
+                visible.add(pkg)
+            }
+        }
+        return visible
+    }
+
     private fun readLiveMemoryMb(pkgs: List<String>): Map<String, Int> {
         val cmd = pkgs.joinToString("; ") { p ->
             "for pid in \$(pidof '$p' 2>/dev/null); do " +

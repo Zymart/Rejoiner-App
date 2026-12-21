@@ -165,6 +165,7 @@ object RejoinerEngine {
         @Volatile var relaunchCount: Int = 0,
         @Volatile var lastCpuTicks: Long = -1L,
         @Volatile var freezeStrikes: Int = 0,
+        @Volatile var hiddenWindowStrikes: Int = 0,
         @Volatile var lastPid: Int = 0,
         @Volatile var logoutAlertSent: Boolean = false,
         @Volatile var pendingCrashSummary: String = ""
@@ -442,6 +443,9 @@ object RejoinerEngine {
         }
 
         val clones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx)
+        val visiblePkgs = if (root && clones.isNotEmpty()) {
+            RobloxInspector.readVisibleClonePackages(clones.map { it["pkg"].toString() })
+        } else null
         val now = System.currentTimeMillis()
         lastTickAtMs = now
 
@@ -519,6 +523,24 @@ object RejoinerEngine {
                     st.freezeStrikes = 0
                 }
 
+                // Detect clones whose process is still alive in Recents / background but window is closed/hidden!
+                val windowIsVisible = visiblePkgs == null || pkg in visiblePkgs
+                if (!windowIsVisible && !inGrace) {
+                    st.hiddenWindowStrikes++
+                    st.freezeStrikes = 0
+                    st.state = "BACKGROUND"
+                    st.detail = "Window closed / in tab (${st.hiddenWindowStrikes}/2)"
+                    if (st.hiddenWindowStrikes >= 2 && cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
+                        st.hiddenWindowStrikes = 0
+                        st.lastCpuTicks = -1L
+                        relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Window closed / in background")
+                        launchedThisTick = true
+                    }
+                    return@forEachIndexed
+                } else if (windowIsVisible) {
+                    st.hiddenWindowStrikes = 0
+                }
+
                 if (cfg.antiFreezeEnabled && root && pid > 0 && !inGrace) {
                     val ticks = readProcCpuTicks(pid)
                     if (ticks >= 0L && st.lastCpuTicks >= 0L && ticks == st.lastCpuTicks) {
@@ -551,6 +573,7 @@ object RejoinerEngine {
                 st.lastPid = 0
                 st.lastCpuTicks = -1L
                 st.freezeStrikes = 0
+                st.hiddenWindowStrikes = 0
 
                 if (inGrace) {
                     st.state = "STARTING"
