@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'models/clone_models.dart';
 import 'services/cloner_bridge.dart';
@@ -35,6 +36,9 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
   bool _cloning = false;
   bool _downloading = false;
   bool _checkingLicense = false;
+  bool _autoUpdateClones = true;
+  String _lastAutoSignature = '';
+  Timer? _autoCheckTimer;
   String _driveSourceUrl = '';
   LicenseStatusInfo? _license;
   SystemReadiness? _readiness;
@@ -50,9 +54,19 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
   void initState() {
     super.initState();
     _refresh();
+    _autoCheckTimer = Timer.periodic(const Duration(minutes: 10), (_) {
+      if (!mounted || _cloning || _downloading || _loading) return;
+      _refresh(runAutoPipeline: true);
+    });
   }
 
-  Future<void> _refresh() async {
+  @override
+  void dispose() {
+    _autoCheckTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refresh({bool runAutoPipeline = true}) async {
     setState(() => _loading = true);
     try {
       final lic = await ClonerBridge.getLicenseStatus(forceCheck: true);
@@ -80,12 +94,42 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
       });
       // Run Auto-Update Detector asynchronously so initial screen renders instantaneously
       ClonerBridge.checkUpdates(checkRemote: true).then((upd) {
-        if (mounted) setState(() => _updateInfo = upd);
+        if (!mounted) return;
+        setState(() => _updateInfo = upd);
+        if (runAutoPipeline) {
+          _maybeTriggerAutoCloneUpdate(upd);
+        }
       }).catchError((_) {});
     } catch (e) {
       if (!mounted) return;
       setState(() => _loading = false);
       _snack('Load error: $e', error: true);
+    }
+  }
+
+  Future<void> _maybeTriggerAutoCloneUpdate(UpdateStatusInfo upd) async {
+    if (!_autoUpdateClones || _cloning || _downloading || !mounted) return;
+    if (_clones.isEmpty) return;
+
+    final sig = '${upd.driveFileName}|${upd.driveVer}|${upd.bestLocalVer}|${upd.outdatedClonePkgs.join(",")}';
+    if (sig == _lastAutoSignature) return;
+
+    if (upd.driveUpdateAvailable && upd.sourceUrl.isNotEmpty) {
+      _lastAutoSignature = sig;
+      _snack('New Delta update in Drive (${upd.driveFileName}) — auto-downloading & updating clones...');
+      await _startAutoDownloadFromDrive(upd.sourceUrl, fromAutoDrive: true);
+      return;
+    }
+
+    if (upd.localUpdateReady && upd.bestLocalApkPath.isNotEmpty) {
+      final targets = upd.outdatedClonePkgs.isNotEmpty
+          ? upd.outdatedClonePkgs
+          : _clones.map((c) => c.pkg).toList();
+      if (targets.isEmpty) return;
+      _lastAutoSignature = sig;
+      final info = await ClonerBridge.inspectApkFile(upd.bestLocalApkPath);
+      if (info == null || !mounted) return;
+      await _updateOutdatedClonesFromApk(info, targets);
     }
   }
 
@@ -328,7 +372,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
     await _handleDownloadedApk(dl['path']!, dl['name'] ?? 'Delta.apk');
   }
 
-  Future<void> _startAutoDownloadFromDrive(String url) async {
+  Future<void> _startAutoDownloadFromDrive(String url, {bool fromAutoDrive = false}) async {
     if (_cloning || _downloading) return;
     setState(() {
       _downloading = true;
@@ -372,19 +416,27 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
       return;
     }
 
-    await _handleDownloadedApk(apkPath, apkName);
+    await _handleDownloadedApk(apkPath, apkName, forceUpdateAllExisting: fromAutoDrive);
   }
 
-  Future<void> _handleDownloadedApk(String apkPath, String apkName) async {
+  Future<void> _handleDownloadedApk(String apkPath, String apkName, {bool forceUpdateAllExisting = false}) async {
     _snack('Downloaded $apkName!');
-    await _refresh();
+    final latestClones = await ClonerBridge.listInstalledClones();
     if (!mounted) return;
+    setState(() => _clones = latestClones);
 
     final info = await ClonerBridge.inspectApkFile(apkPath);
     if (info == null || !mounted) return;
 
-    if (_clones.isNotEmpty) {
-      await _updateOutdatedClonesFromApk(info, _clones.map((c) => c.pkg).toList());
+    if (latestClones.isNotEmpty) {
+      final targets = forceUpdateAllExisting
+          ? latestClones.map((c) => c.pkg).toList()
+          : latestClones
+              .where((c) => c.versionName.isEmpty || info.versionName.isEmpty || c.versionName != info.versionName)
+              .map((c) => c.pkg)
+              .toList();
+      final finalTargets = targets.isNotEmpty ? targets : latestClones.map((c) => c.pkg).toList();
+      await _updateOutdatedClonesFromApk(info, finalTargets);
     } else {
       final maxAllowed = (_license?.maxClones ?? 4).clamp(1, 9);
       final count = await showModalBottomSheet<int>(
@@ -459,8 +511,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
             spoofIdentity: true,
             keepAwake: true,
             badgeColorArgb: color.toARGB32(),
-            tileIndex: (slotNum - 1).clamp(0, targetPkgs.length - 1),
-            tileTotal: targetPkgs.length.clamp(1, 6),
+            tileIndex: (slotNum - 1).clamp(0, (_clones.length > 0 ? _clones.length : targetPkgs.length) - 1),
+            tileTotal: (_clones.length > 0 ? _clones.length : targetPkgs.length).clamp(1, 6),
             autoInstall: true,
           ),
         );
@@ -483,7 +535,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
       okCount > 0 ? 'Updated $okCount clone(s) (accounts preserved)!' : 'Update failed: $lastErr',
       error: okCount == 0,
     );
-    _refresh();
+    _refresh(runAutoPipeline: false);
   }
 
   Future<void> _runCloningBatch(SourceApkInfo app, int count) async {
@@ -781,6 +833,21 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
                 ),
                 const SizedBox(width: 8),
                 CyberTag(text: '${_clones.length}', color: CyberColors.cyan),
+                const Spacer(),
+                GestureDetector(
+                  onTap: () {
+                    setState(() => _autoUpdateClones = !_autoUpdateClones);
+                    _snack(
+                      _autoUpdateClones
+                          ? 'Auto-Update Clones ON (auto-downloads Drive & updates in-place)'
+                          : 'Auto-Update Clones paused',
+                    );
+                  },
+                  child: CyberTag(
+                    text: _autoUpdateClones ? 'AUTO-UPDATE ON' : 'AUTO-UPDATE OFF',
+                    color: _autoUpdateClones ? CyberColors.emerald : CyberColors.amber,
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 10),

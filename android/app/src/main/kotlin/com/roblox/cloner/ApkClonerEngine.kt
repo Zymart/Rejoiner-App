@@ -234,9 +234,15 @@ object ApkClonerEngine {
             var installedViaRoot = false
             var launchedInstaller = false
             if (req.autoInstall) {
-                onProgress("install", 92, "Installing ${req.cloneLabel} (${req.targetPkg})...")
+                onProgress("install", 92, "Installing ${req.cloneLabel} (${req.targetPkg}) in-place...")
                 if (RobloxInspector.isRootAvailable()) {
-                    val installOut = RobloxInspector.execRoot("pm install -r -g '${outApkFile.absolutePath}' 2>&1")
+                    val tmpStage = "/data/local/tmp/relife_clone_${req.slotNumber}.apk"
+                    val installOut = RobloxInspector.execRoot(
+                        "settings put global verifier_verify_adb_installs 0 >/dev/null 2>&1; " +
+                            "settings put global package_verifier_enable 0 >/dev/null 2>&1; " +
+                            "rm -f '$tmpStage'; cat '${outApkFile.absolutePath}' > '$tmpStage' && chmod 644 '$tmpStage' && " +
+                            "pm install -r -d -g '$tmpStage' 2>&1; rc=\$?; rm -f '$tmpStage'; exit \$rc"
+                    )
                     installedViaRoot = installOut.contains("Success", ignoreCase = true)
                     if (installedViaRoot) {
                         if (req.grantOverlayAfterInstall) {
