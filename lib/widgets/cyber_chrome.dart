@@ -25,24 +25,24 @@ class _CyberGridPainter extends CustomPainter {
     final bgPaint = Paint()..color = CyberColors.bg;
     canvas.drawRect(Offset.zero & size, bgPaint);
 
-    // Subtle radial neon glows in corners
+    // Restrained OLED ambient top sheen matching ReLife web dashboard
     final glowTop = Paint()
       ..shader = RadialGradient(
-        colors: [CyberColors.cyan.withValues(alpha: 0.11), Colors.transparent],
-      ).createShader(Rect.fromCircle(center: Offset(size.width * 0.85, 40), radius: 260));
+        colors: [CyberColors.emerald.withValues(alpha: 0.11), Colors.transparent],
+      ).createShader(Rect.fromCircle(center: Offset(size.width * 0.5, -20), radius: size.width * 0.85));
     canvas.drawRect(Offset.zero & size, glowTop);
 
-    final glowBot = Paint()
+    final glowCorner = Paint()
       ..shader = RadialGradient(
-        colors: [CyberColors.violet.withValues(alpha: 0.12), Colors.transparent],
-      ).createShader(Rect.fromCircle(center: Offset(size.width * 0.15, size.height * 0.88), radius: 300));
-    canvas.drawRect(Offset.zero & size, glowBot);
+        colors: [Colors.white.withValues(alpha: 0.035), Colors.transparent],
+      ).createShader(Rect.fromCircle(center: Offset(size.width * 0.92, 60), radius: 220));
+    canvas.drawRect(Offset.zero & size, glowCorner);
 
-    // Crisp subtle cyber deck grid lines
+    // Subtle precision architectural grid
     final gridPaint = Paint()
-      ..color = CyberColors.border.withValues(alpha: 0.30)
+      ..color = Colors.white.withValues(alpha: 0.028)
       ..strokeWidth = 0.7;
-    const step = 36.0;
+    const step = 44.0;
     for (double x = 0; x < size.width; x += step) {
       canvas.drawLine(Offset(x, 0), Offset(x, size.height), gridPaint);
     }

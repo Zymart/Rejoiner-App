@@ -809,7 +809,13 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
             children: [
               ClipRRect(
                 borderRadius: BorderRadius.circular(8),
-                child: Image.asset('assets/relife_logo.png', width: 28, height: 28, fit: BoxFit.cover),
+                child: Container(
+                  decoration: BoxDecoration(
+                    border: Border.all(color: Colors.white.withValues(alpha: 0.16), width: 0.8),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Image.asset('assets/relife_logo.png', width: 28, height: 28, fit: BoxFit.cover),
+                ),
               ),
               const SizedBox(width: 10),
               const Text(
@@ -1080,16 +1086,12 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
   Widget _buildHeroCloneButton() {
     return Container(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(20),
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [CyberColors.cyan, CyberColors.violet],
-        ),
+        borderRadius: BorderRadius.circular(18),
+        color: CyberColors.emerald,
         boxShadow: [
           BoxShadow(
-            color: CyberColors.cyan.withValues(alpha: 0.25),
-            blurRadius: 22,
+            color: CyberColors.emerald.withValues(alpha: 0.24),
+            blurRadius: 24,
             offset: const Offset(0, 8),
           ),
         ],
@@ -1098,24 +1100,24 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
         color: Colors.transparent,
         child: InkWell(
           onTap: (_cloning || _loading) ? null : _onCloneAppPressed,
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(18),
           child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 22, horizontal: 20),
+            padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 20),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 if (_cloning)
-                  const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2.8, color: CyberColors.bg))
+                  const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.6, color: CyberColors.bg))
                 else
-                  const Icon(Icons.copy_all_rounded, color: CyberColors.bg, size: 28),
-                const SizedBox(width: 12),
+                  const Icon(Icons.copy_all_rounded, color: CyberColors.bg, size: 25),
+                const SizedBox(width: 11),
                 Text(
                   _cloning ? 'CLONING APPS...' : 'CLONE APP',
                   style: const TextStyle(
                     color: CyberColors.bg,
-                    fontSize: 19,
+                    fontSize: 17.5,
                     fontWeight: FontWeight.w900,
-                    letterSpacing: 1.1,
+                    letterSpacing: 0.9,
                   ),
                 ),
               ],
