@@ -604,6 +604,10 @@ object RejoinerEngine {
                     if (st.hiddenWindowStrikes >= 2 && cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
                         st.hiddenWindowStrikes = 0
                         st.lastCpuTicks = -1L
+                        if (root) {
+                            RobloxInspector.stopPackage(pkg)
+                            Thread.sleep(600L)
+                        }
                         relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Window closed / in background")
                         launchedThisTick = true
                     }
@@ -697,11 +701,10 @@ object RejoinerEngine {
                         if (st.noGameStrikes >= 2 && cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
                             st.noGameStrikes = 0
                             st.lastCpuTicks = -1L
-                            if (st.noGameForceStopNext && root) {
+                            if (root) {
                                 RobloxInspector.stopPackage(pkg)
                                 Thread.sleep(600L)
                             }
-                            st.noGameForceStopNext = !st.noGameForceStopNext
                             relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Stuck on Roblox Home/Lobby")
                             launchedThisTick = true
                         }
@@ -887,12 +890,17 @@ object RejoinerEngine {
         if (deepLink.isNotBlank()) {
             if (RobloxInspector.isRootAvailable()) {
                 val safeUri = deepLink.replace("'", "")
-                // Target ActivityProtocolLaunch directly so cloned Roblox joins the Place ID immediately instead of stopping at Home.
+                // Target ActivityProtocolLaunch directly with NEW_TASK|CLEAR_TOP so Roblox joins the Place ID immediately.
+                // If Android reports "brought to the front" / "not started" (existing Home task swallowed the VIEW URI),
+                // force-stop ONLY this clone and send the deep link cleanly.
                 val cmd = "appops set '$pkg' SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1; " +
-                    "out=\$(am start -n '$pkg/com.roblox.client.ActivityProtocolLaunch' -a android.intent.action.VIEW -d '$safeUri' 2>&1); " +
-                    "case \"\$out\" in *Error*|*Exception*|*unable*|*does\\ not\\ exist*) " +
-                    "am start -p '$pkg' -a android.intent.action.VIEW -d '$safeUri' >/dev/null 2>&1;; esac"
-                RobloxInspector.execRoot(cmd)
+                    "out=\$(am start -n '$pkg/com.roblox.client.ActivityProtocolLaunch' -a android.intent.action.VIEW -d '$safeUri' -f 0x10008000 2>&1); " +
+                    "case \"\$out\" in *not\\ started*|*brought\\ to\\ the\\ front*) " +
+                    "am force-stop '$pkg' >/dev/null 2>&1; sleep 0.6; " +
+                    "am start -n '$pkg/com.roblox.client.ActivityProtocolLaunch' -a android.intent.action.VIEW -d '$safeUri' -f 0x10008000 >/dev/null 2>&1;; " +
+                    "*Error*|*Exception*|*unable*|*does\\ not\\ exist*) " +
+                    "am start -p '$pkg' -a android.intent.action.VIEW -d '$safeUri' -f 0x10008000 >/dev/null 2>&1;; esac"
+                RobloxInspector.execRoot(cmd, timeoutSec = 15L)
                 return true
             }
             val started = runCatching {
