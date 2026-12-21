@@ -234,14 +234,20 @@ object ApkClonerEngine {
             var installedViaRoot = false
             var launchedInstaller = false
             if (req.autoInstall) {
-                onProgress("install", 92, "Installing ${req.cloneLabel} (${req.targetPkg}) in-place...")
-                if (RobloxInspector.isRootAvailable()) {
+                onProgress("install", 92, "Installing ${req.cloneLabel} (${req.targetPkg}) silently...")
+                if (RobloxInspector.isRootAvailable(forceRecheck = true)) {
                     val tmpStage = "/data/local/tmp/relife_clone_${req.slotNumber}.apk"
                     val installOut = RobloxInspector.execRoot(
                         "settings put global verifier_verify_adb_installs 0 >/dev/null 2>&1; " +
                             "settings put global package_verifier_enable 0 >/dev/null 2>&1; " +
                             "rm -f '$tmpStage'; cat '${outApkFile.absolutePath}' > '$tmpStage' && chmod 644 '$tmpStage' && " +
-                            "pm install -r -d -g '$tmpStage' 2>&1; rc=\$?; rm -f '$tmpStage'; exit \$rc"
+                            "chcon u:object_r:shell_data_file:s0 '$tmpStage' 2>/dev/null; " +
+                            "out=\$(pm install -r -g '$tmpStage' 2>&1); " +
+                            "case \"\$out\" in *Success*) echo \"\$out\";; *) " +
+                            "out2=\$(pm install -r '$tmpStage' 2>&1); " +
+                            "case \"\$out2\" in *Success*) echo \"\$out2\";; *) " +
+                            "out3=\$(pm install -r -d -t '$tmpStage' 2>&1); echo \"\$out | \$out2 | \$out3\";; esac;; esac; " +
+                            "rm -f '$tmpStage'"
                     )
                     installedViaRoot = installOut.contains("Success", ignoreCase = true)
                     if (installedViaRoot) {

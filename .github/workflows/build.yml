@@ -35,6 +35,7 @@ jobs:
           APP_VER=$(grep '^version:' pubspec.yaml | awk '{print $2}')
           echo "flutter.versionName=${APP_VER%%+*}" >> android/local.properties
           echo "flutter.versionCode=${APP_VER##*+}" >> android/local.properties
+          echo "APP_VER_NAME=${APP_VER%%+*}" >> "$GITHUB_ENV"
           if [ ! -f android/gradlew ]; then
             (cd android && gradle wrapper --gradle-version 9.5.0)
           fi
@@ -61,7 +62,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: ReLife Cloner & Rejoiner APK
+          name: ReLife v${{ env.APP_VER_NAME }}
           body: |
-            ReLife Strict 1-HWID Hardware-Locked Cloner & Auto-Updater APK.
+            ReLife v${{ env.APP_VER_NAME }} — Silent Root OTA Updater, Permanent Release Keystore, Rejoiner & Configure tabs.
           files: build/app/outputs/flutter-apk/DeltaCloner.apk
