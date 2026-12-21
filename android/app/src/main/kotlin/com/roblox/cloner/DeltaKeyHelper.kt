@@ -106,10 +106,9 @@ object DeltaKeyHelper {
             val w = (bounds.right - bounds.left).coerceAtLeast(180)
             val h = (bounds.bottom - bounds.top).coerceAtLeast(110)
 
-            // Delta's "Welcome Back!" panel sits on the right side of the clone window:
-            //   "Continue" ≈ 56% height | "Receive Key" ≈ 68% height | "Discord" ≈ 92% height
-            val tapX = (bounds.left + (w * 0.845f)).toInt()
-            val tapY = (bounds.top + (h * 0.68f)).toInt()
+            // Verified tap position from v1.0.22 (bounds.top is already below the caption bar):
+            val tapX = (bounds.left + (w * 0.855f)).toInt()
+            val tapY = (bounds.top + (h * 0.56f)).toInt()
 
             // Clear old logcat markers isn't needed; capture pre-tap timestamp/clipboard snapshot
             val beforeClip = readClipboardUrl(ctx)
