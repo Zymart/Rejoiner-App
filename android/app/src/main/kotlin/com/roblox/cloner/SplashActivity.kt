@@ -31,6 +31,12 @@ class SplashActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // When Rejoiner is already active (or persisted across a memory restart), jump straight into Console!
+        if (RejoinerEngine.isRunning() || RejoinerEngine.shouldRestoreOnLaunch(this)) {
+            openMain()
+            return
+        }
+
         window.setFlags(
             WindowManager.LayoutParams.FLAG_FULLSCREEN,
             WindowManager.LayoutParams.FLAG_FULLSCREEN

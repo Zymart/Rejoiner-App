@@ -62,26 +62,7 @@ class RejoinerService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            ACTION_RESTORE -> {
-                ensureChannel()
-                val notif = buildNotification()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        NOTIF_ID,
-                        notif,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                    )
-                } else {
-                    startForeground(NOTIF_ID, notif)
-                }
-                if (RejoinerEngine.loadConfig(this).keepAwake) {
-                    acquireWakeLock()
-                }
-                // Resume monitoring WITHOUT purging already-running Roblox clones after app update
-                RejoinerEngine.start(this, skipPurge = true, restoreFromSaved = true)
-                return START_STICKY
-            }
-            else -> {
+            ACTION_START -> {
                 ensureChannel()
                 val notif = buildNotification()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -99,7 +80,35 @@ class RejoinerService : Service() {
                 RejoinerEngine.start(this, skipPurge = false, restoreFromSaved = false)
                 return START_STICKY
             }
+            // ACTION_RESTORE AND null intent (Android START_STICKY restart after memory reclaim)
+            // MUST NEVER purge already-running Roblox clones!
+            else -> {
+                ensureChannel()
+                val notif = buildNotification()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        NOTIF_ID,
+                        notif,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    )
+                } else {
+                    startForeground(NOTIF_ID, notif)
+                }
+                if (RejoinerEngine.loadConfig(this).keepAwake) {
+                    acquireWakeLock()
+                }
+                RejoinerEngine.start(this, skipPurge = true, restoreFromSaved = true)
+                return START_STICKY
+            }
         }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep Rejoiner running even if the user swipes ReLife out of Recents!
+        if (RejoinerEngine.shouldRestoreOnLaunch(this)) {
+            runCatching { restoreService(applicationContext) }
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
