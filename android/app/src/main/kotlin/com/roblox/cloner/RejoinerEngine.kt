@@ -546,8 +546,8 @@ object RejoinerEngine {
     ) {
         val now = System.currentTimeMillis()
         if (cfg.autoTileOnLaunch && RobloxInspector.isRootAvailable()) {
-            val m = RobloxInspector.getRealScreenMetrics(ctx)
-            val rect = RobloxInspector.computeSlotBounds(ctx, idx, total)
+            val m = RobloxInspector.getRealScreenMetrics(ctx, forceLandscape = true)
+            val rect = RobloxInspector.computeSlotBounds(ctx, idx, total, forceLandscape = true)
             RobloxInspector.writeCloneFloatingBounds(pkg, rect, m.width, m.height)
         }
         val ok = launchWithTarget(ctx, pkg, cfg)

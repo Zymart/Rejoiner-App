@@ -310,7 +310,7 @@ object RobloxInspector {
         val navBarH: Int
     )
 
-    fun getRealScreenMetrics(ctx: Context): ScreenMetrics {
+    fun getRealScreenMetrics(ctx: Context, forceLandscape: Boolean = false): ScreenMetrics {
         val dm = ctx.resources.displayMetrics
         val density = dm.density
         var w = dm.widthPixels
@@ -327,8 +327,12 @@ object RobloxInspector {
                 }
             }
         }
-        val liveW = max(360, w)
-        val liveH = max(360, h)
+        val rawW = max(360, w)
+        val rawH = max(360, h)
+        // Multi-clone Roblox AFK runs in landscape; forceLandscape prevents stale portrait reads
+        // during Activity/Home transitions from making clone #1 skinny/tall.
+        val liveW = if (forceLandscape) max(rawW, rawH) else rawW
+        val liveH = if (forceLandscape) min(rawW, rawH) else rawH
         val isLandscape = liveW >= liveH
 
         val statusBarH = runCatching {
@@ -350,8 +354,13 @@ object RobloxInspector {
         return ScreenMetrics(liveW, liveH, density, dm.densityDpi, statusBarH, navBarH)
     }
 
-    fun computeSlotBounds(ctx: Context, slotIndex: Int, totalSlots: Int): Rect {
-        val m = getRealScreenMetrics(ctx)
+    fun computeSlotBounds(
+        ctx: Context,
+        slotIndex: Int,
+        totalSlots: Int,
+        forceLandscape: Boolean = true
+    ): Rect {
+        val m = getRealScreenMetrics(ctx, forceLandscape = forceLandscape)
         val density = m.density
         val liveW = m.width
         val liveH = m.height
@@ -437,7 +446,7 @@ $sizeLines
     fun applyGridPresetAndArrange(ctx: Context, pkgs: List<String>, preset: String): Int {
         if (pkgs.isEmpty()) return 0
         val sorted = pkgs.sorted()
-        val m = getRealScreenMetrics(ctx)
+        val m = getRealScreenMetrics(ctx, forceLandscape = true)
         val total = when (preset) {
             "1x1" -> 1
             "1x2" -> 2
@@ -448,9 +457,9 @@ $sizeLines
         var applied = 0
         sorted.forEachIndexed { idx, pkg ->
             val rect = if (preset == "1x1") {
-                computeSlotBounds(ctx, 0, 1)
+                computeSlotBounds(ctx, 0, 1, forceLandscape = true)
             } else {
-                computeSlotBounds(ctx, idx, total)
+                computeSlotBounds(ctx, idx, total, forceLandscape = true)
             }
             if (isRootAvailable()) {
                 execRoot("am force-stop '$pkg' >/dev/null 2>&1")

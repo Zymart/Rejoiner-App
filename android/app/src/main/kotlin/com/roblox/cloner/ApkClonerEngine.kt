@@ -269,8 +269,8 @@ object ApkClonerEngine {
                             )
                         }
                         if (req.floatingEnabled) {
-                            val m = RobloxInspector.getRealScreenMetrics(ctx)
-                            val tileBounds = RobloxInspector.computeSlotBounds(ctx, req.tileIndex, req.tileTotal)
+                            val m = RobloxInspector.getRealScreenMetrics(ctx, forceLandscape = true)
+                            val tileBounds = RobloxInspector.computeSlotBounds(ctx, req.tileIndex, req.tileTotal, forceLandscape = true)
                             RobloxInspector.writeCloneFloatingBounds(req.targetPkg, tileBounds, m.width, m.height)
                         }
                         // Free 170MB+ staging APK immediately after successful silent root install
