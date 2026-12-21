@@ -278,12 +278,6 @@ object LicenseManager {
             val boundLabel = json.optString("boundDeviceLabel", attestation.deviceLabel)
             val webhookUrl = json.optString("webhookUrl", "")
             val pendingDeltaKey = json.optString("pendingDeltaKey", "").trim()
-            if (pendingDeltaKey.isNotEmpty()) {
-                val wrote = DeltaKeyHelper.writeDeltaKey(ctx, pendingDeltaKey)
-                if (wrote) {
-                    DeltaKeyHelper.ackDeltaKey(baseUrl, key, attestation.hardwareHash)
-                }
-            }
             var driveUrl = json.optString("deltaDriveUrl", "").trim()
 
             if (!validFlag || code !in 200..299) {
@@ -393,6 +387,15 @@ object LicenseManager {
                 verifiedAtMs = System.currentTimeMillis()
             )
             activeSession = verified
+            if (pendingDeltaKey.isNotEmpty()) {
+                val wrote = DeltaKeyHelper.writeDeltaKey(ctx, pendingDeltaKey)
+                if (wrote) {
+                    DeltaKeyHelper.ackDeltaKey(baseUrl, key, attestation.hardwareHash)
+                    if (RejoinerEngine.isRunning() || RejoinerEngine.shouldRestoreOnLaunch(ctx)) {
+                        RejoinerEngine.restartFreshAfterKeyUpdate(ctx)
+                    }
+                }
+            }
             getCurrentMap(ctx)
         } catch (t: Throwable) {
             activeSession = null

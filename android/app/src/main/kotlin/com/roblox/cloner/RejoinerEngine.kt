@@ -314,6 +314,44 @@ object RejoinerEngine {
         runCatching { RejoinerService.restoreService(ctx.applicationContext) }
     }
 
+    /**
+     * Called right after a new Delta key is written to `.license`:
+     * force-stops all background user apps & Roblox clones (except ReLife + system/essential apps),
+     * resets runtime timers, and restarts the staggered rejoin loop cleanly from scratch.
+     */
+    @Synchronized
+    fun restartFreshAfterKeyUpdate(ctx: Context) {
+        val appCtx = ctx.applicationContext
+        val cfg = loadConfig(appCtx)
+        paused.set(false)
+        pendingInitialPurge.set(true)
+        lastGlobalLaunchMs = 0L
+        DeltaCrashWatcher.markBaseline()
+        slotStates.values.forEach {
+            it.lastLaunchMs = 0L
+            it.lastPid = 0
+            it.lastCpuTicks = -1L
+            it.freezeStrikes = 0
+            it.hiddenWindowStrikes = 0
+            it.pendingCrashSummary = ""
+            it.pingMs = 0
+            it.sawHeartbeatForLaunch = false
+            it.state = "STOPPED"
+            it.detail = "Delta key updated — restarting..."
+        }
+        sendWebhookAsync(cfg, "🔑 **Delta Key Applied** — Killing old clones/background apps and restarting fresh with the new key!")
+        if (!running.getAndSet(true)) {
+            startedAtMs = System.currentTimeMillis()
+            totalRelaunches = 0
+            persistRuntimeState(appCtx)
+            runCatching { RejoinerService.restoreService(appCtx) }
+        } else {
+            persistRuntimeState(appCtx)
+            RejoinerOverlayController.showOrUpdate(appCtx, isPaused = false)
+            restartSchedulerLoop(appCtx, cfg)
+        }
+    }
+
     @Synchronized
     fun start(ctx: Context, skipPurge: Boolean = false, restoreFromSaved: Boolean = false): Boolean {
         val appCtx = ctx.applicationContext
