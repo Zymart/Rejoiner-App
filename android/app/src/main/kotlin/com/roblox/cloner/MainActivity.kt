@@ -65,6 +65,46 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+            "getDriveSource" -> result.success(DeltaDriveDownloader.getSavedSourceUrl(this))
+
+            "setDriveSource" -> {
+                val url = call.argument<String>("url").orEmpty().trim()
+                DeltaDriveDownloader.setSavedSourceUrl(this, url)
+                result.success(true)
+            }
+
+            "downloadFromDrive" -> {
+                val argUrl = call.argument<String>("url")?.trim().orEmpty()
+                if (argUrl.isNotBlank()) {
+                    DeltaDriveDownloader.setSavedSourceUrl(this, argUrl)
+                }
+                val targetUrl = argUrl.ifBlank { DeltaDriveDownloader.getSavedSourceUrl(this) }
+                ioExec.execute {
+                    val res = DeltaDriveDownloader.downloadLatestApk(this, targetUrl) { pct, detail ->
+                        mainHandler.post {
+                            progressSink?.success(
+                                mapOf(
+                                    "stage" to "download",
+                                    "percent" to pct,
+                                    "detail" to detail
+                                )
+                            )
+                        }
+                    }
+                    mainHandler.post {
+                        result.success(
+                            mapOf(
+                                "ok" to res.ok,
+                                "path" to res.apkPath,
+                                "name" to res.fileName,
+                                "version" to res.version,
+                                "message" to res.message
+                            )
+                        )
+                    }
+                }
+            }
+
             "openDeltaBrowser" -> {
                 if (pendingDeltaDownloadResult != null) {
                     result.error("BUSY", "Delta downloader already open", null)

@@ -90,6 +90,26 @@ class ClonerBridge {
     return UpdateStatusInfo.fromMap(res ?? const {});
   }
 
+  static Future<String> getDriveSource() async =>
+      (await _method.invokeMethod<String>('getDriveSource')) ?? '';
+
+  static Future<bool> setDriveSource(String url) async =>
+      (await _method.invokeMethod<bool>('setDriveSource', {'url': url.trim()})) == true;
+
+  static Future<Map<String, dynamic>> downloadFromDrive({String? url}) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'downloadFromDrive',
+      url != null && url.trim().isNotEmpty ? {'url': url.trim()} : null,
+    );
+    return {
+      'ok': res?['ok'] == true,
+      'path': res?['path']?.toString() ?? '',
+      'name': res?['name']?.toString() ?? 'Delta.apk',
+      'version': res?['version']?.toString() ?? '',
+      'message': res?['message']?.toString() ?? '',
+    };
+  }
+
   static Future<Map<String, String>?> openDeltaBrowser({String? url}) async {
     final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
       'openDeltaBrowser',

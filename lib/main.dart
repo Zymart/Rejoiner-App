@@ -33,6 +33,8 @@ class ClonerHomeScreen extends StatefulWidget {
 class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
   bool _loading = true;
   bool _cloning = false;
+  bool _downloading = false;
+  String _driveSourceUrl = '';
   SystemReadiness? _readiness;
   UpdateStatusInfo? _updateInfo;
   List<InstalledClone> _clones = const [];
@@ -54,11 +56,13 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
       final results = await Future.wait([
         ClonerBridge.getSystemReadiness(),
         ClonerBridge.listInstalledClones(),
+        ClonerBridge.getDriveSource(),
       ]);
       if (!mounted) return;
       setState(() {
         _readiness = results[0] as SystemReadiness;
         _clones = results[1] as List<InstalledClone>;
+        _driveSourceUrl = (results[2] as String).trim();
         _loading = false;
       });
       // Run Auto-Update Detector asynchronously so initial screen renders instantaneously
@@ -131,11 +135,121 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
   }
 
   Future<void> _onDownloadDeltaPressed() async {
-    if (_cloning) return;
+    if (_cloning || _downloading) return;
+    var url = _driveSourceUrl.trim();
+    if (url.isEmpty) {
+      url = (await ClonerBridge.getDriveSource()).trim();
+      if (mounted && url.isNotEmpty) setState(() => _driveSourceUrl = url);
+    }
+    if (!mounted) return;
+
+    if (url.isEmpty) {
+      final picked = await _showDriveLinkDialog(initialUrl: '', autoDownloadLabel: 'SAVE & AUTO-DOWNLOAD');
+      if (picked == null || !mounted) return;
+      if (picked == '__BROWSER__') {
+        await _runManualBrowserDownload();
+        return;
+      }
+      if (picked.isEmpty) {
+        _snack('Please paste a Google Drive or direct APK link.', error: true);
+        return;
+      }
+      await ClonerBridge.setDriveSource(picked);
+      if (!mounted) return;
+      setState(() => _driveSourceUrl = picked);
+      url = picked;
+    }
+
+    await _startAutoDownloadFromDrive(url);
+  }
+
+  Future<void> _onEditDriveLinkPressed() async {
+    if (_cloning || _downloading) return;
+    final picked = await _showDriveLinkDialog(
+      initialUrl: _driveSourceUrl,
+      autoDownloadLabel: 'SAVE LINK',
+    );
+    if (picked == null || !mounted) return;
+    if (picked == '__BROWSER__') {
+      await _runManualBrowserDownload();
+      return;
+    }
+    await ClonerBridge.setDriveSource(picked);
+    if (!mounted) return;
+    setState(() => _driveSourceUrl = picked);
+    _snack(picked.isEmpty ? 'Drive link cleared.' : 'Saved Drive link! Checking for updates...');
+    ClonerBridge.checkUpdates(checkRemote: true).then((upd) {
+      if (mounted) setState(() => _updateInfo = upd);
+    }).catchError((_) {});
+  }
+
+  Future<String?> _showDriveLinkDialog({
+    required String initialUrl,
+    required String autoDownloadLabel,
+  }) {
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => _DriveLinkDialog(
+        initialUrl: initialUrl,
+        primaryLabel: autoDownloadLabel,
+      ),
+    );
+  }
+
+  Future<void> _runManualBrowserDownload() async {
     final dl = await ClonerBridge.openDeltaBrowser();
     if (dl == null || dl['path'] == null || dl['path']!.isEmpty || !mounted) return;
-    final apkPath = dl['path']!;
-    final apkName = dl['name'] ?? 'Delta.apk';
+    await _handleDownloadedApk(dl['path']!, dl['name'] ?? 'Delta.apk');
+  }
+
+  Future<void> _startAutoDownloadFromDrive(String url) async {
+    if (_cloning || _downloading) return;
+    setState(() {
+      _downloading = true;
+      _cloneDone = 0;
+      _cloneTotal = 1;
+      _stepPercent = 2;
+      _statusText = 'Connecting to Google Drive...';
+    });
+
+    final sub = ClonerBridge.progressStream().listen((ev) {
+      if (!mounted) return;
+      setState(() {
+        _stepPercent = ev.percent;
+        _statusText = ev.detail;
+      });
+    });
+
+    Map<String, dynamic> res = const {'ok': false, 'message': 'Cancelled'};
+    try {
+      res = await ClonerBridge.downloadFromDrive(url: url);
+    } catch (e) {
+      res = {'ok': false, 'message': '$e'};
+    } finally {
+      await sub.cancel();
+    }
+
+    if (!mounted) return;
+    final ok = res['ok'] == true;
+    final apkPath = res['path']?.toString() ?? '';
+    final apkName = res['name']?.toString() ?? 'Delta.apk';
+    final msg = res['message']?.toString() ?? '';
+
+    setState(() {
+      _downloading = false;
+      _stepPercent = ok ? 100 : 0;
+      _statusText = ok ? 'Downloaded $apkName!' : 'Download error: $msg';
+    });
+
+    if (!ok || apkPath.isEmpty) {
+      _snack('Auto-download failed: $msg', error: true);
+      return;
+    }
+
+    await _handleDownloadedApk(apkPath, apkName);
+  }
+
+  Future<void> _handleDownloadedApk(String apkPath, String apkName) async {
     _snack('Downloaded $apkName!');
     await _refresh();
     if (!mounted) return;
@@ -407,11 +521,17 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
             _buildHeroCloneButton(),
             const SizedBox(height: 10),
             _buildDownloadDeltaButton(),
-            if (_updateInfo != null && (_updateInfo!.localUpdateReady || _updateInfo!.onlineUpdateAvailable || _updateInfo!.onlineVer.isNotEmpty)) ...[
+            if (_updateInfo != null &&
+                (_updateInfo!.localUpdateReady ||
+                    _updateInfo!.driveUpdateAvailable ||
+                    _updateInfo!.onlineUpdateAvailable ||
+                    _updateInfo!.onlineVer.isNotEmpty ||
+                    _updateInfo!.driveError.isNotEmpty ||
+                    _updateInfo!.sourceUrl.isNotEmpty)) ...[
               const SizedBox(height: 12),
               _buildUpdateDetectorBanner(_updateInfo!),
             ],
-            if (_cloning || _statusText.isNotEmpty) ...[
+            if (_cloning || _downloading || _statusText.isNotEmpty) ...[
               const SizedBox(height: 14),
               _buildProgressCard(),
             ],
@@ -504,27 +624,61 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
   }
 
   Widget _buildDownloadDeltaButton() {
-    return SizedBox(
-      width: double.infinity,
-      child: OutlinedButton.icon(
-        onPressed: _cloning ? null : _onDownloadDeltaPressed,
-        style: OutlinedButton.styleFrom(
-          side: BorderSide(color: CyberColors.cyan.withValues(alpha: 0.55), width: 1.2),
-          backgroundColor: CyberColors.surface,
-          foregroundColor: CyberColors.cyan,
-          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+    final busy = _cloning || _downloading;
+    final hasLink = _driveSourceUrl.trim().isNotEmpty;
+    return Row(
+      children: [
+        Expanded(
+          child: OutlinedButton.icon(
+            onPressed: busy ? null : _onDownloadDeltaPressed,
+            style: OutlinedButton.styleFrom(
+              side: BorderSide(color: CyberColors.cyan.withValues(alpha: 0.55), width: 1.2),
+              backgroundColor: CyberColors.surface,
+              foregroundColor: CyberColors.cyan,
+              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 14),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            ),
+            icon: _downloading
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2.2, color: CyberColors.cyan),
+                  )
+                : const Icon(Icons.download_rounded, size: 20),
+            label: Text(
+              _downloading
+                  ? 'AUTO-DOWNLOADING DELTA...'
+                  : (hasLink ? 'DOWNLOAD DELTA APK (AUTO)' : 'SET DRIVE LINK & DOWNLOAD'),
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5, letterSpacing: 0.6),
+            ),
+          ),
         ),
-        icon: const Icon(Icons.download_rounded, size: 20),
-        label: const Text(
-          'DOWNLOAD DELTA APK (deltaexploits.gg)',
-          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13, letterSpacing: 0.7),
+        const SizedBox(width: 8),
+        Tooltip(
+          message: 'Configure Google Drive / APK Link',
+          child: OutlinedButton(
+            onPressed: busy ? null : _onEditDriveLinkPressed,
+            style: OutlinedButton.styleFrom(
+              side: BorderSide(
+                color: hasLink ? CyberColors.emerald.withValues(alpha: 0.55) : CyberColors.border,
+                width: 1.2,
+              ),
+              backgroundColor: CyberColors.surface,
+              foregroundColor: hasLink ? CyberColors.emerald : CyberColors.textSecondary,
+              minimumSize: const Size(50, 48),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            ),
+            child: Icon(hasLink ? Icons.link_rounded : Icons.add_link_rounded, size: 20),
+          ),
         ),
-      ),
+      ],
     );
   }
 
   Widget _buildUpdateDetectorBanner(UpdateStatusInfo upd) {
+    final busy = _cloning || _downloading;
     if (upd.localUpdateReady) {
       final targets = upd.outdatedClonePkgs.isNotEmpty
           ? upd.outdatedClonePkgs
@@ -556,7 +710,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
               ),
             ),
             ElevatedButton(
-              onPressed: _cloning
+              onPressed: busy
                   ? null
                   : () => _updateOutdatedClonesFromApk(
                         SourceApkInfo(
@@ -578,6 +732,54 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               ),
               child: const Text('Update All', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12)),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (upd.driveUpdateAvailable) {
+      final title = upd.driveVer.isNotEmpty
+          ? 'NEW DRIVE UPDATE • v${upd.driveVer}'
+          : 'NEW APK ON GOOGLE DRIVE';
+      final sub = upd.driveFileName.isNotEmpty
+          ? '${upd.driveFileName} • Ready to auto-download'
+          : 'A newer APK was detected in your Drive link';
+      return Container(
+        padding: const EdgeInsets.all(13),
+        decoration: BoxDecoration(
+          color: CyberColors.cyan.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: CyberColors.cyan.withValues(alpha: 0.55)),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.cloud_download_rounded, color: CyberColors.cyan, size: 22),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(color: CyberColors.cyan, fontWeight: FontWeight.w900, fontSize: 12),
+                  ),
+                  Text(
+                    sub,
+                    style: const TextStyle(color: CyberColors.textSecondary, fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+            ElevatedButton(
+              onPressed: busy ? null : _onDownloadDeltaPressed,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: CyberColors.cyan,
+                foregroundColor: CyberColors.bg,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              child: const Text('Auto Download', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5)),
             ),
           ],
         ),
@@ -612,7 +814,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
               ),
             ),
             ElevatedButton(
-              onPressed: _cloning ? null : _onDownloadDeltaPressed,
+              onPressed: busy ? null : _onDownloadDeltaPressed,
               style: ElevatedButton.styleFrom(
                 backgroundColor: CyberColors.amber,
                 foregroundColor: CyberColors.bg,
@@ -620,6 +822,33 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               ),
               child: const Text('Download', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12)),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (upd.driveError.isNotEmpty) {
+      return Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: CyberColors.crimson.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: CyberColors.crimson.withValues(alpha: 0.45)),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.warning_amber_rounded, color: CyberColors.crimson, size: 18),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Drive Check: ${upd.driveError}',
+                style: const TextStyle(color: CyberColors.textSecondary, fontSize: 11),
+              ),
+            ),
+            TextButton(
+              onPressed: busy ? null : _onEditDriveLinkPressed,
+              child: const Text('Fix Link', style: TextStyle(color: CyberColors.cyan, fontWeight: FontWeight.w800, fontSize: 11.5)),
             ),
           ],
         ),
@@ -639,7 +868,9 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              'Auto-Update Detector: Up to date (Latest v${upd.onlineVer})',
+              upd.sourceUrl.isNotEmpty
+                  ? 'Auto-Update Detector: Up to date${upd.driveVer.isNotEmpty ? " (Drive v${upd.driveVer})" : (upd.onlineVer.isNotEmpty ? " (Latest v${upd.onlineVer})" : "")}'
+                  : 'Auto-Update Detector: Up to date${upd.onlineVer.isNotEmpty ? " (Latest v${upd.onlineVer})" : ""}',
               style: const TextStyle(color: CyberColors.textSecondary, fontSize: 11.5, fontFamily: 'monospace'),
             ),
           ),
@@ -655,7 +886,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
       decoration: BoxDecoration(
         color: CyberColors.surface,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: _cloning ? CyberColors.cyan : CyberColors.border),
+        border: Border.all(color: (_cloning || _downloading) ? CyberColors.cyan : CyberColors.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -982,6 +1213,119 @@ class _PickCountSheetState extends State<_PickCountSheet> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _DriveLinkDialog extends StatefulWidget {
+  final String initialUrl;
+  final String primaryLabel;
+
+  const _DriveLinkDialog({required this.initialUrl, required this.primaryLabel});
+
+  @override
+  State<_DriveLinkDialog> createState() => _DriveLinkDialogState();
+}
+
+class _DriveLinkDialogState extends State<_DriveLinkDialog> {
+  late final TextEditingController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialUrl);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: CyberColors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: CyberColors.cyan.withValues(alpha: 0.5)),
+      ),
+      title: const Row(
+        children: [
+          Icon(Icons.add_to_drive_rounded, color: CyberColors.cyan, size: 22),
+          SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Delta APK Auto-Download Source',
+              style: TextStyle(color: CyberColors.textPrimary, fontSize: 15, fontWeight: FontWeight.w800),
+            ),
+          ),
+        ],
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Paste your Google Drive Folder link (recommended) or File link set to "Anyone with the link". Upload newer APKs to that folder and the app will auto-detect & download the newest one.',
+            style: TextStyle(color: CyberColors.textSecondary, fontSize: 12, height: 1.4),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _ctrl,
+            style: const TextStyle(color: CyberColors.textPrimary, fontSize: 12.5, fontFamily: 'monospace'),
+            decoration: InputDecoration(
+              hintText: 'https://drive.google.com/drive/folders/...',
+              hintStyle: TextStyle(color: CyberColors.textSecondary.withValues(alpha: 0.6), fontSize: 12),
+              filled: true,
+              fillColor: CyberColors.surfaceElevated,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: CyberColors.border),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: CyberColors.border),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: CyberColors.cyan),
+              ),
+              suffixIcon: IconButton(
+                icon: const Icon(Icons.clear_rounded, size: 18, color: CyberColors.textSecondary),
+                onPressed: _ctrl.clear,
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => Navigator.pop(context, '__BROWSER__'),
+              icon: const Icon(Icons.open_in_browser_rounded, size: 16, color: CyberColors.textSecondary),
+              label: const Text(
+                'Or open deltaexploits.gg browser manually',
+                style: TextStyle(color: CyberColors.textSecondary, fontSize: 11.5),
+              ),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel', style: TextStyle(color: CyberColors.textSecondary)),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.pop(context, _ctrl.text.trim()),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: CyberColors.cyan,
+            foregroundColor: CyberColors.bg,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+          child: Text(widget.primaryLabel, style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12)),
+        ),
+      ],
     );
   }
 }

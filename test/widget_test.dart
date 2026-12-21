@@ -12,18 +12,28 @@ void main() {
     expect(targetPackageForSlot('com.example.app', 2), 'com.example.app.clone2');
   });
 
-  test('UpdateStatusInfo parses local and online update flags cleanly', () {
+  test('UpdateStatusInfo parses local, Drive, and online update flags cleanly', () {
     final upd = UpdateStatusInfo.fromMap({
       'lowestCloneVer': '2.747.1486',
       'bestLocalVer': '2.750.2046',
-      'onlineVer': '2.750.2046',
+      'onlineVer': '2.752.1000',
       'localUpdateReady': true,
-      'onlineUpdateAvailable': false,
+      'onlineUpdateAvailable': true,
       'outdatedClonePkgs': ['com.roblox.clienv'],
+      'sourceUrl': 'https://drive.google.com/drive/folders/abc123',
+      'driveFileName': 'Delta-2.752.1000.apk',
+      'driveVer': '2.752.1000',
+      'driveUpdateAvailable': true,
+      'driveError': '',
     });
     expect(upd.localUpdateReady, true);
-    expect(upd.onlineUpdateAvailable, false);
+    expect(upd.onlineUpdateAvailable, true);
     expect(upd.outdatedClonePkgs, ['com.roblox.clienv']);
+    expect(upd.sourceUrl, 'https://drive.google.com/drive/folders/abc123');
+    expect(upd.driveFileName, 'Delta-2.752.1000.apk');
+    expect(upd.driveVer, '2.752.1000');
+    expect(upd.driveUpdateAvailable, true);
+    expect(upd.driveError, '');
   });
 
   testWidgets('BadgedCloneIcon renders slot badge number', (WidgetTester tester) async {

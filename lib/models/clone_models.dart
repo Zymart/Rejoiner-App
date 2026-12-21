@@ -322,6 +322,11 @@ class UpdateStatusInfo {
   final bool localUpdateReady;
   final bool onlineUpdateAvailable;
   final List<String> outdatedClonePkgs;
+  final String sourceUrl;
+  final String driveFileName;
+  final String driveVer;
+  final bool driveUpdateAvailable;
+  final String driveError;
 
   const UpdateStatusInfo({
     required this.installedBaseVer,
@@ -334,6 +339,11 @@ class UpdateStatusInfo {
     required this.localUpdateReady,
     required this.onlineUpdateAvailable,
     required this.outdatedClonePkgs,
+    this.sourceUrl = '',
+    this.driveFileName = '',
+    this.driveVer = '',
+    this.driveUpdateAvailable = false,
+    this.driveError = '',
   });
 
   factory UpdateStatusInfo.fromMap(Map<dynamic, dynamic> m) {
@@ -348,6 +358,11 @@ class UpdateStatusInfo {
       localUpdateReady: m['localUpdateReady'] == true,
       onlineUpdateAvailable: m['onlineUpdateAvailable'] == true,
       outdatedClonePkgs: (m['outdatedClonePkgs'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? const [],
+      sourceUrl: m['sourceUrl']?.toString() ?? '',
+      driveFileName: m['driveFileName']?.toString() ?? '',
+      driveVer: m['driveVer']?.toString() ?? '',
+      driveUpdateAvailable: m['driveUpdateAvailable'] == true,
+      driveError: m['driveError']?.toString() ?? '',
     );
   }
 }

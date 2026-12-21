@@ -72,6 +72,49 @@ object DeltaUpdateDetector {
             }
         }
 
+        // Check configured Google Drive / Direct APK Link first!
+        val sourceUrl = DeltaDriveDownloader.getSavedSourceUrl(ctx)
+        var driveVer = ""
+        var driveFileName = ""
+        var driveSize = -1L
+        var driveEtag = ""
+        var driveFileId = ""
+        var driveError = ""
+        var driveUpdateAvailable = false
+
+        if (checkRemote && sourceUrl.isNotBlank()) {
+            val probe = DeltaDriveDownloader.probeSource(sourceUrl)
+            if (probe.ok) {
+                driveVer = probe.version
+                driveFileName = probe.fileName
+                driveSize = probe.contentLength
+                driveEtag = probe.etag
+                driveFileId = probe.fileId
+                val lastMeta = DeltaDriveDownloader.getLastDownloadedMeta(ctx)
+                val lastFileId = lastMeta["fileId"]?.toString().orEmpty()
+                val lastName = lastMeta["name"]?.toString().orEmpty()
+                val lastVer = lastMeta["version"]?.toString().orEmpty()
+                val lastSize = (lastMeta["size"] as? Long) ?: -1L
+                val lastEtag = lastMeta["etag"]?.toString().orEmpty()
+
+                val refVer = listOf(bestLocalVer, currentInstalledVer, lastVer)
+                    .filter { it.isNotBlank() }
+                    .maxWithOrNull { a, b -> compareVersions(a, b) }
+                    .orEmpty()
+
+                val newerByVersion = driveVer.isNotBlank() && (refVer.isBlank() || compareVersions(driveVer, refVer) > 0)
+                val newerByDriveFileChange = (driveFileId.isNotBlank() && lastFileId.isNotBlank() && driveFileId != lastFileId) ||
+                    (driveFileName.isNotBlank() && lastName.isNotBlank() && !driveFileName.equals(lastName, ignoreCase = true)) ||
+                    (driveEtag.isNotBlank() && lastEtag.isNotBlank() && driveEtag != lastEtag) ||
+                    (driveSize > 0L && lastSize > 0L && driveSize != lastSize)
+                val neverDownloadedYet = bestLocalApkPath.isBlank() && clones.isEmpty()
+
+                driveUpdateAvailable = newerByVersion || newerByDriveFileChange || neverDownloadedYet
+            } else {
+                driveError = probe.error
+            }
+        }
+
         // Check remote online Roblox / Delta version cleanly
         var onlineRobloxVer = ""
         var onlineSource = ""
@@ -81,11 +124,10 @@ object DeltaUpdateDetector {
         if (checkRemote) {
             val playVer = fetchPlayStoreRobloxVersion()
             val weaoVer = fetchWeaoVersions()
-            val deltaSiteVer = fetchDeltaSiteVersion()
             val candidates = listOf(
+                driveVer to "Google Drive",
                 playVer to "Roblox Official",
                 weaoVer to "WEAO Tracker",
-                deltaSiteVer to "deltaexploits.gg",
                 cachedRemote to "Cached"
             ).filter { it.first.isNotBlank() }
 
@@ -107,8 +149,10 @@ object DeltaUpdateDetector {
             .filter { it.isNotBlank() }
             .maxWithOrNull { a, b -> compareVersions(a, b) } ?: ""
 
-        val onlineUpdateAvailable = onlineRobloxVer.isNotBlank() &&
-            (referenceVer.isBlank() || compareVersions(onlineRobloxVer, referenceVer) > 0)
+        val onlineUpdateAvailable = driveUpdateAvailable || (
+            onlineRobloxVer.isNotBlank() &&
+                (referenceVer.isBlank() || compareVersions(onlineRobloxVer, referenceVer) > 0)
+            )
 
         val outdatedClonePkgs = if (bestLocalVer.isNotBlank()) {
             clones.filter {
@@ -131,7 +175,12 @@ object DeltaUpdateDetector {
             "localUpdateReady" to localUpdateReady,
             "onlineUpdateAvailable" to onlineUpdateAvailable,
             "outdatedClonePkgs" to outdatedClonePkgs,
-            "cloneCount" to clones.size
+            "cloneCount" to clones.size,
+            "sourceUrl" to sourceUrl,
+            "driveFileName" to driveFileName,
+            "driveVer" to driveVer,
+            "driveUpdateAvailable" to driveUpdateAvailable,
+            "driveError" to driveError
         )
     }
 
