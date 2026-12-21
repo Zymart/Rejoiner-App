@@ -33,7 +33,7 @@ class ClonerHomeScreen extends StatefulWidget {
   State<ClonerHomeScreen> createState() => _ClonerHomeScreenState();
 }
 
-class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
+class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBindingObserver {
   bool _loading = true;
   bool _cloning = false;
   bool _downloading = false;
@@ -45,7 +45,9 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
   int _tabIndex = 0;
   String _lastAutoSignature = '';
   Timer? _autoCheckTimer;
+  Timer? _otaPollTimer;
   Timer? _rejoinerPollTimer;
+  bool _otaCheckInFlight = false;
   String _driveSourceUrl = '';
   LicenseStatusInfo? _license;
   SystemReadiness? _readiness;
@@ -62,10 +64,15 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _refresh();
     _autoCheckTimer = Timer.periodic(const Duration(minutes: 10), (_) {
       if (!mounted || _cloning || _downloading || _loading) return;
       _refresh(runAutoPipeline: true);
+    });
+    // Lightweight OTA update poll every 30s so updates appear automatically without hitting Refresh
+    _otaPollTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      _checkOtaUpdateSilently();
     });
     _rejoinerPollTimer = Timer.periodic(const Duration(seconds: 3), (_) {
       if (!mounted || (_tabIndex != 1 && !_rejoinerStatus.running) || _loading || _togglingRejoiner) return;
@@ -75,8 +82,50 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _checkOtaUpdateSilently();
+      if (_rejoinerStatus.running || _tabIndex == 1) {
+        _pollRejoinerStatus();
+      }
+    }
+  }
+
+  Future<void> _checkOtaUpdateSilently() async {
+    if (_otaCheckInFlight || !mounted || _cloning || _downloading || _loading) return;
+    _otaCheckInFlight = true;
+    try {
+      final lic = await ClonerBridge.getLicenseStatus(forceCheck: true);
+      if (!mounted) return;
+      final changed = _license?.hasAppUpdate != lic.hasAppUpdate ||
+          _license?.latestAppVersion != lic.latestAppVersion ||
+          _license?.forceUpdateRequired != lic.forceUpdateRequired ||
+          _license?.updateEpoch != lic.updateEpoch ||
+          _license?.valid != lic.valid;
+      if (changed) {
+        setState(() => _license = lic);
+      }
+      if (lic.valid &&
+          lic.forceUpdateRequired &&
+          !_downloading &&
+          !_cloning &&
+          (lic.updateEpoch != _autoSelfUpdateTriggeredEpoch ||
+              lic.latestAppVersion != _autoSelfUpdateTriggeredVer)) {
+        _autoSelfUpdateTriggeredEpoch = lic.updateEpoch;
+        _autoSelfUpdateTriggeredVer = lic.latestAppVersion;
+        unawaited(_runSelfUpdate());
+      }
+    } catch (_) {
+    } finally {
+      _otaCheckInFlight = false;
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _autoCheckTimer?.cancel();
+    _otaPollTimer?.cancel();
     _rejoinerPollTimer?.cancel();
     super.dispose();
   }

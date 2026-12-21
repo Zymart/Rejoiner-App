@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object RejoinerEngine {
     private const val PREF_NAME = "relife_rejoiner_cfg"
     private const val KEY_CONFIG_JSON = "config_json"
+    private const val KEY_RUNTIME_JSON = "runtime_state_json"
 
     data class CloneTarget(
         val placeId: String = "",
@@ -250,25 +251,77 @@ object RejoinerEngine {
         return cfg
     }
 
+    private fun persistRuntimeState(ctx: Context) {
+        val obj = JSONObject().apply {
+            put("running", running.get())
+            put("paused", paused.get())
+            put("startedAtMs", startedAtMs)
+            put("totalRelaunches", totalRelaunches)
+            put("updatedAtMs", System.currentTimeMillis())
+        }.toString()
+        runCatching {
+            ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .edit().putString(KEY_RUNTIME_JSON, obj).apply()
+        }
+        LicenseManager.writeVaultField("rejoinerRuntimeState", obj)
+    }
+
+    private fun readPersistedRuntimeState(ctx: Context): JSONObject? {
+        val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        var raw = prefs.getString(KEY_RUNTIME_JSON, "").orEmpty().trim()
+        if (raw.isBlank()) {
+            raw = LicenseManager.readVaultValue("rejoinerRuntimeState").trim()
+        }
+        return if (raw.startsWith("{")) runCatching { JSONObject(raw) }.getOrNull() else null
+    }
+
+    fun shouldRestoreOnLaunch(ctx: Context): Boolean {
+        val obj = readPersistedRuntimeState(ctx) ?: return false
+        return obj.optBoolean("running", false)
+    }
+
+    fun restoreIfPersisted(ctx: Context) {
+        if (running.get()) return
+        if (!shouldRestoreOnLaunch(ctx)) return
+        if (LicenseManager.getSavedKey(ctx).isBlank()) return
+        runCatching { RejoinerService.restoreService(ctx.applicationContext) }
+    }
+
     @Synchronized
-    fun start(ctx: Context): Boolean {
+    fun start(ctx: Context, skipPurge: Boolean = false, restoreFromSaved: Boolean = false): Boolean {
         val appCtx = ctx.applicationContext
         val cfg = loadConfig(appCtx)
-        paused.set(false)
+        val saved = if (restoreFromSaved) readPersistedRuntimeState(appCtx) else null
+        val restoredPaused = saved?.optBoolean("paused", false) ?: false
+
+        paused.set(restoredPaused)
         if (!running.getAndSet(true)) {
-            startedAtMs = System.currentTimeMillis()
-            totalRelaunches = 0
+            startedAtMs = if (restoreFromSaved && saved != null) {
+                saved.optLong("startedAtMs", System.currentTimeMillis())
+            } else {
+                System.currentTimeMillis()
+            }
+            totalRelaunches = if (restoreFromSaved && saved != null) {
+                saved.optInt("totalRelaunches", 0)
+            } else {
+                0
+            }
             lastGlobalLaunchMs = 0L
-            pendingInitialPurge.set(true)
-            slotStates.values.forEach {
-                it.lastLaunchMs = 0L
-                it.lastPid = 0
-                it.lastCpuTicks = -1L
-                it.freezeStrikes = 0
-                it.state = "STOPPED"
-                it.detail = "Clearing background apps..."
+            if (!skipPurge && !restoreFromSaved) {
+                pendingInitialPurge.set(true)
+                slotStates.values.forEach {
+                    it.lastLaunchMs = 0L
+                    it.lastPid = 0
+                    it.lastCpuTicks = -1L
+                    it.freezeStrikes = 0
+                    it.state = "STOPPED"
+                    it.detail = "Clearing background apps..."
+                }
+            } else {
+                pendingInitialPurge.set(false)
             }
         }
+        persistRuntimeState(appCtx)
         if (cfg.fpsOptimization && RobloxInspector.isRootAvailable()) {
             runCatching {
                 RobloxInspector.execRoot(
@@ -279,7 +332,9 @@ object RejoinerEngine {
             }
         }
         restartSchedulerLoop(appCtx, cfg)
-        sendWebhookAsync(cfg, "🟢 **ReLife Auto-Rejoiner Started** — Monitoring clones every ${cfg.checkIntervalSec}s (stagger ${cfg.staggerDelaySec}s).")
+        if (!restoreFromSaved) {
+            sendWebhookAsync(cfg, "🟢 **ReLife Auto-Rejoiner Started** — Monitoring clones every ${cfg.checkIntervalSec}s (stagger ${cfg.staggerDelaySec}s).")
+        }
         return true
     }
 
@@ -287,6 +342,7 @@ object RejoinerEngine {
     fun pause(ctx: Context) {
         if (!running.get()) return
         paused.set(true)
+        persistRuntimeState(ctx.applicationContext)
         slotStates.values.forEach {
             it.freezeStrikes = 0
             it.lastCpuTicks = -1L
@@ -302,13 +358,15 @@ object RejoinerEngine {
         if (!running.get()) return
         paused.set(false)
         lastGlobalLaunchMs = 0L
+        persistRuntimeState(ctx.applicationContext)
         sendWebhookAsync(loadConfig(ctx.applicationContext), "▶️ **ReLife Auto-Rejoiner Resumed**")
     }
 
     @Synchronized
-    fun stop(ctx: Context) {
+    fun stop(ctx: Context, clearSavedState: Boolean = true) {
         running.set(false)
         paused.set(false)
+        pendingInitialPurge.set(false)
         scheduler?.shutdownNow()
         scheduler = null
         slotStates.values.forEach {
@@ -316,8 +374,12 @@ object RejoinerEngine {
             it.lastCpuTicks = -1L
             it.detail = "Monitor stopped"
         }
-        val cfg = loadConfig(ctx.applicationContext)
-        sendWebhookAsync(cfg, "🛑 **ReLife Auto-Rejoiner Stopped**")
+        val appCtx = ctx.applicationContext
+        if (clearSavedState) {
+            persistRuntimeState(appCtx)
+            val cfg = loadConfig(appCtx)
+            sendWebhookAsync(cfg, "🛑 **ReLife Auto-Rejoiner Stopped**")
+        }
     }
 
     @Synchronized

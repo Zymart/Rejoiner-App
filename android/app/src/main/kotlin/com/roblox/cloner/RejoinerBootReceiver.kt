@@ -9,14 +9,18 @@ import android.content.Intent
  */
 class RejoinerBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
-            intent.action != "android.intent.action.QUICKBOOT_POWERON"
-        ) {
-            return
-        }
-        val cfg = RejoinerEngine.loadConfig(context)
-        if (cfg.autoStartOnBoot && LicenseManager.getSavedKey(context).isNotBlank()) {
-            runCatching { RejoinerService.startService(context) }
+        when (intent.action) {
+            Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                // ReLife just updated itself — restore running/paused state without killing active clones!
+                RejoinerEngine.restoreIfPersisted(context)
+            }
+            Intent.ACTION_BOOT_COMPLETED,
+            "android.intent.action.QUICKBOOT_POWERON" -> {
+                val cfg = RejoinerEngine.loadConfig(context)
+                if (cfg.autoStartOnBoot && LicenseManager.getSavedKey(context).isNotBlank()) {
+                    runCatching { RejoinerService.startService(context) }
+                }
+            }
         }
     }
 }

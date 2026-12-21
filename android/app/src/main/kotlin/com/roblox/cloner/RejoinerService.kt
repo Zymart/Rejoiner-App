@@ -19,12 +19,22 @@ import androidx.core.app.NotificationCompat
 class RejoinerService : Service() {
     companion object {
         const val ACTION_START = "com.roblox.cloner.ACTION_START_REJOINER"
+        const val ACTION_RESTORE = "com.roblox.cloner.ACTION_RESTORE_REJOINER"
         const val ACTION_STOP = "com.roblox.cloner.ACTION_STOP_REJOINER"
         private const val CHANNEL_ID = "relife_rejoiner_fg"
         private const val NOTIF_ID = 7101
 
         fun startService(ctx: Context) {
             val intent = Intent(ctx, RejoinerService::class.java).apply { action = ACTION_START }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(intent)
+            } else {
+                ctx.startService(intent)
+            }
+        }
+
+        fun restoreService(ctx: Context) {
+            val intent = Intent(ctx, RejoinerService::class.java).apply { action = ACTION_RESTORE }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ctx.startForegroundService(intent)
             } else {
@@ -45,11 +55,30 @@ class RejoinerService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                RejoinerEngine.stop(this)
+                RejoinerEngine.stop(this, clearSavedState = true)
                 releaseWakeLock()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_RESTORE -> {
+                ensureChannel()
+                val notif = buildNotification()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        NOTIF_ID,
+                        notif,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    )
+                } else {
+                    startForeground(NOTIF_ID, notif)
+                }
+                if (RejoinerEngine.loadConfig(this).keepAwake) {
+                    acquireWakeLock()
+                }
+                // Resume monitoring WITHOUT purging already-running Roblox clones after app update
+                RejoinerEngine.start(this, skipPurge = true, restoreFromSaved = true)
+                return START_STICKY
             }
             else -> {
                 ensureChannel()
@@ -66,14 +95,15 @@ class RejoinerService : Service() {
                 if (RejoinerEngine.loadConfig(this).keepAwake) {
                     acquireWakeLock()
                 }
-                RejoinerEngine.start(this)
+                RejoinerEngine.start(this, skipPurge = false, restoreFromSaved = false)
                 return START_STICKY
             }
         }
     }
 
     override fun onDestroy() {
-        RejoinerEngine.stop(this)
+        // Keep persisted running/paused state intact when Android updates or restarts the service
+        RejoinerEngine.stop(this, clearSavedState = false)
         releaseWakeLock()
         super.onDestroy()
     }

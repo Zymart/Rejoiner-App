@@ -59,30 +59,33 @@ class RejoinerTab extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: _buildActionButton(
-                  label: paused ? 'RESUME REJOIN' : 'PAUSE REJOIN',
-                  icon: paused ? Icons.play_circle_filled_rounded : Icons.pause_circle_filled_rounded,
-                  colors: paused
-                      ? [CyberColors.emerald, CyberColors.cyan]
-                      : [CyberColors.amber, const Color(0xFFD97706)],
-                  glow: paused ? CyberColors.emerald : CyberColors.amber,
-                  onTap: busy ? null : onTogglePause,
-                ),
+          Center(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: CyberColors.surface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: CyberColors.border),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _buildActionButton(
-                  label: 'STOP REJOINER',
-                  icon: Icons.stop_circle_rounded,
-                  colors: [CyberColors.crimson, const Color(0xFFB91C1C)],
-                  glow: CyberColors.crimson,
-                  onTap: busy ? null : onToggleRejoiner,
-                ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _buildIconControlButton(
+                    tooltip: paused ? 'Resume Rejoin' : 'Pause Rejoin',
+                    icon: paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+                    color: paused ? CyberColors.emerald : CyberColors.amber,
+                    onTap: busy ? null : onTogglePause,
+                  ),
+                  const SizedBox(width: 14),
+                  _buildIconControlButton(
+                    tooltip: 'Stop Rejoiner',
+                    icon: Icons.stop_rounded,
+                    color: CyberColors.crimson,
+                    onTap: busy ? null : onToggleRejoiner,
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ],
         const SizedBox(height: 18),
@@ -124,6 +127,47 @@ class RejoinerTab extends StatelessWidget {
         else
           _buildAccountGrid(clones),
       ],
+    );
+  }
+
+  Widget _buildIconControlButton({
+    required String tooltip,
+    required IconData icon,
+    required Color color,
+    required VoidCallback? onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: color,
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(14),
+          child: Container(
+            width: 56,
+            height: 48,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              boxShadow: [
+                BoxShadow(
+                  color: color.withValues(alpha: 0.28),
+                  blurRadius: 14,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: busy
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2.5, color: CyberColors.bg),
+                  )
+                : Icon(icon, color: CyberColors.bg, size: 30),
+          ),
+        ),
+      ),
     );
   }
 

@@ -135,15 +135,15 @@ void main() {
       ),
     );
     expect(find.text('REJOINER CONSOLE'), findsOneWidget);
-    expect(find.text('PAUSE REJOIN'), findsOneWidget);
-    expect(find.text('STOP REJOINER'), findsOneWidget);
+    expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.stop_rounded), findsOneWidget);
     expect(find.text('1/2 ONLINE'), findsOneWidget);
     expect(find.text('@ghab32145'), findsOneWidget);
     expect(find.text('@Rey_0027'), findsOneWidget);
     expect(find.text('RUNNING'), findsOneWidget);
-    await tester.tap(find.text('PAUSE REJOIN'));
+    await tester.tap(find.byIcon(Icons.pause_rounded));
     expect(paused, true);
-    await tester.tap(find.text('STOP REJOINER'));
+    await tester.tap(find.byIcon(Icons.stop_rounded));
     expect(stopped, true);
   });
 
