@@ -19,6 +19,7 @@ import java.net.URLEncoder
 object DeltaDriveDownloader {
     private const val PREFS = "delta_cloner_source"
     private const val KEY_SOURCE_URL = "source_url"
+    private const val KEY_WEBSITE_DEFAULT_URL = "website_default_url"
     private const val KEY_LAST_FILE_ID = "last_dl_file_id"
     private const val KEY_LAST_NAME = "last_dl_name"
     private const val KEY_LAST_VER = "last_dl_ver"
@@ -46,13 +47,35 @@ object DeltaDriveDownloader {
     )
 
     fun getSavedSourceUrl(ctx: Context): String {
-        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_SOURCE_URL, "")?.trim().orEmpty()
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        var custom = prefs.getString(KEY_SOURCE_URL, "")?.trim().orEmpty()
+        if (custom.isBlank()) {
+            val restored = LicenseManager.readVaultValue("customDriveUrl")
+            if (restored.isNotBlank()) {
+                custom = restored
+                prefs.edit().putString(KEY_SOURCE_URL, restored).apply()
+            }
+        }
+        if (custom.isNotBlank()) return custom
+
+        val webDefault = prefs.getString(KEY_WEBSITE_DEFAULT_URL, "")?.trim().orEmpty()
+        if (webDefault.isNotBlank()) return webDefault
+        return LicenseManager.readVaultValue("websiteDriveUrl")
     }
 
     fun setSavedSourceUrl(ctx: Context, url: String) {
+        val clean = url.trim()
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY_SOURCE_URL, url.trim()).apply()
+            .edit().putString(KEY_SOURCE_URL, clean).apply()
+        LicenseManager.writeVaultField("customDriveUrl", clean)
+    }
+
+    fun setWebsiteDefaultUrl(ctx: Context, url: String) {
+        val clean = url.trim()
+        if (clean.isBlank()) return
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_WEBSITE_DEFAULT_URL, clean).apply()
+        LicenseManager.writeVaultField("websiteDriveUrl", clean)
     }
 
     fun getLastDownloadedMeta(ctx: Context): Map<String, Any?> {

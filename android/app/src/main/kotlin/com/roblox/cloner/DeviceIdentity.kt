@@ -169,9 +169,8 @@ object DeviceIdentity {
             "/sys/class/dmi/id/product_uuid",
             "/sys/block/mmcblk0/device/cid",
             "/sys/block/mmcblk0/device/serial",
-            "/sys/block/sda/device/model",
-            "/proc/sys/kernel/random/boot_id"
-        ).take(4).forEach { path ->
+            "/sys/block/sda/device/model"
+        ).forEach { path ->
             val v = readFileSafe(path).trim()
             if (v.isNotEmpty()) sb.append(path).append('=').append(v).append('|')
         }

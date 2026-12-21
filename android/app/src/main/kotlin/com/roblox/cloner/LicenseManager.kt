@@ -1,15 +1,18 @@
 package com.roblox.cloner
 
 import android.content.Context
+import android.os.Environment
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.KeyFactory
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 /**
  * Enforces strictly 1-HWID server-signed license verification against Delta Dashboard (Netlify).
@@ -21,6 +24,8 @@ object LicenseManager {
     private const val KEY_SERVER_URL = "saved_server_url"
 
     const val DEFAULT_DASHBOARD_URL = "https://relife-app.netlify.app"
+    private const val VAULT_FILENAME = ".relife_vault.json"
+    private const val ROOT_VAULT_PATH = "/data/adb/.relife_vault.json"
 
     // Pinned ECDSA P-256 SPKI Public Key matching Netlify LICENSE_PRIVATE_KEY (public key only!)
     private const val SERVER_PUBLIC_KEY_B64 =
@@ -42,28 +47,107 @@ object LicenseManager {
     @Volatile
     private var activeSession: VerifiedLicense? = null
 
-    fun getSavedKey(ctx: Context): String =
-        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_SAVED_LICENSE, "").orEmpty().trim()
+    fun getSavedKey(ctx: Context): String {
+        val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        var saved = prefs.getString(KEY_SAVED_LICENSE, "").orEmpty().trim()
+        if (saved.isBlank()) {
+            val fromVault = readVaultValue("key")
+            if (fromVault.isNotBlank()) {
+                saved = fromVault
+                prefs.edit().putString(KEY_SAVED_LICENSE, saved).apply()
+            }
+        }
+        return saved
+    }
 
-    fun getServerUrl(ctx: Context): String =
-        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_SERVER_URL, DEFAULT_DASHBOARD_URL)
-            ?.trim()
-            ?.trimEnd('/')
-            ?.ifBlank { DEFAULT_DASHBOARD_URL }
-            ?: DEFAULT_DASHBOARD_URL
+    fun getServerUrl(ctx: Context): String {
+        val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        var url = prefs.getString(KEY_SERVER_URL, "").orEmpty().trim().trimEnd('/')
+        if (url.isBlank()) {
+            val fromVault = readVaultValue("serverUrl").trimEnd('/')
+            if (fromVault.isNotBlank()) {
+                url = fromVault
+                prefs.edit().putString(KEY_SERVER_URL, url).apply()
+            }
+        }
+        return url.ifBlank { DEFAULT_DASHBOARD_URL }
+    }
 
     fun setServerUrl(ctx: Context, url: String) {
         val clean = url.trim().trimEnd('/').ifBlank { DEFAULT_DASHBOARD_URL }
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_SERVER_URL, clean).apply()
+        writeVaultField("serverUrl", clean)
     }
 
     fun clearSession(ctx: Context) {
         activeSession = null
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit().remove(KEY_SAVED_LICENSE).apply()
+        writeVaultField("key", "")
+    }
+
+    @Synchronized
+    fun readVaultValue(field: String): String {
+        return readVaultJson().optString(field, "").trim()
+    }
+
+    @Synchronized
+    fun writeVaultField(field: String, value: String) {
+        runCatching {
+            val obj = readVaultJson()
+            if (value.isBlank()) {
+                obj.remove(field)
+            } else {
+                obj.put(field, value)
+            }
+            val raw = obj.toString()
+            val docsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+            runCatching {
+                if (!docsDir.exists()) docsDir.mkdirs()
+                File(docsDir, VAULT_FILENAME).writeText(raw)
+            }
+            runCatching {
+                val mediaDir = File("/storage/emulated/0/Android/media")
+                if (mediaDir.exists()) {
+                    File(mediaDir, VAULT_FILENAME).writeText(raw)
+                }
+            }
+            runCatching {
+                val b64 = Base64.encodeToString(raw.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                val p = ProcessBuilder("su", "-c", "printf '%s' '$b64' | base64 -d > $ROOT_VAULT_PATH && chmod 600 $ROOT_VAULT_PATH")
+                    .redirectErrorStream(true)
+                    .start()
+                p.waitFor(2, TimeUnit.SECONDS)
+            }
+        }
+    }
+
+    private fun readVaultJson(): JSONObject {
+        val candidates = listOf(
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), VAULT_FILENAME),
+            File("/storage/emulated/0/Android/media", VAULT_FILENAME)
+        )
+        for (f in candidates) {
+            val txt = runCatching { if (f.exists() && f.canRead()) f.readText() else "" }.getOrDefault("")
+            if (txt.isNotBlank()) {
+                val parsed = runCatching { JSONObject(txt) }.getOrNull()
+                if (parsed != null) return parsed
+            }
+        }
+        val rootTxt = runCatching {
+            val p = ProcessBuilder("su", "-c", "cat $ROOT_VAULT_PATH 2>/dev/null")
+                .redirectErrorStream(true)
+                .start()
+            val out = p.inputStream.bufferedReader().use { it.readText() }
+            p.waitFor(2, TimeUnit.SECONDS)
+            out.trim()
+        }.getOrDefault("")
+        if (rootTxt.startsWith("{")) {
+            val parsed = runCatching { JSONObject(rootTxt) }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return JSONObject()
     }
 
     fun isLicensedInSession(): Boolean {
@@ -174,6 +258,7 @@ object LicenseManager {
             val expiresAt = json.optString("expiresAt", "")
             val boundLabel = json.optString("boundDeviceLabel", attestation.deviceLabel)
             val webhookUrl = json.optString("webhookUrl", "")
+            var driveUrl = json.optString("deltaDriveUrl", "").trim()
 
             if (!validFlag || code !in 200..299) {
                 activeSession = null
@@ -224,6 +309,15 @@ object LicenseManager {
 
             ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
                 .edit().putString(KEY_SAVED_LICENSE, key).apply()
+            writeVaultField("key", key)
+            writeVaultField("serverUrl", baseUrl)
+
+            if (driveUrl.isBlank()) {
+                driveUrl = fetchWebsiteDriveUrl(baseUrl)
+            }
+            if (driveUrl.isNotBlank()) {
+                DeltaDriveDownloader.setWebsiteDefaultUrl(ctx, driveUrl)
+            }
 
             val verified = VerifiedLicense(
                 valid = true,
@@ -250,6 +344,23 @@ object LicenseManager {
                 "serverUrl" to baseUrl
             )
         }
+    }
+
+    private fun fetchWebsiteDriveUrl(baseUrl: String): String {
+        return runCatching {
+            val conn = (URL("$baseUrl/api/config").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 8000
+                setRequestProperty("Accept", "application/json")
+            }
+            if (conn.responseCode in 200..299) {
+                val txt = conn.inputStream.bufferedReader().use { it.readText() }
+                JSONObject(txt).optString("deltaDriveUrl", "").trim()
+            } else {
+                ""
+            }
+        }.getOrDefault("")
     }
 
     private fun verifyServerSignature(
