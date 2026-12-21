@@ -2,13 +2,16 @@ import 'package:flutter/material.dart';
 import '../models/clone_models.dart';
 import '../theme/cyber_theme.dart';
 import 'cyber_chrome.dart';
+import 'setup_rejoiner_sheet.dart';
 
 /// Complete configuration tab for ReLife Rejoiner, Performance, Webhooks, and Updates.
 class ConfigureTab extends StatefulWidget {
   final RejoinerConfig initialConfig;
   final String driveSourceUrl;
   final List<InstalledClone> clones;
+  final Map<String, String> knownUsernames;
   final Future<void> Function(RejoinerConfig cfg, String driveUrl) onSave;
+  final Future<void> Function(RejoinerConfig cfg) onSetupSaveAndStart;
   final Future<void> Function(String url) onTestWebhook;
   final Future<void> Function(String preset) onApplyGrid;
   final Future<void> Function() onGrantPermissions;
@@ -19,7 +22,9 @@ class ConfigureTab extends StatefulWidget {
     required this.initialConfig,
     required this.driveSourceUrl,
     required this.clones,
+    this.knownUsernames = const {},
     required this.onSave,
+    required this.onSetupSaveAndStart,
     required this.onTestWebhook,
     required this.onApplyGrid,
     required this.onGrantPermissions,
@@ -55,6 +60,36 @@ class _ConfigureTabState extends State<ConfigureTab> {
     if (oldWidget.driveSourceUrl != widget.driveSourceUrl && _driveCtrl.text != widget.driveSourceUrl) {
       _driveCtrl.text = widget.driveSourceUrl;
     }
+    if (oldWidget.initialConfig.targetPlaceId != widget.initialConfig.targetPlaceId ||
+        oldWidget.initialConfig.gameMode != widget.initialConfig.gameMode) {
+      _cfg = widget.initialConfig;
+      _placeCtrl.text = _cfg.targetPlaceId;
+      _vipCtrl.text = _cfg.privateServerUrl;
+    }
+  }
+
+  Future<void> _openSetupWizard() async {
+    final result = await showModalBottomSheet<RejoinerConfig>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => SetupRejoinerSheet(
+        initialConfig: _cfg.copyWith(
+          targetPlaceId: _placeCtrl.text.trim(),
+          privateServerUrl: _vipCtrl.text.trim(),
+          webhookUrl: _webhookCtrl.text.trim(),
+        ),
+        clones: widget.clones,
+        knownUsernames: widget.knownUsernames,
+      ),
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      _cfg = result;
+      _placeCtrl.text = result.targetPlaceId;
+      _vipCtrl.text = result.privateServerUrl;
+    });
+    await widget.onSetupSaveAndStart(result);
   }
 
   @override
@@ -91,6 +126,81 @@ class _ConfigureTabState extends State<ConfigureTab> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(18, 18, 18, 44),
       children: [
+        Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [CyberColors.emerald, CyberColors.cyan],
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: CyberColors.emerald.withValues(alpha: 0.25),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: _openSetupWizard,
+              borderRadius: BorderRadius.circular(18),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 18),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: CyberColors.bg.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(Icons.terminal_rounded, color: CyberColors.bg, size: 24),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'SETUP REJOINER',
+                            style: TextStyle(
+                              color: CyberColors.bg,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 0.9,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            _cfg.gameMode == 'different'
+                                ? 'Per-clone games (${widget.clones.length} clone(s)) • Tap to configure'
+                                : (_cfg.targetGameName.isNotEmpty
+                                    ? 'Same game: ${_cfg.targetGameName}'
+                                    : (_cfg.targetPlaceId.isNotEmpty
+                                        ? 'Same Place ID: ${_cfg.targetPlaceId}'
+                                        : 'Choose Same or Different games for each clone')),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: CyberColors.bg.withValues(alpha: 0.85),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.arrow_forward_ios_rounded, color: CyberColors.bg, size: 18),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
         _sectionCard(
           icon: Icons.sports_esports_rounded,
           title: 'TARGET GAME & SERVER',

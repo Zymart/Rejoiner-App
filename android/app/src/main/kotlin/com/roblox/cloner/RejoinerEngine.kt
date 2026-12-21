@@ -24,9 +24,44 @@ object RejoinerEngine {
     private const val PREF_NAME = "relife_rejoiner_cfg"
     private const val KEY_CONFIG_JSON = "config_json"
 
-    data class Config(
-        val targetPlaceId: String = "",
+    data class CloneTarget(
+        val placeId: String = "",
         val privateServerUrl: String = "",
+        val gameName: String = ""
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("placeId", placeId)
+            put("privateServerUrl", privateServerUrl)
+            put("gameName", gameName)
+        }
+
+        fun toMap(): Map<String, Any?> = mapOf(
+            "placeId" to placeId,
+            "privateServerUrl" to privateServerUrl,
+            "gameName" to gameName
+        )
+
+        companion object {
+            fun fromJson(obj: JSONObject): CloneTarget = CloneTarget(
+                placeId = obj.optString("placeId", "").trim(),
+                privateServerUrl = obj.optString("privateServerUrl", "").trim(),
+                gameName = obj.optString("gameName", "").trim()
+            )
+
+            fun fromMap(m: Map<*, *>): CloneTarget = CloneTarget(
+                placeId = m["placeId"]?.toString()?.trim().orEmpty(),
+                privateServerUrl = m["privateServerUrl"]?.toString()?.trim().orEmpty(),
+                gameName = m["gameName"]?.toString()?.trim().orEmpty()
+            )
+        }
+    }
+
+    data class Config(
+        val gameMode: String = "same", // "same" | "different"
+        val targetPlaceId: String = "",
+        val targetGameName: String = "",
+        val privateServerUrl: String = "",
+        val perCloneTargets: Map<String, CloneTarget> = emptyMap(),
         val autoStartOnBoot: Boolean = true,
         val autoTileOnLaunch: Boolean = true,
         val antiFreezeEnabled: Boolean = true,
@@ -41,8 +76,13 @@ object RejoinerEngine {
         val checkIntervalSec: Int = 20
     ) {
         fun toJson(): JSONObject = JSONObject().apply {
+            put("gameMode", if (gameMode == "different") "different" else "same")
             put("targetPlaceId", targetPlaceId)
+            put("targetGameName", targetGameName)
             put("privateServerUrl", privateServerUrl)
+            val targetsObj = JSONObject()
+            perCloneTargets.forEach { (k, v) -> targetsObj.put(k, v.toJson()) }
+            put("perCloneTargets", targetsObj)
             put("autoStartOnBoot", autoStartOnBoot)
             put("autoTileOnLaunch", autoTileOnLaunch)
             put("antiFreezeEnabled", antiFreezeEnabled)
@@ -58,8 +98,11 @@ object RejoinerEngine {
         }
 
         fun toMap(): Map<String, Any?> = mapOf(
+            "gameMode" to (if (gameMode == "different") "different" else "same"),
             "targetPlaceId" to targetPlaceId,
+            "targetGameName" to targetGameName,
             "privateServerUrl" to privateServerUrl,
+            "perCloneTargets" to perCloneTargets.mapValues { it.value.toMap() },
             "autoStartOnBoot" to autoStartOnBoot,
             "autoTileOnLaunch" to autoTileOnLaunch,
             "antiFreezeEnabled" to antiFreezeEnabled,
@@ -75,29 +118,45 @@ object RejoinerEngine {
         )
 
         companion object {
-            fun fromJson(obj: JSONObject): Config = Config(
-                targetPlaceId = obj.optString("targetPlaceId", "").trim(),
-                privateServerUrl = obj.optString("privateServerUrl", "").trim(),
-                autoStartOnBoot = obj.optBoolean("autoStartOnBoot", true),
-                autoTileOnLaunch = obj.optBoolean("autoTileOnLaunch", true),
-                antiFreezeEnabled = obj.optBoolean("antiFreezeEnabled", true),
-                autoRelaunchCrashed = obj.optBoolean("autoRelaunchCrashed", true),
-                autoUpdateClones = obj.optBoolean("autoUpdateClones", false),
-                keepAwake = obj.optBoolean("keepAwake", true),
-                fpsOptimization = obj.optBoolean("fpsOptimization", true),
-                webhookEnabled = obj.optBoolean("webhookEnabled", false),
-                webhookUrl = obj.optString("webhookUrl", "").trim(),
-                staggerDelaySec = obj.optInt("staggerDelaySec", 15).coerceIn(5, 60),
-                startupGraceSec = obj.optInt("startupGraceSec", 180).coerceIn(45, 360),
-                checkIntervalSec = obj.optInt("checkIntervalSec", 20).coerceIn(10, 60)
-            )
+            fun fromJson(obj: JSONObject): Config {
+                val targetsMap = mutableMapOf<String, CloneTarget>()
+                val tObj = obj.optJSONObject("perCloneTargets")
+                if (tObj != null) {
+                    val keys = tObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = tObj.optJSONObject(k) ?: continue
+                        targetsMap[k] = CloneTarget.fromJson(v)
+                    }
+                }
+                return Config(
+                    gameMode = if (obj.optString("gameMode", "same") == "different") "different" else "same",
+                    targetPlaceId = obj.optString("targetPlaceId", "").trim(),
+                    targetGameName = obj.optString("targetGameName", "").trim(),
+                    privateServerUrl = obj.optString("privateServerUrl", "").trim(),
+                    perCloneTargets = targetsMap,
+                    autoStartOnBoot = obj.optBoolean("autoStartOnBoot", true),
+                    autoTileOnLaunch = obj.optBoolean("autoTileOnLaunch", true),
+                    antiFreezeEnabled = obj.optBoolean("antiFreezeEnabled", true),
+                    autoRelaunchCrashed = obj.optBoolean("autoRelaunchCrashed", true),
+                    autoUpdateClones = obj.optBoolean("autoUpdateClones", false),
+                    keepAwake = obj.optBoolean("keepAwake", true),
+                    fpsOptimization = obj.optBoolean("fpsOptimization", true),
+                    webhookEnabled = obj.optBoolean("webhookEnabled", false),
+                    webhookUrl = obj.optString("webhookUrl", "").trim(),
+                    staggerDelaySec = obj.optInt("staggerDelaySec", 15).coerceIn(5, 60),
+                    startupGraceSec = obj.optInt("startupGraceSec", 180).coerceIn(45, 360),
+                    checkIntervalSec = obj.optInt("checkIntervalSec", 20).coerceIn(10, 60)
+                )
+            }
         }
     }
 
     private data class SlotRuntime(
-        @Volatile var state: String = "STOPPED", // RUNNING | STARTING | FROZEN | LOGGED OUT | STOPPED
+        @Volatile var state: String = "STOPPED", // RUNNING | STARTING | FROZEN | LOGGED OUT | PAUSED | STOPPED
         @Volatile var detail: String = "Idle",
         @Volatile var username: String = "",
+        @Volatile var userId: Long = 0L,
         @Volatile var lastLaunchMs: Long = 0L,
         @Volatile var relaunchCount: Int = 0,
         @Volatile var lastCpuTicks: Long = -1L,
@@ -107,7 +166,10 @@ object RejoinerEngine {
     )
 
     private val running = AtomicBoolean(false)
+    private val paused = AtomicBoolean(false)
     private val slotStates = ConcurrentHashMap<String, SlotRuntime>()
+    private val avatarUrlCache = ConcurrentHashMap<Long, String>()
+    private val avatarFetchInFlight = ConcurrentHashMap.newKeySet<Long>()
     private var scheduler: ScheduledExecutorService? = null
     @Volatile
     private var startedAtMs: Long = 0L
@@ -119,6 +181,8 @@ object RejoinerEngine {
     private var lastTickAtMs: Long = 0L
 
     fun isRunning(): Boolean = running.get()
+
+    fun isPaused(): Boolean = paused.get()
 
     fun loadConfig(ctx: Context): Config {
         val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -137,9 +201,25 @@ object RejoinerEngine {
 
     fun saveConfig(ctx: Context, map: Map<*, *>): Config {
         val cur = loadConfig(ctx)
+        val rawTargets = map["perCloneTargets"] as? Map<*, *>
+        val nextTargets = if (rawTargets != null) {
+            val built = mutableMapOf<String, CloneTarget>()
+            rawTargets.forEach { (k, v) ->
+                val pkgKey = k?.toString()?.trim().orEmpty()
+                if (pkgKey.isNotEmpty() && v is Map<*, *>) {
+                    built[pkgKey] = CloneTarget.fromMap(v)
+                }
+            }
+            built
+        } else cur.perCloneTargets
+
+        val rawMode = map["gameMode"]?.toString()?.trim()
         val cfg = Config(
+            gameMode = if (rawMode == "different") "different" else if (rawMode == "same") "same" else cur.gameMode,
             targetPlaceId = map["targetPlaceId"]?.toString()?.trim() ?: cur.targetPlaceId,
+            targetGameName = map["targetGameName"]?.toString()?.trim() ?: cur.targetGameName,
             privateServerUrl = map["privateServerUrl"]?.toString()?.trim() ?: cur.privateServerUrl,
+            perCloneTargets = nextTargets,
             autoStartOnBoot = (map["autoStartOnBoot"] as? Boolean) ?: cur.autoStartOnBoot,
             autoTileOnLaunch = (map["autoTileOnLaunch"] as? Boolean) ?: cur.autoTileOnLaunch,
             antiFreezeEnabled = (map["antiFreezeEnabled"] as? Boolean) ?: cur.antiFreezeEnabled,
@@ -169,6 +249,7 @@ object RejoinerEngine {
     fun start(ctx: Context): Boolean {
         val appCtx = ctx.applicationContext
         val cfg = loadConfig(appCtx)
+        paused.set(false)
         if (!running.getAndSet(true)) {
             startedAtMs = System.currentTimeMillis()
             totalRelaunches = 0
@@ -189,14 +270,37 @@ object RejoinerEngine {
     }
 
     @Synchronized
+    fun pause(ctx: Context) {
+        if (!running.get()) return
+        paused.set(true)
+        slotStates.values.forEach {
+            it.freezeStrikes = 0
+            it.lastCpuTicks = -1L
+            if (it.state != "LOGGED OUT") {
+                it.detail = "Paused by user"
+            }
+        }
+        sendWebhookAsync(loadConfig(ctx.applicationContext), "⏸️ **ReLife Auto-Rejoiner Paused**")
+    }
+
+    @Synchronized
+    fun resume(ctx: Context) {
+        if (!running.get()) return
+        paused.set(false)
+        lastGlobalLaunchMs = 0L
+        sendWebhookAsync(loadConfig(ctx.applicationContext), "▶️ **ReLife Auto-Rejoiner Resumed**")
+    }
+
+    @Synchronized
     fun stop(ctx: Context) {
         running.set(false)
+        paused.set(false)
         scheduler?.shutdownNow()
         scheduler = null
         slotStates.values.forEach {
             it.freezeStrikes = 0
             it.lastCpuTicks = -1L
-            it.detail = "Monitor paused"
+            it.detail = "Monitor stopped"
         }
         val cfg = loadConfig(ctx.applicationContext)
         sendWebhookAsync(cfg, "🛑 **ReLife Auto-Rejoiner Stopped**")
@@ -245,6 +349,10 @@ object RejoinerEngine {
             // Check actual Roblox session cookie so signed-out clones on the Login screen NEVER show RUNNING
             val acct = if (root) RobloxAccountChecker.checkClone(pkg) else null
             if (acct != null && acct.username.isNotBlank()) st.username = acct.username
+            if (acct != null && acct.userId > 0L) {
+                st.userId = acct.userId
+                ensureAvatarFetchedAsync(acct.userId)
+            }
             if (acct != null && acct.state == RobloxAccountChecker.LoginState.LOGGED_OUT) {
                 st.state = "LOGGED OUT"
                 st.detail = acct.reason.ifBlank { "Signed out — please log in again" }
@@ -257,6 +365,17 @@ object RejoinerEngine {
                 return@forEachIndexed
             } else if (acct?.state == RobloxAccountChecker.LoginState.LOGGED_IN) {
                 st.logoutAlertSent = false
+            }
+
+            if (paused.get()) {
+                st.freezeStrikes = 0
+                st.state = "PAUSED"
+                st.detail = if (isRunning) {
+                    if (ramMb > 0) "Paused • ${ramMb}MB RAM" else "Paused • Running"
+                } else {
+                    "Paused • Stopped"
+                }
+                return@forEachIndexed
             }
 
             if (isRunning) {
@@ -353,45 +472,113 @@ object RejoinerEngine {
         }
     }
 
+    private fun targetForClone(cfg: Config, pkg: String): CloneTarget {
+        if (cfg.gameMode == "different") {
+            cfg.perCloneTargets[pkg]?.let { t ->
+                if (t.placeId.isNotBlank() || t.privateServerUrl.isNotBlank()) return t
+            }
+        }
+        return CloneTarget(
+            placeId = cfg.targetPlaceId,
+            privateServerUrl = cfg.privateServerUrl,
+            gameName = cfg.targetGameName
+        )
+    }
+
     private fun launchWithTarget(ctx: Context, pkg: String, cfg: Config): Boolean {
-        val deepLink = resolveLaunchUri(cfg)
+        val deepLink = resolveLaunchUri(targetForClone(cfg, pkg))
         if (deepLink.isNotBlank()) {
             if (RobloxInspector.isRootAvailable()) {
                 val safeUri = deepLink.replace("'", "")
-                RobloxInspector.execRoot(
-                    "appops set '$pkg' SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1; " +
-                        "am start -p '$pkg' -a android.intent.action.VIEW -d '$safeUri' >/dev/null 2>&1"
-                )
+                // Target ActivityProtocolLaunch directly so cloned Roblox joins the Place ID immediately instead of stopping at Home.
+                val cmd = "appops set '$pkg' SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1; " +
+                    "out=\$(am start -n '$pkg/com.roblox.client.ActivityProtocolLaunch' -a android.intent.action.VIEW -d '$safeUri' 2>&1); " +
+                    "case \"\$out\" in *Error*|*Exception*|*unable*|*does\\ not\\ exist*) " +
+                    "am start -p '$pkg' -a android.intent.action.VIEW -d '$safeUri' >/dev/null 2>&1;; esac"
+                RobloxInspector.execRoot(cmd)
                 return true
             }
             val started = runCatching {
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(deepLink)).apply {
-                    setPackage(pkg)
+                    setClassName(pkg, "com.roblox.client.ActivityProtocolLaunch")
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 ctx.startActivity(intent)
                 true
-            }.getOrDefault(false)
+            }.getOrElse {
+                runCatching {
+                    val fallback = Intent(Intent.ACTION_VIEW, Uri.parse(deepLink)).apply {
+                        setPackage(pkg)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    ctx.startActivity(fallback)
+                    true
+                }.getOrDefault(false)
+            }
             if (started) return true
         }
         return RobloxInspector.launchPackage(ctx, pkg)
     }
 
-    private fun resolveLaunchUri(cfg: Config): String {
-        val vip = cfg.privateServerUrl.trim()
-        if (vip.startsWith("https://", ignoreCase = true) || vip.startsWith("roblox://", ignoreCase = true)) {
-            return vip
+    private fun resolveLaunchUri(target: CloneTarget): String {
+        val vip = target.privateServerUrl.trim()
+        if (vip.isNotBlank()) {
+            if (vip.startsWith("roblox://", ignoreCase = true) || vip.startsWith("robloxmobile://", ignoreCase = true)) {
+                return vip
+            }
+            if (vip.startsWith("http://", ignoreCase = true) || vip.startsWith("https://", ignoreCase = true)) {
+                val pidMatch = Regex("/games/(\\d+)").find(vip)?.groupValues?.get(1)
+                val codeMatch = Regex("[?&](?:privateServerLinkCode|linkCode)=([^&]+)").find(vip)?.groupValues?.get(1)
+                if (!pidMatch.isNullOrEmpty() && !codeMatch.isNullOrEmpty()) {
+                    return "roblox://experiences/start?placeId=$pidMatch&linkCode=$codeMatch"
+                }
+                if (!pidMatch.isNullOrEmpty() && !vip.contains("/share", ignoreCase = true)) {
+                    return "roblox://experiences/start?placeId=$pidMatch"
+                }
+                return vip
+            }
         }
-        val placeId = cfg.targetPlaceId.replace(Regex("[^0-9]"), "")
+        val placeId = target.placeId.replace(Regex("[^0-9]"), "")
         if (placeId.isNotBlank()) {
             return "roblox://experiences/start?placeId=$placeId"
         }
         return ""
     }
 
+    private fun ensureAvatarFetchedAsync(userId: Long) {
+        if (userId <= 0L) return
+        if (avatarUrlCache.containsKey(userId)) return
+        if (!avatarFetchInFlight.add(userId)) return
+        Thread {
+            try {
+                val url = URL("https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=$userId&size=150x150&format=Png&isCircular=false")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    setRequestProperty("Accept", "application/json")
+                }
+                if (conn.responseCode == 200) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val arr = JSONObject(body).optJSONArray("data")
+                    val imgUrl = arr?.optJSONObject(0)?.optString("imageUrl", "").orEmpty()
+                    if (imgUrl.startsWith("https://")) {
+                        avatarUrlCache[userId] = imgUrl
+                    }
+                }
+                conn.disconnect()
+            } catch (_: Throwable) {
+            } finally {
+                avatarFetchInFlight.remove(userId)
+            }
+        }.start()
+    }
+
     fun getStatus(ctx: Context): Map<String, Any?> {
+        val cfg = loadConfig(ctx)
         val clones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx)
         val root = RobloxInspector.isRootAvailable()
+        val isPaused = running.get() && paused.get()
         val cloneItems = clones.map { c ->
             val pkg = c["pkg"].toString()
             val ramMb = (c["ramMb"] as? Number)?.toInt() ?: 0
@@ -400,9 +587,21 @@ object RejoinerEngine {
             val acct = if (root) RobloxAccountChecker.checkClone(pkg) else null
             val loggedOut = acct?.state == RobloxAccountChecker.LoginState.LOGGED_OUT
             val username = acct?.username?.takeIf { it.isNotBlank() } ?: st?.username.orEmpty()
+            val userId = acct?.userId?.takeIf { it > 0L } ?: st?.userId ?: 0L
+            if (userId > 0L) ensureAvatarFetchedAsync(userId)
+            val avatarUrl = if (userId > 0L) avatarUrlCache[userId].orEmpty() else ""
+
+            val t = targetForClone(cfg, pkg)
+            val targetLabel = when {
+                t.gameName.isNotBlank() -> t.gameName
+                t.placeId.isNotBlank() -> "Place ${t.placeId}"
+                t.privateServerUrl.isNotBlank() -> "Private Server"
+                else -> "Auto"
+            }
 
             val effectiveState = when {
                 loggedOut -> "LOGGED OUT"
+                isPaused -> "PAUSED"
                 running.get() && st != null -> {
                     if (!live && st.state == "RUNNING") "STOPPED"
                     else if (live && st.state == "STOPPED") "RUNNING"
@@ -413,17 +612,20 @@ object RejoinerEngine {
             }
             val effectiveDetail = when {
                 loggedOut -> acct?.reason?.ifBlank { "Signed out — please log in again" } ?: "Signed out — please log in again"
+                isPaused -> if (ramMb > 0) "Paused • ${ramMb}MB" else "Paused"
                 running.get() && st != null -> st.detail
                 live -> {
-                    val userPrefix = if (username.isNotBlank()) "@$username • " else ""
-                    if (ramMb > 0) "${userPrefix}Active • ${ramMb}MB RAM" else "${userPrefix}Active"
+                    if (ramMb > 0) "Active • ${ramMb}MB" else "Active"
                 }
-                else -> if (username.isNotBlank()) "@$username • Not running" else "Not running"
+                else -> "Not running"
             }
             mapOf(
                 "pkg" to pkg,
                 "label" to (c["label"]?.toString() ?: pkg),
                 "username" to username,
+                "userId" to userId,
+                "avatarUrl" to avatarUrl,
+                "targetGame" to targetLabel,
                 "slotNumber" to ((c["slotNumber"] as? Number)?.toInt() ?: 1),
                 "versionName" to (c["versionName"]?.toString() ?: ""),
                 "ramMb" to ramMb,
@@ -438,6 +640,7 @@ object RejoinerEngine {
         }
         return mapOf(
             "running" to running.get(),
+            "paused" to isPaused,
             "startedAtMs" to startedAtMs,
             "lastTickAtMs" to lastTickAtMs,
             "totalRelaunches" to totalRelaunches,

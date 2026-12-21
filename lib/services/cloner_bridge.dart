@@ -185,11 +185,30 @@ class ClonerBridge {
     };
   }
 
+  static Future<Map<String, dynamic>> pauseRejoiner() async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('pauseRejoiner');
+    return {
+      'ok': res?['ok'] == true,
+      'running': res?['running'] == true,
+      'paused': res?['paused'] == true,
+    };
+  }
+
+  static Future<Map<String, dynamic>> resumeRejoiner() async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('resumeRejoiner');
+    return {
+      'ok': res?['ok'] == true,
+      'running': res?['running'] == true,
+      'paused': res?['paused'] == true,
+    };
+  }
+
   static Future<Map<String, dynamic>> stopRejoiner() async {
     final res = await _method.invokeMethod<Map<dynamic, dynamic>>('stopRejoiner');
     return {
       'ok': res?['ok'] == true,
       'running': res?['running'] == true,
+      'paused': res?['paused'] == true,
     };
   }
 

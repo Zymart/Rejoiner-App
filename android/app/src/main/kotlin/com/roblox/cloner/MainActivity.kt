@@ -413,9 +413,19 @@ class MainActivity : FlutterActivity() {
                     .onFailure { result.success(mapOf("ok" to false, "message" to (it.message ?: "Failed to start service"))) }
             }
 
+            "pauseRejoiner" -> {
+                RejoinerEngine.pause(this)
+                result.success(mapOf("ok" to true, "running" to RejoinerEngine.isRunning(), "paused" to true))
+            }
+
+            "resumeRejoiner" -> {
+                RejoinerEngine.resume(this)
+                result.success(mapOf("ok" to true, "running" to RejoinerEngine.isRunning(), "paused" to false))
+            }
+
             "stopRejoiner" -> {
                 runCatching { RejoinerService.stopService(this) }
-                result.success(mapOf("ok" to true, "running" to false))
+                result.success(mapOf("ok" to true, "running" to false, "paused" to false))
             }
 
             "testRejoinerWebhook" -> {

@@ -461,9 +461,50 @@ const List<GamePreset> kFamousGames = [
   GamePreset('Bee Swarm Simulator', '1537690962'),
 ];
 
-class RejoinerConfig {
-  final String targetPlaceId;
+class CloneTargetConfig {
+  final String placeId;
   final String privateServerUrl;
+  final String gameName;
+
+  const CloneTargetConfig({
+    this.placeId = '',
+    this.privateServerUrl = '',
+    this.gameName = '',
+  });
+
+  CloneTargetConfig copyWith({
+    String? placeId,
+    String? privateServerUrl,
+    String? gameName,
+  }) {
+    return CloneTargetConfig(
+      placeId: placeId ?? this.placeId,
+      privateServerUrl: privateServerUrl ?? this.privateServerUrl,
+      gameName: gameName ?? this.gameName,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'placeId': placeId,
+        'privateServerUrl': privateServerUrl,
+        'gameName': gameName,
+      };
+
+  factory CloneTargetConfig.fromMap(Map<dynamic, dynamic> m) {
+    return CloneTargetConfig(
+      placeId: m['placeId']?.toString() ?? '',
+      privateServerUrl: m['privateServerUrl']?.toString() ?? '',
+      gameName: m['gameName']?.toString() ?? '',
+    );
+  }
+}
+
+class RejoinerConfig {
+  final String gameMode; // "same" | "different"
+  final String targetPlaceId;
+  final String targetGameName;
+  final String privateServerUrl;
+  final Map<String, CloneTargetConfig> perCloneTargets;
   final bool autoStartOnBoot;
   final bool autoTileOnLaunch;
   final bool antiFreezeEnabled;
@@ -478,8 +519,11 @@ class RejoinerConfig {
   final int checkIntervalSec;
 
   const RejoinerConfig({
+    this.gameMode = 'same',
     this.targetPlaceId = '',
+    this.targetGameName = '',
     this.privateServerUrl = '',
+    this.perCloneTargets = const {},
     this.autoStartOnBoot = true,
     this.autoTileOnLaunch = true,
     this.antiFreezeEnabled = true,
@@ -495,8 +539,11 @@ class RejoinerConfig {
   });
 
   RejoinerConfig copyWith({
+    String? gameMode,
     String? targetPlaceId,
+    String? targetGameName,
     String? privateServerUrl,
+    Map<String, CloneTargetConfig>? perCloneTargets,
     bool? autoStartOnBoot,
     bool? autoTileOnLaunch,
     bool? antiFreezeEnabled,
@@ -511,8 +558,11 @@ class RejoinerConfig {
     int? checkIntervalSec,
   }) {
     return RejoinerConfig(
+      gameMode: gameMode ?? this.gameMode,
       targetPlaceId: targetPlaceId ?? this.targetPlaceId,
+      targetGameName: targetGameName ?? this.targetGameName,
       privateServerUrl: privateServerUrl ?? this.privateServerUrl,
+      perCloneTargets: perCloneTargets ?? this.perCloneTargets,
       autoStartOnBoot: autoStartOnBoot ?? this.autoStartOnBoot,
       autoTileOnLaunch: autoTileOnLaunch ?? this.autoTileOnLaunch,
       antiFreezeEnabled: antiFreezeEnabled ?? this.antiFreezeEnabled,
@@ -529,8 +579,11 @@ class RejoinerConfig {
   }
 
   Map<String, dynamic> toMap() => {
+        'gameMode': gameMode,
         'targetPlaceId': targetPlaceId,
+        'targetGameName': targetGameName,
         'privateServerUrl': privateServerUrl,
+        'perCloneTargets': perCloneTargets.map((k, v) => MapEntry(k, v.toMap())),
         'autoStartOnBoot': autoStartOnBoot,
         'autoTileOnLaunch': autoTileOnLaunch,
         'antiFreezeEnabled': antiFreezeEnabled,
@@ -546,9 +599,22 @@ class RejoinerConfig {
       };
 
   factory RejoinerConfig.fromMap(Map<dynamic, dynamic> m) {
+    final rawTargets = m['perCloneTargets'];
+    final targets = <String, CloneTargetConfig>{};
+    if (rawTargets is Map) {
+      rawTargets.forEach((k, v) {
+        final key = k.toString();
+        if (key.isNotEmpty && v is Map) {
+          targets[key] = CloneTargetConfig.fromMap(v);
+        }
+      });
+    }
     return RejoinerConfig(
+      gameMode: m['gameMode']?.toString() == 'different' ? 'different' : 'same',
       targetPlaceId: m['targetPlaceId']?.toString() ?? '',
+      targetGameName: m['targetGameName']?.toString() ?? '',
       privateServerUrl: m['privateServerUrl']?.toString() ?? '',
+      perCloneTargets: targets,
       autoStartOnBoot: m['autoStartOnBoot'] != false,
       autoTileOnLaunch: m['autoTileOnLaunch'] != false,
       antiFreezeEnabled: m['antiFreezeEnabled'] != false,
@@ -569,12 +635,15 @@ class RejoinerCloneStatus {
   final String pkg;
   final String label;
   final String username;
+  final int userId;
+  final String avatarUrl;
+  final String targetGame;
   final int slotNumber;
   final String versionName;
   final int ramMb;
   final bool isRunning;
   final bool isLoggedOut;
-  final String state; // RUNNING | STARTING | FROZEN | LOGGED OUT | STOPPED
+  final String state; // RUNNING | STARTING | FROZEN | LOGGED OUT | PAUSED | STOPPED
   final String detail;
   final int relaunchCount;
   final int lastLaunchAtMs;
@@ -584,6 +653,9 @@ class RejoinerCloneStatus {
     required this.pkg,
     required this.label,
     this.username = '',
+    this.userId = 0,
+    this.avatarUrl = '',
+    this.targetGame = '',
     required this.slotNumber,
     required this.versionName,
     required this.ramMb,
@@ -602,6 +674,9 @@ class RejoinerCloneStatus {
       pkg: m['pkg']?.toString() ?? '',
       label: m['label']?.toString() ?? 'Clone',
       username: m['username']?.toString() ?? '',
+      userId: (m['userId'] as num?)?.toInt() ?? 0,
+      avatarUrl: m['avatarUrl']?.toString() ?? '',
+      targetGame: m['targetGame']?.toString() ?? '',
       slotNumber: (m['slotNumber'] as num?)?.toInt() ?? 1,
       versionName: m['versionName']?.toString() ?? '',
       ramMb: (m['ramMb'] as num?)?.toInt() ?? 0,
@@ -618,6 +693,7 @@ class RejoinerCloneStatus {
 
 class RejoinerStatusInfo {
   final bool running;
+  final bool paused;
   final int startedAtMs;
   final int lastTickAtMs;
   final int totalRelaunches;
@@ -625,6 +701,7 @@ class RejoinerStatusInfo {
 
   const RejoinerStatusInfo({
     this.running = false,
+    this.paused = false,
     this.startedAtMs = 0,
     this.lastTickAtMs = 0,
     this.totalRelaunches = 0,
@@ -635,6 +712,7 @@ class RejoinerStatusInfo {
     final rawList = m['clones'] as List<dynamic>? ?? const [];
     return RejoinerStatusInfo(
       running: m['running'] == true,
+      paused: m['paused'] == true,
       startedAtMs: (m['startedAtMs'] as num?)?.toInt() ?? 0,
       lastTickAtMs: (m['lastTickAtMs'] as num?)?.toInt() ?? 0,
       totalRelaunches: (m['totalRelaunches'] as num?)?.toInt() ?? 0,

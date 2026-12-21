@@ -68,7 +68,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
       _refresh(runAutoPipeline: true);
     });
     _rejoinerPollTimer = Timer.periodic(const Duration(seconds: 3), (_) {
-      if (!mounted || _tabIndex != 1 || _loading || _togglingRejoiner) return;
+      if (!mounted || (_tabIndex != 1 && !_rejoinerStatus.running) || _loading || _togglingRejoiner) return;
       if (!(_license?.valid ?? false)) return;
       _pollRejoinerStatus();
     });
@@ -98,7 +98,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
       } else {
         final res = await ClonerBridge.startRejoiner();
         if (res['ok'] == true) {
-          _snack('Rejoiner started! Monitoring clones in background.');
+          if (mounted) setState(() => _tabIndex = 1);
+          _snack('Rejoiner started! Console mode active.');
         } else {
           _snack(res['message']?.toString() ?? 'Could not start Rejoiner.', error: true);
         }
@@ -109,6 +110,53 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
       if (mounted) _snack('Rejoiner error: $e', error: true);
     } finally {
       if (mounted) setState(() => _togglingRejoiner = false);
+    }
+  }
+
+  Future<void> _togglePauseRejoiner() async {
+    if (_togglingRejoiner || !_rejoinerStatus.running) return;
+    setState(() => _togglingRejoiner = true);
+    try {
+      if (_rejoinerStatus.paused) {
+        await ClonerBridge.resumeRejoiner();
+        _snack('Rejoiner resumed!');
+      } else {
+        await ClonerBridge.pauseRejoiner();
+        _snack('Rejoiner paused (monitoring only).');
+      }
+      await Future.delayed(const Duration(milliseconds: 200));
+      await _pollRejoinerStatus();
+    } catch (e) {
+      if (mounted) _snack('Pause error: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _togglingRejoiner = false);
+    }
+  }
+
+  Future<void> _saveSetupAndStartRejoiner(RejoinerConfig cfg) async {
+    try {
+      final saved = await ClonerBridge.saveRejoinerConfig(cfg);
+      if (!mounted) return;
+      setState(() {
+        _rejoinerConfig = saved;
+        _autoUpdateClones = saved.autoUpdateClones;
+        _tabIndex = 1;
+      });
+      if (!_rejoinerStatus.running) {
+        final res = await ClonerBridge.startRejoiner();
+        if (res['ok'] == true) {
+          _snack('Setup saved — Rejoiner started!');
+        } else {
+          _snack(res['message']?.toString() ?? 'Setup saved, could not start.', error: true);
+        }
+      } else {
+        await ClonerBridge.resumeRejoiner();
+        _snack('Setup updated!');
+      }
+      await Future.delayed(const Duration(milliseconds: 300));
+      await _pollRejoinerStatus();
+    } catch (e) {
+      if (mounted) _snack('Setup failed: $e', error: true);
     }
   }
 
@@ -885,55 +933,70 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
             child: Container(height: 1, color: CyberColors.border),
           ),
         ),
-        body: IndexedStack(
-          index: _tabIndex,
-          children: [
-            _buildClonerTab(lic),
-            RejoinerTab(
-              status: _rejoinerStatus,
-              busy: _togglingRejoiner,
-              onToggleRejoiner: _toggleRejoiner,
-            ),
-            ConfigureTab(
-              initialConfig: _rejoinerConfig,
-              driveSourceUrl: _driveSourceUrl,
-              clones: _clones,
-              onSave: _saveConfigureSettings,
-              onTestWebhook: (url) async {
-                final res = await ClonerBridge.testRejoinerWebhook(url);
-                _snack(
-                  res['message']?.toString() ?? (res['ok'] == true ? 'Webhook sent!' : 'Webhook failed'),
-                  error: res['ok'] != true,
-                );
-              },
-              onApplyGrid: (preset) async {
-                final pkgs = _clones.map((c) => c.pkg).toList();
-                final count = await ClonerBridge.applyGridPreset(pkgs, preset);
-                _snack('Arranged $count clone(s) into $preset grid!');
-              },
-              onGrantPermissions: () async {
-                await ClonerBridge.requestOverlayPermission();
-                await ClonerBridge.grantRootPermissions();
-                _refresh(runAutoPipeline: false);
-                _snack('Updated Root / Overlay / Battery permissions.');
-              },
-              onCheckUpdates: () async {
-                _snack('Checking Drive & server updates...');
-                final upd = await ClonerBridge.checkUpdates(checkRemote: true);
-                if (!mounted) return;
-                setState(() => _updateInfo = upd);
-                if (upd.driveUpdateAvailable) {
-                  _snack('New Drive update found: ${upd.driveFileName}!');
-                } else if (upd.localUpdateReady) {
-                  _snack('Local update ready: v${upd.bestLocalVer}!');
-                } else {
-                  _snack('Already up to date.');
-                }
-              },
-            ),
-          ],
-        ),
-        bottomNavigationBar: Container(
+        body: _rejoinerStatus.running
+            ? RejoinerTab(
+                status: _rejoinerStatus,
+                busy: _togglingRejoiner,
+                onToggleRejoiner: _toggleRejoiner,
+                onTogglePause: _togglePauseRejoiner,
+              )
+            : IndexedStack(
+                index: _tabIndex,
+                children: [
+                  _buildClonerTab(lic),
+                  RejoinerTab(
+                    status: _rejoinerStatus,
+                    busy: _togglingRejoiner,
+                    onToggleRejoiner: _toggleRejoiner,
+                    onTogglePause: _togglePauseRejoiner,
+                  ),
+                  ConfigureTab(
+                    initialConfig: _rejoinerConfig,
+                    driveSourceUrl: _driveSourceUrl,
+                    clones: _clones,
+                    knownUsernames: {
+                      for (final c in _rejoinerStatus.clones)
+                        if (c.username.isNotEmpty) c.pkg: c.username,
+                    },
+                    onSave: _saveConfigureSettings,
+                    onSetupSaveAndStart: _saveSetupAndStartRejoiner,
+                    onTestWebhook: (url) async {
+                      final res = await ClonerBridge.testRejoinerWebhook(url);
+                      _snack(
+                        res['message']?.toString() ?? (res['ok'] == true ? 'Webhook sent!' : 'Webhook failed'),
+                        error: res['ok'] != true,
+                      );
+                    },
+                    onApplyGrid: (preset) async {
+                      final pkgs = _clones.map((c) => c.pkg).toList();
+                      final count = await ClonerBridge.applyGridPreset(pkgs, preset);
+                      _snack('Arranged $count clone(s) into $preset grid!');
+                    },
+                    onGrantPermissions: () async {
+                      await ClonerBridge.requestOverlayPermission();
+                      await ClonerBridge.grantRootPermissions();
+                      _refresh(runAutoPipeline: false);
+                      _snack('Updated Root / Overlay / Battery permissions.');
+                    },
+                    onCheckUpdates: () async {
+                      _snack('Checking Drive & server updates...');
+                      final upd = await ClonerBridge.checkUpdates(checkRemote: true);
+                      if (!mounted) return;
+                      setState(() => _updateInfo = upd);
+                      if (upd.driveUpdateAvailable) {
+                        _snack('New Drive update found: ${upd.driveFileName}!');
+                      } else if (upd.localUpdateReady) {
+                        _snack('Local update ready: v${upd.bestLocalVer}!');
+                      } else {
+                        _snack('Already up to date.');
+                      }
+                    },
+                  ),
+                ],
+              ),
+        bottomNavigationBar: _rejoinerStatus.running
+            ? null
+            : Container(
           decoration: const BoxDecoration(
             color: CyberColors.surface,
             border: Border(top: BorderSide(color: CyberColors.border, width: 1)),

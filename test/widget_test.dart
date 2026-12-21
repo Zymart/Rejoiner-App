@@ -64,24 +64,32 @@ void main() {
 
   test('RejoinerConfig round-trips and clamps timing values safely', () {
     final cfg = RejoinerConfig.fromMap({
+      'gameMode': 'different',
       'targetPlaceId': '2753915549',
+      'targetGameName': 'Blox Fruits',
+      'perCloneTargets': {
+        'com.roblox.clienv': {'placeId': '8304191830', 'gameName': 'Anime Adventures'},
+      },
       'autoStartOnBoot': false,
       'staggerDelaySec': 999,
       'startupGraceSec': 10,
       'checkIntervalSec': 30,
       'webhookEnabled': true,
     });
+    expect(cfg.gameMode, 'different');
     expect(cfg.targetPlaceId, '2753915549');
+    expect(cfg.perCloneTargets['com.roblox.clienv']?.placeId, '8304191830');
     expect(cfg.autoStartOnBoot, false);
     expect(cfg.staggerDelaySec, 60);
     expect(cfg.startupGraceSec, 45);
     expect(cfg.checkIntervalSec, 30);
     expect(cfg.webhookEnabled, true);
-    expect(cfg.toMap()['targetPlaceId'], '2753915549');
+    expect(cfg.toMap()['gameMode'], 'different');
   });
 
-  testWidgets('RejoinerTab renders button and live clone status list', (WidgetTester tester) async {
-    bool tapped = false;
+  testWidgets('RejoinerTab renders console controls and 2-column vertical avatar cards', (WidgetTester tester) async {
+    bool stopped = false;
+    bool paused = false;
     await tester.pumpWidget(
       MaterialApp(
         theme: buildCyberTheme(),
@@ -89,33 +97,54 @@ void main() {
           body: RejoinerTab(
             status: RejoinerStatusInfo.fromMap({
               'running': true,
+              'paused': false,
               'clones': [
                 {
                   'pkg': 'com.roblox.clienv',
                   'label': 'Roblox Delta 1',
+                  'username': 'ghab32145',
+                  'targetGame': 'Anime Adventures',
                   'slotNumber': 1,
                   'versionName': '2.750.2046',
                   'ramMb': 1420,
                   'isRunning': true,
                   'state': 'RUNNING',
-                  'detail': 'Active • 1420MB RAM',
+                  'detail': 'Active • 1420MB',
                   'relaunchCount': 2,
+                },
+                {
+                  'pkg': 'com.roblox.clienw',
+                  'label': 'Roblox Delta 2',
+                  'username': 'Rey_0027',
+                  'targetGame': 'Blox Fruits',
+                  'slotNumber': 2,
+                  'versionName': '2.750.2046',
+                  'ramMb': 0,
+                  'isRunning': false,
+                  'state': 'STOPPED',
+                  'detail': 'Not running',
+                  'relaunchCount': 0,
                 },
               ],
             }),
             busy: false,
-            onToggleRejoiner: () => tapped = true,
+            onToggleRejoiner: () => stopped = true,
+            onTogglePause: () => paused = true,
           ),
         ),
       ),
     );
+    expect(find.text('REJOINER CONSOLE'), findsOneWidget);
+    expect(find.text('PAUSE REJOIN'), findsOneWidget);
     expect(find.text('STOP REJOINER'), findsOneWidget);
-    expect(find.text('CLONE STATUS'), findsOneWidget);
-    expect(find.text('1/1 ONLINE'), findsOneWidget);
-    expect(find.text('Roblox Delta 1'), findsOneWidget);
+    expect(find.text('1/2 ONLINE'), findsOneWidget);
+    expect(find.text('@ghab32145'), findsOneWidget);
+    expect(find.text('@Rey_0027'), findsOneWidget);
     expect(find.text('RUNNING'), findsOneWidget);
+    await tester.tap(find.text('PAUSE REJOIN'));
+    expect(paused, true);
     await tester.tap(find.text('STOP REJOINER'));
-    expect(tapped, true);
+    expect(stopped, true);
   });
 
   testWidgets('BadgedCloneIcon renders slot badge number', (WidgetTester tester) async {
