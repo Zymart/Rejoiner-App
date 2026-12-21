@@ -241,6 +241,7 @@ class RejoinerTab extends StatelessWidget {
         break;
       case 'PAUSED':
       case 'BACKGROUND':
+      case 'LOBBY':
       case 'KEY NEEDED':
       case 'FROZEN':
         stateColor = CyberColors.amber;
@@ -266,7 +267,7 @@ class RejoinerTab extends StatelessWidget {
               ? CyberColors.crimson.withValues(alpha: 0.7)
               : (c.state == 'RUNNING'
                   ? CyberColors.emerald.withValues(alpha: 0.55)
-                  : (c.state == 'PAUSED' || c.state == 'BACKGROUND' || c.state == 'KEY NEEDED' || c.state == 'FROZEN'
+                  : (c.state == 'PAUSED' || c.state == 'BACKGROUND' || c.state == 'LOBBY' || c.state == 'KEY NEEDED' || c.state == 'FROZEN'
                       ? CyberColors.amber.withValues(alpha: 0.6)
                       : CyberColors.border)),
           width: 1.2,

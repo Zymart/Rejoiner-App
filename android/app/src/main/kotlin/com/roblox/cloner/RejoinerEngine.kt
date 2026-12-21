@@ -182,7 +182,9 @@ object RejoinerEngine {
         @Volatile var logoutAlertSent: Boolean = false,
         @Volatile var pendingCrashSummary: String = "",
         @Volatile var pingMs: Int = 0,
-        @Volatile var sawHeartbeatForLaunch: Boolean = false
+        @Volatile var sawHeartbeatForLaunch: Boolean = false,
+        @Volatile var noGameStrikes: Int = 0,
+        @Volatile var noGameForceStopNext: Boolean = false
     )
 
     private val running = AtomicBoolean(false)
@@ -333,6 +335,8 @@ object RejoinerEngine {
             it.lastCpuTicks = -1L
             it.freezeStrikes = 0
             it.hiddenWindowStrikes = 0
+            it.noGameStrikes = 0
+            it.noGameForceStopNext = false
             it.pendingCrashSummary = ""
             it.pingMs = 0
             it.sawHeartbeatForLaunch = false
@@ -629,12 +633,15 @@ object RejoinerEngine {
                     }
                 }
 
-                // In-game heartbeat + ping + disconnect detection from Delta Autoexecute (`relife_heartbeat.lua`)
+                // In-game heartbeat + ping + disconnect + Home/Lobby detection from Delta Autoexecute (`relife_heartbeat.lua`)
                 val nowSec = now / 1000L
                 val launchSec = if (st.lastLaunchMs > 0L) st.lastLaunchMs / 1000L else 0L
                 val hb = if (st.userId > 0L) DeltaHeartbeatManager.readHeartbeat(st.userId) else null
-                if (hb != null && hb.tsSec >= launchSec) {
+                val hasFreshHb = hb != null && hb.tsSec >= launchSec && hb.placeId > 0L
+                if (hasFreshHb && hb != null) {
                     st.sawHeartbeatForLaunch = true
+                    st.noGameStrikes = 0
+                    st.noGameForceStopNext = false
                     st.pingMs = hb.pingMs
                     val ageSec = (nowSec - hb.tsSec).coerceAtLeast(0L)
 
@@ -672,6 +679,34 @@ object RejoinerEngine {
                     }
                 } else {
                     st.pingMs = 0
+                    // If the clone is alive past startupGraceSec with a valid Delta license and a target game configured,
+                    // yet NO in-game heartbeat has arrived (meaning it's stuck on the Roblox Home/Lobby instead of in-game!),
+                    // mark LOBBY and auto-join the configured Place ID / VIP link instead of falsely displaying RUNNING.
+                    val cloneTarget = targetForClone(cfg, pkg)
+                    val hasConfiguredTarget = cloneTarget.placeId.isNotBlank() || cloneTarget.privateServerUrl.isNotBlank()
+                    val canCheckLobby = !inGrace &&
+                        st.userId > 0L &&
+                        hasConfiguredTarget &&
+                        DeltaHeartbeatManager.isScriptInstalled() &&
+                        (!DeltaKeyHelper.isDeltaInstalledOnStorage() || DeltaKeyHelper.hasValidLicenseFile())
+                    if (canCheckLobby) {
+                        st.noGameStrikes++
+                        st.freezeStrikes = 0
+                        st.state = "LOBBY"
+                        st.detail = "Not in game — on Home/Lobby (${st.noGameStrikes}/2)"
+                        if (st.noGameStrikes >= 2 && cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
+                            st.noGameStrikes = 0
+                            st.lastCpuTicks = -1L
+                            if (st.noGameForceStopNext && root) {
+                                RobloxInspector.stopPackage(pkg)
+                                Thread.sleep(600L)
+                            }
+                            st.noGameForceStopNext = !st.noGameForceStopNext
+                            relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Stuck on Roblox Home/Lobby")
+                            launchedThisTick = true
+                        }
+                        return@forEachIndexed
+                    }
                 }
 
                 if (cfg.antiFreezeEnabled && root && pid > 0 && !inGrace) {
@@ -708,6 +743,8 @@ object RejoinerEngine {
                 st.lastCpuTicks = -1L
                 st.freezeStrikes = 0
                 st.hiddenWindowStrikes = 0
+                st.noGameStrikes = 0
+                st.noGameForceStopNext = false
                 st.pingMs = 0
                 st.sawHeartbeatForLaunch = false
 

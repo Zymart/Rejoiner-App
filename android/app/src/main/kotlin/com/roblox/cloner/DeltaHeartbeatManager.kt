@@ -185,6 +185,17 @@ end)
         }.getOrDefault(false)
     }
 
+    fun isScriptInstalled(): Boolean {
+        val f = File(AUTOEXEC_DIR, SCRIPT_NAME)
+        val direct = runCatching { f.exists() && f.length() > 50L }.getOrDefault(false)
+        if (direct) return true
+        if (!RobloxInspector.isRootAvailable()) return false
+        return RobloxInspector.execRoot(
+            "[ -s '/storage/emulated/0/Delta/Autoexecute/$SCRIPT_NAME' ] && echo YES || echo NO",
+            timeoutSec = 4L
+        ).contains("YES")
+    }
+
     /** Reads the latest in-game heartbeat JSON written for a specific Roblox userId. */
     fun readHeartbeat(userId: Long): Heartbeat? {
         if (userId <= 0L) return null
