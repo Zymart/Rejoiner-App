@@ -641,6 +641,7 @@ class RejoinerCloneStatus {
   final int slotNumber;
   final String versionName;
   final int ramMb;
+  final int pingMs;
   final bool isRunning;
   final bool isLoggedOut;
   final String state; // RUNNING | STARTING | FROZEN | LOGGED OUT | PAUSED | STOPPED
@@ -659,6 +660,7 @@ class RejoinerCloneStatus {
     required this.slotNumber,
     required this.versionName,
     required this.ramMb,
+    this.pingMs = 0,
     required this.isRunning,
     this.isLoggedOut = false,
     required this.state,
@@ -680,6 +682,7 @@ class RejoinerCloneStatus {
       slotNumber: (m['slotNumber'] as num?)?.toInt() ?? 1,
       versionName: m['versionName']?.toString() ?? '',
       ramMb: (m['ramMb'] as num?)?.toInt() ?? 0,
+      pingMs: (m['pingMs'] as num?)?.toInt() ?? 0,
       isRunning: m['isRunning'] == true,
       isLoggedOut: m['isLoggedOut'] == true,
       state: m['state']?.toString() ?? 'STOPPED',

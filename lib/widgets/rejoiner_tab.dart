@@ -245,6 +245,7 @@ class RejoinerTab extends StatelessWidget {
         stateColor = CyberColors.amber;
         break;
       case 'CRASHED':
+      case 'DISCONNECTED':
       case 'LOGGED OUT':
         stateColor = CyberColors.crimson;
         break;
@@ -260,7 +261,7 @@ class RejoinerTab extends StatelessWidget {
         color: CyberColors.surface,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: (c.state == 'LOGGED OUT' || c.state == 'CRASHED')
+          color: (c.state == 'LOGGED OUT' || c.state == 'CRASHED' || c.state == 'DISCONNECTED')
               ? CyberColors.crimson.withValues(alpha: 0.7)
               : (c.state == 'RUNNING'
                   ? CyberColors.emerald.withValues(alpha: 0.55)

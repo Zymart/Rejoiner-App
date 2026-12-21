@@ -168,7 +168,9 @@ object RejoinerEngine {
         @Volatile var hiddenWindowStrikes: Int = 0,
         @Volatile var lastPid: Int = 0,
         @Volatile var logoutAlertSent: Boolean = false,
-        @Volatile var pendingCrashSummary: String = ""
+        @Volatile var pendingCrashSummary: String = "",
+        @Volatile var pingMs: Int = 0,
+        @Volatile var sawHeartbeatForLaunch: Boolean = false
     )
 
     private val running = AtomicBoolean(false)
@@ -327,6 +329,7 @@ object RejoinerEngine {
             }
         }
         persistRuntimeState(appCtx)
+        runCatching { DeltaHeartbeatManager.ensureScriptInstalled(appCtx) }
         RejoinerOverlayController.showOrUpdate(appCtx, paused.get())
         if (cfg.fpsOptimization && RobloxInspector.isRootAvailable()) {
             runCatching {
@@ -541,6 +544,51 @@ object RejoinerEngine {
                     st.hiddenWindowStrikes = 0
                 }
 
+                // In-game heartbeat + ping + disconnect detection from Delta Autoexecute (`relife_heartbeat.lua`)
+                val nowSec = now / 1000L
+                val launchSec = if (st.lastLaunchMs > 0L) st.lastLaunchMs / 1000L else 0L
+                val hb = if (st.userId > 0L) DeltaHeartbeatManager.readHeartbeat(st.userId) else null
+                if (hb != null && hb.tsSec >= launchSec) {
+                    st.sawHeartbeatForLaunch = true
+                    st.pingMs = hb.pingMs
+                    val ageSec = (nowSec - hb.tsSec).coerceAtLeast(0L)
+
+                    if ((hb.disconnected || hb.errorCode > 0) && !inGrace) {
+                        val errLabel = if (hb.errorCode > 0) "Error ${hb.errorCode}" else "Disconnected"
+                        st.state = "DISCONNECTED"
+                        st.detail = errLabel
+                        if (cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
+                            st.sawHeartbeatForLaunch = false
+                            st.pingMs = 0
+                            st.freezeStrikes = 0
+                            st.lastCpuTicks = -1L
+                            if (root) RobloxInspector.stopPackage(pkg)
+                            Thread.sleep(600L)
+                            relaunchClone(ctx, pkg, label, idx, total, cfg, st, "In-game $errLabel")
+                            launchedThisTick = true
+                        }
+                        return@forEachIndexed
+                    }
+
+                    if (cfg.antiFreezeEnabled && ageSec >= 45L && !inGrace) {
+                        st.state = "FROZEN"
+                        st.detail = "In-game stalled (${ageSec}s no ping)"
+                        if (!launchedThisTick && canLaunchNow(now, cfg)) {
+                            st.sawHeartbeatForLaunch = false
+                            st.pingMs = 0
+                            st.freezeStrikes = 0
+                            st.lastCpuTicks = -1L
+                            if (root) RobloxInspector.stopPackage(pkg)
+                            Thread.sleep(800L)
+                            relaunchClone(ctx, pkg, label, idx, total, cfg, st, "In-game heartbeat timeout (${ageSec}s)")
+                            launchedThisTick = true
+                        }
+                        return@forEachIndexed
+                    }
+                } else {
+                    st.pingMs = 0
+                }
+
                 if (cfg.antiFreezeEnabled && root && pid > 0 && !inGrace) {
                     val ticks = readProcCpuTicks(pid)
                     if (ticks >= 0L && st.lastCpuTicks >= 0L && ticks == st.lastCpuTicks) {
@@ -567,13 +615,16 @@ object RejoinerEngine {
                 st.detail = if (inGrace) {
                     "Loading (${cfg.startupGraceSec - elapsedSinceLaunchSec}s grace)"
                 } else {
-                    if (ramMb > 0) "Active • ${ramMb}MB RAM" else "Active"
+                    val pingPart = if (st.pingMs > 0) "${st.pingMs}ms • " else ""
+                    if (ramMb > 0) "${pingPart}${ramMb}MB RAM" else "${pingPart}Active"
                 }
             } else {
                 st.lastPid = 0
                 st.lastCpuTicks = -1L
                 st.freezeStrikes = 0
                 st.hiddenWindowStrikes = 0
+                st.pingMs = 0
+                st.sawHeartbeatForLaunch = false
 
                 if (inGrace) {
                     st.state = "STARTING"
@@ -855,6 +906,7 @@ object RejoinerEngine {
                 "slotNumber" to ((c["slotNumber"] as? Number)?.toInt() ?: 1),
                 "versionName" to (c["versionName"]?.toString() ?: ""),
                 "ramMb" to ramMb,
+                "pingMs" to (st?.pingMs ?: 0),
                 "isRunning" to (live && !loggedOut),
                 "isLoggedOut" to loggedOut,
                 "state" to effectiveState,
