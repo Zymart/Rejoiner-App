@@ -134,7 +134,7 @@ object DeviceIdentity {
         }.getOrDefault("")
     }
 
-    private fun computeHardwareHash(): String {
+    fun computeHardwareHash(): String {
         val sb = StringBuilder()
         sb.append("board=").append(Build.BOARD).append('|')
         sb.append("hw=").append(Build.HARDWARE).append('|')

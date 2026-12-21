@@ -570,6 +570,27 @@ object RejoinerEngine {
                     st.hiddenWindowStrikes = 0
                 }
 
+                // If Delta Executor is installed on storage but its license file is missing/empty,
+                // tap "Receive Key" once (5m cooldown), kill Chrome, return to ReLife, and notify Webhook + Dashboard.
+                if (root && !inGrace && windowIsVisible &&
+                    DeltaKeyHelper.isDeltaInstalledOnStorage() &&
+                    !DeltaKeyHelper.hasValidLicenseFile()
+                ) {
+                    val triggered = DeltaKeyHelper.triggerReceiveKeyAndNotify(
+                        ctx = ctx,
+                        pkg = pkg,
+                        label = label,
+                        username = st.username,
+                        slotIndex = idx,
+                        totalSlots = total
+                    ) { msg -> sendWebhookAsync(cfg, msg) }
+                    if (triggered) {
+                        st.state = "KEY NEEDED"
+                        st.detail = "Sent link to Webhook & Dashboard"
+                        return@forEachIndexed
+                    }
+                }
+
                 // In-game heartbeat + ping + disconnect detection from Delta Autoexecute (`relife_heartbeat.lua`)
                 val nowSec = now / 1000L
                 val launchSec = if (st.lastLaunchMs > 0L) st.lastLaunchMs / 1000L else 0L
