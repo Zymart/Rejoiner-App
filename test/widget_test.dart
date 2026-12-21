@@ -45,7 +45,7 @@ void main() {
       'boundDeviceLabel': 'UGPhone 1',
       'hwidPreview': '12ab34cd...99ff',
       'code': 'OK',
-      'serverUrl': 'https://delta-cloner-hub.netlify.app',
+      'serverUrl': 'https://relife-app.netlify.app',
     });
     expect(lic.valid, true);
     expect(lic.tier, 'pro');

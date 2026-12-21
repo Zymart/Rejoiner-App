@@ -20,7 +20,7 @@ object LicenseManager {
     private const val KEY_SAVED_LICENSE = "saved_license_key"
     private const val KEY_SERVER_URL = "saved_server_url"
 
-    const val DEFAULT_DASHBOARD_URL = "https://delta-cloner-hub.netlify.app"
+    const val DEFAULT_DASHBOARD_URL = "https://relife-app.netlify.app"
 
     // Pinned ECDSA P-256 SPKI Public Key matching Netlify LICENSE_PRIVATE_KEY (public key only!)
     private const val SERVER_PUBLIC_KEY_B64 =

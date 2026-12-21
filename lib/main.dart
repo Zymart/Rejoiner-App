@@ -15,7 +15,7 @@ class DeltaClonerApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Delta Cloner',
+      title: 'ReLife',
       debugShowCheckedModeBanner: false,
       theme: buildCyberTheme(),
       home: const ClonerHomeScreen(),
@@ -584,7 +584,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> {
               ),
               const SizedBox(width: 10),
               const Text(
-                'DELTA CLONER',
+                'RELIFE',
                 style: TextStyle(
                   color: CyberColors.textPrimary,
                   fontWeight: FontWeight.w900,
@@ -1509,7 +1509,7 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
     _urlCtrl = TextEditingController(
       text: (widget.initialInfo?.serverUrl.isNotEmpty ?? false)
           ? widget.initialInfo!.serverUrl
-          : 'https://delta-cloner-hub.netlify.app',
+          : 'https://relife-app.netlify.app',
     );
   }
 
@@ -1563,7 +1563,7 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'DELTA CLONER LICENSE',
+                              'RELIFE LICENSE',
                               style: TextStyle(color: CyberColors.textPrimary, fontSize: 16, fontWeight: FontWeight.w900, letterSpacing: 0.9),
                             ),
                             Text(
