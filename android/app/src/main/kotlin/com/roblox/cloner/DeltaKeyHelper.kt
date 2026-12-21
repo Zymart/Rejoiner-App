@@ -106,36 +106,57 @@ object DeltaKeyHelper {
             val w = (bounds.right - bounds.left).coerceAtLeast(180)
             val h = (bounds.bottom - bounds.top).coerceAtLeast(110)
 
-            // Delta's "Welcome Back!" panel sits on the right side of the clone window;
-            // "Receive Key" is positioned below "Continue".
-            val tapX = (bounds.left + (w * 0.855f)).toInt()
-            val tapY = (bounds.top + (h * 0.56f)).toInt()
+            // Delta's "Welcome Back!" panel sits on the right side of the clone window:
+            //   "Continue" ≈ 56% height | "Receive Key" ≈ 68% height | "Discord" ≈ 92% height
+            val tapX = (bounds.left + (w * 0.845f)).toInt()
+            val tapY = (bounds.top + (h * 0.68f)).toInt()
 
+            // Clear old logcat markers isn't needed; capture pre-tap timestamp/clipboard snapshot
             val beforeClip = readClipboardUrl(ctx)
             RobloxInspector.execRoot("input tap $tapX $tapY", timeoutSec = 5L)
 
-            // Wait briefly for Delta to copy its official key-claim URL (and maybe trigger browser)
-            Thread.sleep(900L)
-            val copiedUrl = readClipboardUrl(ctx).takeIf { it.isNotBlank() && it != beforeClip }
-                ?: readClipboardUrl(ctx)
+            // Wait for Delta to copy its official key-claim URL (and/or launch browser)
+            Thread.sleep(1000L)
 
-            // Immediately stop Chrome / default browser so it NEVER stays open lagging the device
+            // 1) Before killing Chrome, check if Delta fired a browser VIEW intent with the URL
+            val intentUrl = readBrowserIntentUrl()
+
+            // 2) Immediately stop Chrome / default browser so it NEVER stays open lagging the device
             killBrowsers(ctx)
 
-            // Return straight back to ReLife Console
+            // 3) Bring ReLife Console to the FOREGROUND FIRST so Android 10+ allows reading ClipboardManager!
             RobloxInspector.execRoot(
                 "am start -n '${ctx.packageName}/.MainActivity' --activity-reorder-to-front >/dev/null 2>&1",
                 timeoutSec = 6L
             )
 
+            // 4) Retry clipboard read after ReLife gains window focus (Android 10-14 restriction)
+            var copiedUrl = ""
+            for (attempt in 1..6) {
+                Thread.sleep(if (attempt == 1) 450L else 350L)
+                val clip = readClipboardUrl(ctx)
+                if (clip.isNotBlank() && clip != beforeClip) {
+                    copiedUrl = clip
+                    break
+                }
+                if (attempt == 6 && clip.isNotBlank()) {
+                    copiedUrl = clip
+                }
+            }
+
+            // Prefer newly copied clipboard URL, fall back to captured browser intent URL
+            val finalUrl = copiedUrl.ifBlank { intentUrl }
+
             // Notify Dashboard Notifications tab + Client Discord Webhook
-            reportDeltaKeyNeededToDashboard(ctx, label, username, copiedUrl)
+            reportDeltaKeyNeededToDashboard(ctx, label, username, finalUrl)
             val msg = buildString {
                 append("🔑 **Delta Key Required** — **$label**")
                 if (username.isNotBlank()) append(" (@$username)")
                 append("\n")
-                if (copiedUrl.isNotBlank()) {
-                    append("Open Link: $copiedUrl\n")
+                if (finalUrl.isNotBlank()) {
+                    append("Key Link: $finalUrl\n")
+                } else {
+                    append("_(Key link not captured — tap Receive Key on the clone or check clipboard.)_\n")
                 }
                 append("Complete verification manually, then paste your key in your **ReLife Dashboard → Notifications → Put Delta Key**.")
             }
@@ -214,10 +235,26 @@ object DeltaKeyHelper {
         return ""
     }
 
-    private fun extractHttpUrl(raw: String): String? {
-        if (raw.isBlank()) return null
-        return Regex("""https?://[^\s"'<>)\]]+""").find(raw)?.value?.trim()
+    private fun readBrowserIntentUrl(): String {
+        if (!RobloxInspector.isRootAvailable()) return ""
+        val dump = RobloxInspector.execRoot(
+            "dumpsys activity activities 2>/dev/null | grep -iE 'dat=https?://' | head -n 10; " +
+                "logcat -d -t 80 2>/dev/null | grep -iE 'platoboost|platorelay|luarmor|deltaexploits|dat=https?://' | tail -n 15",
+            timeoutSec = 5L
+        )
+        return extractKeyUrl(dump).orEmpty()
     }
+
+    private fun extractKeyUrl(raw: String): String? {
+        if (raw.isBlank()) return null
+        val urls = Regex("""https?://[^\s"'<>)\],]+""").findAll(raw).map { it.value.trim() }.toList()
+        return urls.firstOrNull { u ->
+            val lo = u.lowercase()
+            lo.contains("platoboost") || lo.contains("platorelay") || lo.contains("delta") || lo.contains("key") || lo.contains("luarmor") || lo.contains("linkvertise")
+        } ?: urls.firstOrNull()
+    }
+
+    private fun extractHttpUrl(raw: String): String? = extractKeyUrl(raw)
 
     private fun reportDeltaKeyNeededToDashboard(
         ctx: Context,
