@@ -224,8 +224,17 @@ object RobloxInspector {
 
     fun getSystemReadiness(ctx: Context): Map<String, Any?> {
         val root = isRootAvailable()
-        val overlay = if (Build.VERSION.SDK_INT >= 23) Settings.canDrawOverlays(ctx) else true
-        val allFiles = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager() else true
+        var overlay = if (Build.VERSION.SDK_INT >= 23) Settings.canDrawOverlays(ctx) else true
+        var allFiles = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager() else true
+        if (root && (!overlay || !allFiles)) {
+            execRoot(
+                "appops set '${ctx.packageName}' SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1; " +
+                    "appops set '${ctx.packageName}' MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1; " +
+                    "dumpsys deviceidle whitelist +'${ctx.packageName}' >/dev/null 2>&1"
+            )
+            overlay = if (Build.VERSION.SDK_INT >= 23) Settings.canDrawOverlays(ctx) else true
+            allFiles = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager() else true
+        }
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val batteryExempt = if (Build.VERSION.SDK_INT >= 23) pm?.isIgnoringBatteryOptimizations(ctx.packageName) == true else true
 

@@ -179,27 +179,14 @@ object ApkClonerEngine {
                                 }
                             }
                             name.startsWith("lib/") && name.endsWith(".so") -> {
-                                // Native libs MUST be STORED & 4096-byte page aligned for Android 11+
-                                val soBytes = zip.getInputStream(entry).use { it.readBytes() }
-                                writeAlignedStoredEntry(zos, countingOut, name, soBytes, align = 4096)
+                                // Native libs MUST be STORED & 4096-byte page aligned for Android 11+ (streamed in 64KB chunks, zero 112MB RAM alloc!)
+                                streamAlignedStoredEntry(zip, entry, zos, countingOut, name, align = 4096, buf = copyBuf)
                             }
                             entry.method == ZipEntry.STORED -> {
-                                val rawBytes = zip.getInputStream(entry).use { it.readBytes() }
-                                writeAlignedStoredEntry(zos, countingOut, name, rawBytes, align = 4)
+                                streamAlignedStoredEntry(zip, entry, zos, countingOut, name, align = 4, buf = copyBuf)
                             }
                             else -> {
-                                val newEntry = ZipEntry(name).apply {
-                                    method = ZipEntry.DEFLATED
-                                }
-                                zos.putNextEntry(newEntry)
-                                zip.getInputStream(entry).use { inp ->
-                                    while (true) {
-                                        val r = inp.read(copyBuf)
-                                        if (r <= 0) break
-                                        zos.write(copyBuf, 0, r)
-                                    }
-                                }
-                                zos.closeEntry()
+                                streamDeflatedEntry(zip, entry, zos, name, buf = copyBuf)
                             }
                         }
                     }
@@ -214,14 +201,12 @@ object ApkClonerEngine {
                                 if (sName == "AndroidManifest.xml" || sName == "resources.arsc") continue
                                 if (!seenEntryNames.add(sName)) continue
                                 if (sName.startsWith("lib/") && sName.endsWith(".so")) {
-                                    val soBytes = sz.getInputStream(se).use { it.readBytes() }
-                                    writeAlignedStoredEntry(zos, countingOut, sName, soBytes, align = 4096)
+                                    streamAlignedStoredEntry(sz, se, zos, countingOut, sName, align = 4096, buf = copyBuf)
                                 } else if (sName.startsWith("assets/") || sName.startsWith("res/")) {
-                                    val raw = sz.getInputStream(se).use { it.readBytes() }
                                     if (se.method == ZipEntry.STORED) {
-                                        writeAlignedStoredEntry(zos, countingOut, sName, raw, align = 4)
+                                        streamAlignedStoredEntry(sz, se, zos, countingOut, sName, align = 4, buf = copyBuf)
                                     } else {
-                                        writeDeflatedEntry(zos, sName, raw)
+                                        streamDeflatedEntry(sz, se, zos, sName, buf = copyBuf)
                                     }
                                 }
                             }
@@ -265,6 +250,8 @@ object ApkClonerEngine {
                             val tileBounds = RobloxInspector.computeSlotBounds(ctx, req.tileIndex, req.tileTotal)
                             RobloxInspector.writeCloneFloatingBounds(req.targetPkg, tileBounds)
                         }
+                        // Free 170MB+ staging APK immediately after successful silent root install
+                        outApkFile.delete()
                     } else {
                         // Root pm install rejected -> fall back to system package installer
                         launchedInstaller = launchPackageInstaller(ctx, outApkFile)
@@ -343,6 +330,78 @@ object ApkClonerEngine {
         }
         zos.putNextEntry(ze)
         zos.write(data)
+        zos.closeEntry()
+    }
+
+    private fun streamDeflatedEntry(
+        zip: ZipFile,
+        srcEntry: ZipEntry,
+        zos: ZipOutputStream,
+        name: String,
+        buf: ByteArray
+    ) {
+        val ze = ZipEntry(name).apply {
+            method = ZipEntry.DEFLATED
+        }
+        zos.putNextEntry(ze)
+        zip.getInputStream(srcEntry).use { inp ->
+            while (true) {
+                val r = inp.read(buf)
+                if (r <= 0) break
+                zos.write(buf, 0, r)
+            }
+        }
+        zos.closeEntry()
+    }
+
+    private fun streamAlignedStoredEntry(
+        zip: ZipFile,
+        srcEntry: ZipEntry,
+        zos: ZipOutputStream,
+        countingOut: CountingOutputStream,
+        name: String,
+        align: Int,
+        buf: ByteArray
+    ) {
+        var knownSize = srcEntry.size
+        var knownCrc = srcEntry.crc
+        if (knownSize < 0L || knownCrc < 0L) {
+            val crc32 = CRC32()
+            var sz = 0L
+            zip.getInputStream(srcEntry).use { inp ->
+                while (true) {
+                    val r = inp.read(buf)
+                    if (r <= 0) break
+                    crc32.update(buf, 0, r)
+                    sz += r
+                }
+            }
+            knownSize = sz
+            knownCrc = crc32.value
+        }
+
+        val nameBytes = name.toByteArray(Charsets.UTF_8)
+        val headerBase = countingOut.bytesWritten + 30L + nameBytes.size
+        val rem = (headerBase % align).toInt()
+        val padLen = if (rem == 0) 0 else (align - rem)
+
+        val ze = ZipEntry(name).apply {
+            method = ZipEntry.STORED
+            size = knownSize
+            compressedSize = knownSize
+            crc = knownCrc
+            if (padLen > 0) {
+                extra = ByteArray(padLen)
+            }
+        }
+        zos.putNextEntry(ze)
+        zip.getInputStream(srcEntry).use { inp ->
+            while (true) {
+                val r = inp.read(buf)
+                if (r <= 0) break
+                zos.write(buf, 0, r)
+            }
+        }
         zos.closeEntry()
     }
 
