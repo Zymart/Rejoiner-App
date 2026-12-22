@@ -868,6 +868,22 @@ object LicenseManager {
         }
 
         val curEpoch = activeSession?.updateEpoch ?: 0
+        val installedVer = runCatching {
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "1.0"
+        }.getOrDefault("1.0")
+        val downloadedVer = pkgInfo?.versionName.orEmpty()
+        val targetVer = activeSession?.latestAppVersion.orEmpty()
+        val isStaleBuild = downloadedVer.isNotBlank() &&
+            DeltaUpdateDetector.compareVersions(downloadedVer, installedVer) <= 0 &&
+            (targetVer.isBlank() || DeltaUpdateDetector.compareVersions(downloadedVer, targetVer) < 0)
+        if (isStaleBuild) {
+            runCatching { apkFile.delete() }
+            return mapOf(
+                "ok" to false,
+                "alreadyLatest" to true,
+                "message" to "v$targetVer is still building (latest APK is v$downloadedVer). Skipped reinstall to prevent loop."
+            )
+        }
         if (curEpoch > 0) {
             ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
                 .edit().putInt(KEY_SEEN_UPDATE_EPOCH, curEpoch).apply()

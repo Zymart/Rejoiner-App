@@ -456,17 +456,20 @@ object RejoinerEngine {
         val cmds = mutableListOf<String>()
         var displayChanged = false
 
-        // 1) Force system LANDSCAPE across Android 8–15 (Seaphone, Redfinger, VSPhone, LDCloud, UGPhone)
+        // 1) Force system LANDSCAPE & tell Android WindowManager to IGNORE Roblox's portrait requests!
+        // (`fixed-to-user-rotation enabled` + `set-ignore-orientation-request true` stops fullscreen
+        // Roblox Activity startup from flipping Seaphone / Redfinger / VSPhone back to portrait!)
+        cmds.add("wm fixed-to-user-rotation enabled >/dev/null 2>&1 || true")
+        cmds.add("cmd window fixed-to-user-rotation enabled >/dev/null 2>&1 || true")
+        cmds.add("cmd window set-ignore-orientation-request true >/dev/null 2>&1 || true")
+        cmds.add("wm set-ignore-orientation-request true >/dev/null 2>&1 || true")
+        cmds.add("settings put system accelerometer_rotation 0 >/dev/null 2>&1 || true")
+        cmds.add("settings put system user_rotation 1 >/dev/null 2>&1 || true")
+        cmds.add("wm set-user-rotation lock 1 >/dev/null 2>&1 || true")
+        cmds.add("cmd window user-rotation lock 1 >/dev/null 2>&1 || true")
+        cmds.add("wm user-rotation lock 1 >/dev/null 2>&1 || true")
         val livePortrait = (if (realPt.x > 0 && realPt.y > 0) realPt.x < realPt.y else dm.widthPixels < dm.heightPixels)
         if (livePortrait || curAccel != 0 || (curRot != 1 && curRot != 3)) {
-            cmds.add("wm fixed-to-user-rotation disabled >/dev/null 2>&1 || true")
-            cmds.add("cmd window fixed-to-user-rotation disabled >/dev/null 2>&1 || true")
-            cmds.add("cmd window set-ignore-orientation-request false >/dev/null 2>&1 || true")
-            cmds.add("settings put system accelerometer_rotation 0 >/dev/null 2>&1 || true")
-            cmds.add("settings put system user_rotation 1 >/dev/null 2>&1 || true")
-            cmds.add("wm set-user-rotation lock 1 >/dev/null 2>&1 || true")
-            cmds.add("cmd window user-rotation lock 1 >/dev/null 2>&1 || true")
-            cmds.add("wm user-rotation lock 1 >/dev/null 2>&1 || true")
             displayChanged = true
         }
 
@@ -542,6 +545,20 @@ object RejoinerEngine {
         val appCtx = ctx.applicationContext
         RejoinerOverlayController.hide()
         MainActivity.syncRejoinerOrientation(false)
+        if (RobloxInspector.isRootAvailable()) {
+            Thread {
+                runCatching {
+                    RobloxInspector.execRoot(
+                        "export PATH=/system/bin:/system/xbin:/vendor/bin:/product/bin:/sbin:\$PATH; " +
+                            "wm set-ignore-orientation-request false >/dev/null 2>&1 || true; " +
+                            "cmd window set-ignore-orientation-request false >/dev/null 2>&1 || true; " +
+                            "wm fixed-to-user-rotation default >/dev/null 2>&1 || true; " +
+                            "cmd window fixed-to-user-rotation default >/dev/null 2>&1 || true",
+                        timeoutSec = 8L
+                    )
+                }
+            }.apply { isDaemon = true; start() }
+        }
         if (clearSavedState) {
             persistRuntimeState(appCtx)
             val cfg = loadConfig(appCtx)

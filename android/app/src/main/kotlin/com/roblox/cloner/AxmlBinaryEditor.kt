@@ -196,6 +196,19 @@ object AxmlBinaryEditor {
                             // Ensure extractNativeLibs isn't breaking page-aligned installs
                             patchedEvents.add(ev)
                         }
+                        "activity" -> {
+                            if (cfg.floatingEnabled) {
+                                // Rewrite explicit portrait orientation locks (1, 7, 9, 12) to sensorLandscape (6)
+                                // so cloned Roblox activities never yank the screen back to portrait on startup!
+                                val orientAttr = ev.attrs.firstOrNull { it.name == "screenOrientation" && it.ns == ANDROID_NS }
+                                if (orientAttr != null && orientAttr.valueType == TYPE_INT_DEC &&
+                                    orientAttr.intData in setOf(1, 7, 9, 12)
+                                ) {
+                                    orientAttr.intData = 6
+                                }
+                            }
+                            patchedEvents.add(ev)
+                        }
                         "activity-alias" -> {
                             setOrReplaceStrAttr(ev, "label", 0x01010001, cfg.newLabel)
                             patchedEvents.add(ev)
