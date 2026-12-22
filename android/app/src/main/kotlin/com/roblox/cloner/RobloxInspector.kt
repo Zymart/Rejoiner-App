@@ -32,41 +32,63 @@ object RobloxInspector {
     private var rootShellAvailable: Boolean? = null
     @Volatile
     private var rootSuBinary: String = "su"
+    @Volatile
+    private var rootUseSuZeroMode: Boolean = false
 
     private val SU_CANDIDATES = listOf(
         "su",
         "/system/xbin/su",
         "/system/bin/su",
         "/sbin/su",
+        "/su/bin/su",
+        "/vendor/bin/su",
+        "/product/bin/su",
+        "/odm/bin/su",
         "/debug_ramdisk/su",
+        "/data/adb/ap/bin/su",
         "/data/adb/ksu/bin/su",
-        "/data/adb/magisk/su"
+        "/data/adb/magisk/su",
+        "/magisk/.core/bin/su",
+        "/system/xbin/daemonsu",
+        "/data/local/tmp/su"
     )
+
+    private fun runSuProbe(args: List<String>, timeoutSec: Long = 10L): String {
+        return runCatching {
+            val p = ProcessBuilder(args).redirectErrorStream(true).start()
+            val sb = StringBuilder()
+            val reader = Thread {
+                runCatching {
+                    p.inputStream.bufferedReader().useLines { lines ->
+                        lines.forEach { sb.append(it).append('\n') }
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+            val done = p.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+            if (!done) p.destroyForcibly()
+            reader.join(600L)
+            if (done) sb.toString() else ""
+        }.getOrDefault("")
+    }
 
     fun isRootAvailable(forceRecheck: Boolean = false): Boolean {
         if (!forceRecheck && rootShellAvailable == true) return true
         for (bin in SU_CANDIDATES) {
             if (bin.startsWith("/") && !File(bin).exists()) continue
-            val ok = runCatching {
-                val p = ProcessBuilder(bin, "-c", "id").redirectErrorStream(true).start()
-                val sb = StringBuilder()
-                val reader = Thread {
-                    runCatching {
-                        p.inputStream.bufferedReader().useLines { lines ->
-                            lines.forEach { sb.append(it).append('\n') }
-                        }
-                    }
-                }.apply {
-                    isDaemon = true
-                    start()
-                }
-                val done = p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)
-                if (!done) p.destroyForcibly()
-                reader.join(500L)
-                done && sb.toString().contains("uid=0")
-            }.getOrDefault(false)
-            if (ok) {
+            // Standard `su -c id` (Magisk, KernelSU, APatch, UGPhone, most cloud phones)
+            if (runSuProbe(listOf(bin, "-c", "id")).contains("uid=0")) {
                 rootSuBinary = bin
+                rootUseSuZeroMode = false
+                rootShellAvailable = true
+                return true
+            }
+            // Fallback `su 0 sh -c id` (Redfinger / VSPhone / AOSP images rejecting `-c`)
+            if (runSuProbe(listOf(bin, "0", "sh", "-c", "id")).contains("uid=0")) {
+                rootSuBinary = bin
+                rootUseSuZeroMode = true
                 rootShellAvailable = true
                 return true
             }
@@ -79,8 +101,13 @@ object RobloxInspector {
         val bin = if (rootShellAvailable == true) rootSuBinary else {
             if (isRootAvailable()) rootSuBinary else "su"
         }
+        val args = if (rootUseSuZeroMode) {
+            listOf(bin, "0", "sh", "-c", cmd)
+        } else {
+            listOf(bin, "-c", cmd)
+        }
         return runCatching {
-            val p = ProcessBuilder(bin, "-c", cmd).redirectErrorStream(true).start()
+            val p = ProcessBuilder(args).redirectErrorStream(true).start()
             val sb = StringBuilder()
             val reader = Thread {
                 runCatching {
@@ -674,6 +701,15 @@ $sizeLines
                     (chunk.contains("mViewVisibility=0x0") && chunk.contains("ty=BASE_APPLICATION"))
             if (hasLiveSurface) {
                 visible.add(pkg)
+            }
+        }
+        // Fallback for Android 12–15 / Redfinger / VSPhone custom ROMs using `visible-apps`
+        if (visible.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val visOut = execRoot("dumpsys window visible-apps 2>/dev/null", timeoutSec = 5L)
+            if (visOut.isNotBlank()) {
+                for (pkg in targetSet) {
+                    if (visOut.contains("$pkg/")) visible.add(pkg)
+                }
             }
         }
         return visible

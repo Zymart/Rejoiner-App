@@ -437,11 +437,11 @@ object RejoinerEngine {
         val cmds = mutableListOf<String>()
         var displayChanged = false
 
-        // 1) Force system LANDSCAPE (disable auto-rotate & lock rotation = 1 [90 deg] unless already 1 or 3)
+        // 1) Force system LANDSCAPE (Android 8–15 safe: disable auto-rotate & lock rotation = 1 [90 deg])
         if (curAccel != 0 || (curRot != 1 && curRot != 3)) {
             cmds.add("settings put system accelerometer_rotation 0 >/dev/null 2>&1")
             cmds.add("settings put system user_rotation 1 >/dev/null 2>&1")
-            cmds.add("wm set-user-rotation lock 1 >/dev/null 2>&1")
+            cmds.add("(wm set-user-rotation lock 1 || cmd window user-rotation lock 1) >/dev/null 2>&1")
             displayChanged = true
         }
 
@@ -880,18 +880,41 @@ object RejoinerEngine {
         val protectedKeywords = listOf(
             "magisk",
             "kernelsu",
+            "apatch",
+            "kpatch",
             "supersu",
+            "kinguser",
+            "kingroot",
+            "shizuku",
             "ugphone",
             "redfinger",
+            "vsphone",
+            "seaphone",
             "ldcloud",
             "vmos",
             "cloudphone",
+            "cloudmoon",
+            "cloudgame",
+            "geelark",
+            "geecloud",
+            "duoplus",
+            "morelogin",
+            "oslink",
+            "starcloud",
+            "xcloud",
+            "vphonegaga",
+            "f1vm",
+            "x8sandbox",
+            "floatmenu",
+            "controlcenter",
             "vending",
             "android.gms",
             "android.gsf",
             "topjohnwu",
             "me.weishu.kernelsu",
-            "io.github.vvb2060"
+            "me.bmax.apatch",
+            "io.github.vvb2060",
+            "moe.shizuku"
         )
 
         val toKill = mutableListOf<String>()
