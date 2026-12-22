@@ -337,6 +337,51 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     }
   }
 
+  Future<Map<String, dynamic>> _startEmailLogin(String email, String password, String serverUrl) async {
+    if (_checkingLicense) return const {'ok': false, 'message': 'Please wait...'};
+    setState(() => _checkingLicense = true);
+    try {
+      final res = await ClonerBridge.startAppEmailLogin(email, password, serverUrl: serverUrl);
+      if (!mounted) return res;
+      setState(() => _checkingLicense = false);
+      if (res['ok'] == true) {
+        _snack(res['message']?.toString() ?? '6-digit code sent to your website Notifications tab!');
+      } else {
+        _snack(res['message']?.toString() ?? 'Sign in failed.', error: true);
+      }
+      return res;
+    } catch (e) {
+      if (mounted) {
+        setState(() => _checkingLicense = false);
+        _snack('Login error: $e', error: true);
+      }
+      return {'ok': false, 'message': 'Login error: $e'};
+    }
+  }
+
+  Future<void> _verifyEmailLoginCode(String challengeId, String code, String serverUrl) async {
+    if (_checkingLicense) return;
+    setState(() => _checkingLicense = true);
+    try {
+      final lic = await ClonerBridge.verifyAppLoginCode(challengeId, code, serverUrl: serverUrl);
+      if (!mounted) return;
+      setState(() {
+        _license = lic;
+        _checkingLicense = false;
+      });
+      if (lic.valid) {
+        _snack('Verified! Strictly locked to this 1 HWID (${lic.tier.toUpperCase()} • max ${lic.maxClones}).');
+        _refresh();
+      } else {
+        _snack(lic.message.isNotEmpty ? lic.message : 'Code verification failed (${lic.code})', error: true);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _checkingLicense = false);
+      _snack('Verification error: $e', error: true);
+    }
+  }
+
   Future<void> _showLicenseDetailsDialog() async {
     final lic = _license;
     if (lic == null) return;
@@ -830,6 +875,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
           initialInfo: lic,
           busy: _checkingLicense || _loading,
           onActivate: _activateLicenseKey,
+          onStartEmailLogin: _startEmailLogin,
+          onVerifyLoginCode: _verifyEmailLoginCode,
           onOpenDashboard: (url) => ClonerBridge.openExternalUrl(url),
         ),
       );
@@ -1992,12 +2039,16 @@ class _LicenseGateView extends StatefulWidget {
   final LicenseStatusInfo? initialInfo;
   final bool busy;
   final Future<void> Function(String key, String serverUrl) onActivate;
+  final Future<Map<String, dynamic>> Function(String email, String password, String serverUrl) onStartEmailLogin;
+  final Future<void> Function(String challengeId, String code, String serverUrl) onVerifyLoginCode;
   final Future<bool> Function(String url) onOpenDashboard;
 
   const _LicenseGateView({
     required this.initialInfo,
     required this.busy,
     required this.onActivate,
+    required this.onStartEmailLogin,
+    required this.onVerifyLoginCode,
     required this.onOpenDashboard,
   });
 
@@ -2006,13 +2057,25 @@ class _LicenseGateView extends StatefulWidget {
 }
 
 class _LicenseGateViewState extends State<_LicenseGateView> {
+  late final TextEditingController _emailCtrl;
+  late final TextEditingController _passCtrl;
+  late final TextEditingController _otpCtrl;
   late final TextEditingController _keyCtrl;
   late final TextEditingController _urlCtrl;
+
+  bool _useKeyTab = false;
+  bool _obscurePass = true;
   bool _showUrl = false;
+  String _challengeId = '';
+  String _localNotice = '';
+  String _localError = '';
 
   @override
   void initState() {
     super.initState();
+    _emailCtrl = TextEditingController();
+    _passCtrl = TextEditingController();
+    _otpCtrl = TextEditingController();
     _keyCtrl = TextEditingController(text: widget.initialInfo?.key ?? '');
     _urlCtrl = TextEditingController(
       text: (widget.initialInfo?.serverUrl.isNotEmpty ?? false)
@@ -2023,18 +2086,79 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
 
   @override
   void dispose() {
+    _emailCtrl.dispose();
+    _passCtrl.dispose();
+    _otpCtrl.dispose();
     _keyCtrl.dispose();
     _urlCtrl.dispose();
     super.dispose();
   }
 
+  String _cleanBaseUrl() {
+    final u = _urlCtrl.text.trim();
+    return (u.isEmpty ? 'https://relife-app.netlify.app' : u).replaceAll(RegExp(r'/+$'), '');
+  }
+
+  Future<void> _submitEmailPassword() async {
+    setState(() {
+      _localError = '';
+      _localNotice = '';
+    });
+    final res = await widget.onStartEmailLogin(
+      _emailCtrl.text.trim(),
+      _passCtrl.text,
+      _cleanBaseUrl(),
+    );
+    if (!mounted) return;
+    if (res['ok'] == true && (res['challengeId']?.toString().isNotEmpty ?? false)) {
+      setState(() {
+        _challengeId = res['challengeId'].toString();
+        _otpCtrl.clear();
+        _localNotice = res['message']?.toString() ??
+            '6-digit code sent to your ReLife website Notifications tab!';
+      });
+    } else {
+      setState(() {
+        _localError = res['message']?.toString() ?? 'Could not sign in. Check your Gmail & password.';
+      });
+    }
+  }
+
+  InputDecoration _inputDec({
+    required String label,
+    required String hint,
+    Widget? suffixIcon,
+  }) {
+    return InputDecoration(
+      labelText: label,
+      labelStyle: const TextStyle(color: CyberColors.textSecondary, fontSize: 11.5),
+      hintText: hint,
+      hintStyle: TextStyle(color: CyberColors.textSecondary.withValues(alpha: 0.5)),
+      filled: true,
+      fillColor: CyberColors.surfaceElevated,
+      suffixIcon: suffixIcon,
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: CyberColors.border),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: CyberColors.cyan, width: 1.5),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final info = widget.initialInfo;
-    final hasErr = info != null &&
+    final hasServerErr = info != null &&
         !info.valid &&
         info.message.isNotEmpty &&
         info.code != 'NOT_ACTIVATED';
+    final errText = _localError.isNotEmpty
+        ? _localError
+        : (hasServerErr ? '${info.code}: ${info.message}' : '');
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -2066,11 +2190,16 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'RELIFE LICENSE',
-                              style: TextStyle(color: CyberColors.textPrimary, fontSize: 16, fontWeight: FontWeight.w900, letterSpacing: 0.9),
+                              'RELIFE LOGIN',
+                              style: TextStyle(
+                                color: CyberColors.textPrimary,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 0.9,
+                              ),
                             ),
                             Text(
-                              'Strictly 1-HWID Hardware Lock',
+                              'Website 2FA + Strictly 1-HWID Lock',
                               style: TextStyle(color: CyberColors.emerald, fontSize: 11.5, fontWeight: FontWeight.w700),
                             ),
                           ],
@@ -2078,10 +2207,71 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 16),
-                  const Text(
-                    '1. Tap "Get Key via Discord" below and log in — your key is created automatically.\n2. Paste your key here to bind strictly to this 1 device (anti-HWID-changer protected).',
-                    style: TextStyle(color: CyberColors.textSecondary, fontSize: 12.5, height: 1.45),
+                  const SizedBox(height: 14),
+                  // Mode switcher: Account Login vs License Key
+                  Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      color: CyberColors.bg,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: CyberColors.border),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(9),
+                            onTap: () => setState(() {
+                              _useKeyTab = false;
+                              _localError = '';
+                            }),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(vertical: 9),
+                              decoration: BoxDecoration(
+                                color: !_useKeyTab ? CyberColors.emerald : Colors.transparent,
+                                borderRadius: BorderRadius.circular(9),
+                              ),
+                              alignment: Alignment.center,
+                              child: Text(
+                                'ACCOUNT LOGIN',
+                                style: TextStyle(
+                                  color: !_useKeyTab ? CyberColors.bg : CyberColors.textSecondary,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(9),
+                            onTap: () => setState(() {
+                              _useKeyTab = true;
+                              _localError = '';
+                            }),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(vertical: 9),
+                              decoration: BoxDecoration(
+                                color: _useKeyTab ? CyberColors.emerald : Colors.transparent,
+                                borderRadius: BorderRadius.circular(9),
+                              ),
+                              alignment: Alignment.center,
+                              child: Text(
+                                'LICENSE KEY',
+                                style: TextStyle(
+                                  color: _useKeyTab ? CyberColors.bg : CyberColors.textSecondary,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                   const SizedBox(height: 12),
                   if ((info?.hwidPreview ?? '').isNotEmpty)
@@ -2105,7 +2295,31 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
                         ],
                       ),
                     ),
-                  if (hasErr) ...[
+                  if (_localNotice.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(11),
+                      decoration: BoxDecoration(
+                        color: CyberColors.emerald.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: CyberColors.emerald.withValues(alpha: 0.7)),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(Icons.notifications_active_rounded, color: CyberColors.emerald, size: 18),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _localNotice,
+                              style: const TextStyle(color: CyberColors.textPrimary, fontSize: 11.5, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (errText.isNotEmpty) ...[
                     const SizedBox(height: 12),
                     Container(
                       padding: const EdgeInsets.all(11),
@@ -2121,7 +2335,7 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              '${info.code}: ${info.message}',
+                              errText,
                               style: const TextStyle(color: CyberColors.textPrimary, fontSize: 11.5, fontWeight: FontWeight.w600),
                             ),
                           ),
@@ -2130,41 +2344,182 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
                     ),
                   ],
                   const SizedBox(height: 14),
-                  TextField(
-                    controller: _keyCtrl,
-                    textCapitalization: TextCapitalization.characters,
-                    style: const TextStyle(
-                      color: CyberColors.cyan,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w800,
-                      fontFamily: 'monospace',
-                      letterSpacing: 1.0,
-                    ),
-                    decoration: InputDecoration(
-                      labelText: 'LICENSE KEY',
-                      labelStyle: const TextStyle(color: CyberColors.textSecondary, fontSize: 11.5),
-                      hintText: 'DC-XXXX-XXXX-XXXX',
-                      hintStyle: TextStyle(color: CyberColors.textSecondary.withValues(alpha: 0.5)),
-                      filled: true,
-                      fillColor: CyberColors.surfaceElevated,
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: CyberColors.border),
+                  if (!_useKeyTab) ...[
+                    if (_challengeId.isEmpty) ...[
+                      TextField(
+                        controller: _emailCtrl,
+                        keyboardType: TextInputType.emailAddress,
+                        style: const TextStyle(color: CyberColors.textPrimary, fontSize: 13.5),
+                        decoration: _inputDec(label: 'REGISTERED GMAIL', hint: 'you@gmail.com'),
                       ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: CyberColors.cyan, width: 1.5),
+                      const SizedBox(height: 11),
+                      TextField(
+                        controller: _passCtrl,
+                        obscureText: _obscurePass,
+                        style: const TextStyle(color: CyberColors.textPrimary, fontSize: 13.5),
+                        decoration: _inputDec(
+                          label: 'RELIFE PASSWORD',
+                          hint: '••••••••',
+                          suffixIcon: IconButton(
+                            icon: Icon(
+                              _obscurePass ? Icons.visibility_rounded : Icons.visibility_off_rounded,
+                              size: 18,
+                              color: CyberColors.textSecondary,
+                            ),
+                            onPressed: () => setState(() => _obscurePass = !_obscurePass),
+                          ),
+                        ),
+                      ),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton(
+                          onPressed: widget.busy
+                              ? null
+                              : () => widget.onOpenDashboard('${_cleanBaseUrl()}/forgot-password'),
+                          child: const Text(
+                            'Forgot Password?',
+                            style: TextStyle(color: CyberColors.cyan, fontSize: 11.5, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          onPressed: widget.busy ? null : _submitEmailPassword,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: CyberColors.emerald,
+                            foregroundColor: CyberColors.bg,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+                          ),
+                          icon: widget.busy
+                              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.2, color: CyberColors.bg))
+                              : const Icon(Icons.login_rounded, size: 19),
+                          label: Text(
+                            widget.busy ? 'CHECKING ACCOUNT...' : 'SIGN IN & SEND WEBSITE CODE',
+                            style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5, letterSpacing: 0.6),
+                          ),
+                        ),
+                      ),
+                    ] else ...[
+                      const Text(
+                        'Enter the 6-digit verification code sent to your ReLife website Notifications tab:',
+                        style: TextStyle(color: CyberColors.textSecondary, fontSize: 12, height: 1.4),
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: _otpCtrl,
+                        keyboardType: TextInputType.number,
+                        maxLength: 6,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: CyberColors.emerald,
+                          fontSize: 22,
+                          fontWeight: FontWeight.w900,
+                          fontFamily: 'monospace',
+                          letterSpacing: 8,
+                        ),
+                        decoration: _inputDec(label: '6-DIGIT WEBSITE CODE', hint: '000000'),
+                      ),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          onPressed: widget.busy
+                              ? null
+                              : () => widget.onVerifyLoginCode(
+                                    _challengeId,
+                                    _otpCtrl.text.trim(),
+                                    _cleanBaseUrl(),
+                                  ),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: CyberColors.emerald,
+                            foregroundColor: CyberColors.bg,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+                          ),
+                          icon: widget.busy
+                              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.2, color: CyberColors.bg))
+                              : const Icon(Icons.verified_user_rounded, size: 19),
+                          label: Text(
+                            widget.busy ? 'VERIFYING CODE & HWID...' : 'VERIFY CODE & ACTIVATE',
+                            style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5, letterSpacing: 0.6),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: widget.busy
+                                  ? null
+                                  : () => widget.onOpenDashboard('${_cleanBaseUrl()}/notifications'),
+                              style: OutlinedButton.styleFrom(
+                                side: BorderSide(color: CyberColors.cyan.withValues(alpha: 0.6)),
+                                foregroundColor: CyberColors.cyan,
+                                padding: const EdgeInsets.symmetric(vertical: 11),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                              ),
+                              icon: const Icon(Icons.notifications_rounded, size: 16),
+                              label: const Text('OPEN NOTIFICATIONS', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          TextButton(
+                            onPressed: widget.busy
+                                ? null
+                                : () => setState(() {
+                                      _challengeId = '';
+                                      _localNotice = '';
+                                      _localError = '';
+                                    }),
+                            child: const Text('Back', style: TextStyle(color: CyberColors.textSecondary, fontSize: 12)),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ] else ...[
+                    TextField(
+                      controller: _keyCtrl,
+                      textCapitalization: TextCapitalization.characters,
+                      style: const TextStyle(
+                        color: CyberColors.cyan,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        fontFamily: 'monospace',
+                        letterSpacing: 1.0,
+                      ),
+                      decoration: _inputDec(label: 'LICENSE KEY', hint: 'RL-XXXX-XXXX-XXXX-XXXX'),
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        onPressed: widget.busy ? null : () => widget.onActivate(_keyCtrl.text.trim(), _cleanBaseUrl()),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: CyberColors.emerald,
+                          foregroundColor: CyberColors.bg,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+                        ),
+                        icon: widget.busy
+                            ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.2, color: CyberColors.bg))
+                            : const Icon(Icons.verified_user_rounded, size: 19),
+                        label: Text(
+                          widget.busy ? 'VERIFYING HARDWARE LOCK...' : 'ACTIVATE & LOCK TO THIS DEVICE',
+                          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5, letterSpacing: 0.6),
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                   Align(
                     alignment: Alignment.centerRight,
                     child: TextButton(
                       onPressed: () => setState(() => _showUrl = !_showUrl),
                       child: Text(
-                        _showUrl ? 'Hide Dashboard URL' : 'Change Dashboard URL',
-                        style: const TextStyle(color: CyberColors.textSecondary, fontSize: 11.5),
+                        _showUrl ? 'Hide Server URL' : 'Change Server URL',
+                        style: const TextStyle(color: CyberColors.textSecondary, fontSize: 11),
                       ),
                     ),
                   ),
@@ -2172,58 +2527,26 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
                     TextField(
                       controller: _urlCtrl,
                       style: const TextStyle(color: CyberColors.textPrimary, fontSize: 12, fontFamily: 'monospace'),
-                      decoration: InputDecoration(
-                        labelText: 'NETLIFY DASHBOARD URL',
-                        labelStyle: const TextStyle(color: CyberColors.textSecondary, fontSize: 11),
-                        filled: true,
-                        fillColor: CyberColors.surfaceElevated,
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: const BorderSide(color: CyberColors.border),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: const BorderSide(color: CyberColors.cyan),
-                        ),
-                      ),
+                      decoration: _inputDec(label: 'RELIFE SERVER URL', hint: 'https://relife-app.netlify.app'),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
                   ],
                   SizedBox(
                     width: double.infinity,
-                    child: ElevatedButton.icon(
-                      onPressed: widget.busy ? null : () => widget.onActivate(_keyCtrl.text.trim(), _urlCtrl.text.trim()),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: CyberColors.emerald,
-                        foregroundColor: CyberColors.bg,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
-                      ),
-                      icon: widget.busy
-                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.2, color: CyberColors.bg))
-                          : const Icon(Icons.verified_user_rounded, size: 19),
-                      label: Text(
-                        widget.busy ? 'VERIFYING HARDWARE LOCK...' : 'ACTIVATE & LOCK TO THIS DEVICE',
-                        style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5, letterSpacing: 0.6),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  SizedBox(
-                    width: double.infinity,
                     child: OutlinedButton.icon(
-                      onPressed: widget.busy ? null : () => widget.onOpenDashboard(_urlCtrl.text.trim()),
+                      onPressed: widget.busy
+                          ? null
+                          : () => widget.onOpenDashboard('${_cleanBaseUrl()}/products'),
                       style: OutlinedButton.styleFrom(
                         side: BorderSide(color: CyberColors.cyan.withValues(alpha: 0.6)),
                         foregroundColor: CyberColors.cyan,
                         padding: const EdgeInsets.symmetric(vertical: 13),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
                       ),
-                      icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                      icon: const Icon(Icons.shopping_bag_rounded, size: 18),
                       label: const Text(
-                        'GET KEY VIA DISCORD DASHBOARD',
-                        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12, letterSpacing: 0.5),
+                        'BUY SUBSCRIPTION / REGISTER ON SITE',
+                        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5, letterSpacing: 0.5),
                       ),
                     ),
                   ),

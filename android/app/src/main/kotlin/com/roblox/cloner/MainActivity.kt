@@ -82,6 +82,26 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+            "startAppEmailLogin" -> {
+                val email = call.argument<String>("email").orEmpty()
+                val password = call.argument<String>("password").orEmpty()
+                val serverUrl = call.argument<String>("serverUrl")
+                ioExec.execute {
+                    val res = LicenseManager.startEmailLogin(this, email, password, serverUrl)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "verifyAppLoginCode" -> {
+                val challengeId = call.argument<String>("challengeId").orEmpty()
+                val code = call.argument<String>("code").orEmpty()
+                val serverUrl = call.argument<String>("serverUrl")
+                ioExec.execute {
+                    val res = LicenseManager.verifyEmailLoginCode(this, challengeId, code, serverUrl)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
             "logoutLicense" -> {
                 LicenseManager.clearSession(this)
                 result.success(LicenseManager.getCurrentMap(this))

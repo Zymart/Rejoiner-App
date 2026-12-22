@@ -141,6 +141,43 @@ class ClonerBridge {
     return LicenseStatusInfo.fromMap(res ?? const {});
   }
 
+  static Future<Map<String, dynamic>> startAppEmailLogin(
+    String email,
+    String password, {
+    String? serverUrl,
+  }) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'startAppEmailLogin',
+      {
+        'email': email.trim(),
+        'password': password,
+        if (serverUrl != null && serverUrl.trim().isNotEmpty) 'serverUrl': serverUrl.trim(),
+      },
+    );
+    return {
+      'ok': res?['ok'] == true,
+      'challengeId': res?['challengeId']?.toString() ?? '',
+      'code': res?['code']?.toString() ?? '',
+      'message': res?['message']?.toString() ?? '',
+    };
+  }
+
+  static Future<LicenseStatusInfo> verifyAppLoginCode(
+    String challengeId,
+    String code, {
+    String? serverUrl,
+  }) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'verifyAppLoginCode',
+      {
+        'challengeId': challengeId.trim(),
+        'code': code.trim(),
+        if (serverUrl != null && serverUrl.trim().isNotEmpty) 'serverUrl': serverUrl.trim(),
+      },
+    );
+    return LicenseStatusInfo.fromMap(res ?? const {});
+  }
+
   static Future<LicenseStatusInfo> logoutLicense() async {
     final res = await _method.invokeMethod<Map<dynamic, dynamic>>('logoutLicense');
     return LicenseStatusInfo.fromMap(res ?? const {});
