@@ -924,7 +924,17 @@ object RejoinerEngine {
             "me.weishu.kernelsu",
             "me.bmax.apatch",
             "io.github.vvb2060",
-            "moe.shizuku"
+            "moe.shizuku",
+            "tailscale",
+            "wireguard",
+            "openvpn",
+            "surfshark",
+            "protonvpn",
+            "nordvpn",
+            "windscribe",
+            "expressvpn",
+            "mullvad",
+            "cloudflare"
         )
 
         val toKill = mutableListOf<String>()
