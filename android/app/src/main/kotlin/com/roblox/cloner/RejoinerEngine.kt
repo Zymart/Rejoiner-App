@@ -401,20 +401,61 @@ object RejoinerEngine {
             DeltaHeartbeatManager.syncSelectedScript(appCtx, cfg.selectedScript, cfg.scriptAutoExecute, cfg.scriptKey)
         }
         RejoinerOverlayController.showOrUpdate(appCtx, paused.get())
-        if (cfg.fpsOptimization && RobloxInspector.isRootAvailable()) {
-            runCatching {
-                RobloxInspector.execRoot(
-                    "settings put global window_animation_scale 0 >/dev/null 2>&1; " +
-                        "settings put global transition_animation_scale 0 >/dev/null 2>&1; " +
-                        "settings put global animator_duration_scale 0 >/dev/null 2>&1"
-                )
-            }
+        if (RobloxInspector.isRootAvailable()) {
+            // Ensure Developer Options "Smallest width" is 720dp BEFORE launching/tiling clones!
+            runCatching { ensureSmallestWidth720Dp(appCtx, cfg.fpsOptimization) }
         }
         restartSchedulerLoop(appCtx, cfg)
         if (!restoreFromSaved) {
             sendWebhookAsync(cfg, "🟢 **ReLife Auto-Rejoiner Started** — Monitoring clones every ${cfg.checkIntervalSec}s (stagger ${cfg.staggerDelaySec}s).")
         }
         return true
+    }
+
+    private fun ensureSmallestWidth720Dp(ctx: Context, applyAnimZero: Boolean) {
+        val out = RobloxInspector.execRoot(
+            "wm size 2>/dev/null; echo '---'; wm density 2>/dev/null",
+            timeoutSec = 6L
+        )
+        val parts = out.split("---")
+        val sizeText = parts.getOrNull(0).orEmpty()
+        val densityText = parts.getOrNull(1).orEmpty()
+
+        // Prefer Override size/density if present, else Physical
+        val sizeMatch = Regex("""Override size:\s*(\d+)x(\d+)""").find(sizeText)
+            ?: Regex("""Physical size:\s*(\d+)x(\d+)""").find(sizeText)
+        val dpiMatch = Regex("""Override density:\s*(\d+)""").find(densityText)
+            ?: Regex("""Physical density:\s*(\d+)""").find(densityText)
+
+        val w = sizeMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val h = sizeMatch?.groupValues?.get(2)?.toIntOrNull() ?: 0
+        val currentDpi = dpiMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
+        val cmds = mutableListOf<String>()
+        var changedDensity = false
+        if (w > 0 && h > 0 && currentDpi > 0) {
+            val shortSide = minOf(w, h)
+            val currentSw = (shortSide * 160f) / currentDpi
+            val targetDpi = Math.round((shortSide * 160f) / 720f).coerceIn(120, 640)
+            // Only apply if smallest width is meaningfully different from 720dp (avoids unnecessary flicker)
+            if (kotlin.math.abs(currentSw - 720f) > 4f && targetDpi != currentDpi) {
+                cmds.add("wm density $targetDpi >/dev/null 2>&1")
+                changedDensity = true
+            }
+        }
+
+        if (applyAnimZero) {
+            cmds.add("settings put global window_animation_scale 0 >/dev/null 2>&1")
+            cmds.add("settings put global transition_animation_scale 0 >/dev/null 2>&1")
+            cmds.add("settings put global animator_duration_scale 0 >/dev/null 2>&1")
+        }
+
+        if (cmds.isNotEmpty()) {
+            RobloxInspector.execRoot(cmds.joinToString("; "), timeoutSec = 8L)
+            if (changedDensity) {
+                Thread.sleep(600L)
+            }
+        }
     }
 
     @Synchronized
