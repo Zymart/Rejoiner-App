@@ -346,6 +346,7 @@ object RejoinerEngine {
             it.detail = "Delta key updated — restarting..."
         }
         sendWebhookAsync(cfg, "🔑 **Delta Key Applied** — Killing old clones/background apps and restarting fresh with the new key!")
+        MainActivity.syncRejoinerOrientation(true)
         if (!running.getAndSet(true)) {
             startedAtMs = System.currentTimeMillis()
             totalRelaunches = 0
@@ -400,11 +401,19 @@ object RejoinerEngine {
             DeltaHeartbeatManager.ensureScriptInstalled(appCtx)
             DeltaHeartbeatManager.syncSelectedScript(appCtx, cfg.selectedScript, cfg.scriptAutoExecute, cfg.scriptKey)
         }
+        MainActivity.syncRejoinerOrientation(true)
         RejoinerOverlayController.showOrUpdate(appCtx, paused.get())
         if (RobloxInspector.isRootAvailable()) {
             // Ensure system is LOCKED to LANDSCAPE and Developer Options "Smallest width" is 720dp
             // BEFORE launching or tiling any Roblox clones!
             runCatching { ensureLandscapeAnd720Dp(appCtx, cfg.fpsOptimization) }
+        }
+        // Wait briefly for display metrics to report landscape before first tile computation
+        val rotDeadline = System.currentTimeMillis() + 1400L
+        while (System.currentTimeMillis() < rotDeadline) {
+            val dm = appCtx.resources.displayMetrics
+            if (dm.widthPixels >= dm.heightPixels) break
+            runCatching { Thread.sleep(150L) }
         }
         restartSchedulerLoop(appCtx, cfg)
         if (!restoreFromSaved) {
@@ -510,6 +519,7 @@ object RejoinerEngine {
         }
         val appCtx = ctx.applicationContext
         RejoinerOverlayController.hide()
+        MainActivity.syncRejoinerOrientation(false)
         if (clearSavedState) {
             persistRuntimeState(appCtx)
             val cfg = loadConfig(appCtx)

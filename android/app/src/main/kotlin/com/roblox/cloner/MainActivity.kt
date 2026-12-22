@@ -2,6 +2,7 @@ package com.roblox.cloner
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -13,6 +14,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
@@ -21,6 +23,24 @@ class MainActivity : FlutterActivity() {
         private const val PROGRESS_CHANNEL = "com.roblox.cloner/progress"
         private const val REQ_PICK_APK = 4109
         private const val REQ_DELTA_DOWNLOAD = 4110
+        @Volatile
+        private var activeRef: WeakReference<MainActivity>? = null
+        private val uiHandler = Handler(Looper.getMainLooper())
+
+        fun syncRejoinerOrientation(forceLandscape: Boolean) {
+            uiHandler.post {
+                val act = activeRef?.get() ?: return@post
+                if (act.isFinishing || act.isDestroyed) return@post
+                val target = if (forceLandscape) {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
+                if (act.requestedOrientation != target) {
+                    act.requestedOrientation = target
+                }
+            }
+        }
     }
 
     private val ioExec = Executors.newSingleThreadExecutor()
@@ -32,10 +52,25 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        activeRef = WeakReference(this)
+        syncRejoinerOrientation(RejoinerEngine.isRunning())
         // Automatically restore Rejoiner state after self-update or process restart
         ioExec.execute {
             RejoinerEngine.restoreIfPersisted(this)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        activeRef = WeakReference(this)
+        syncRejoinerOrientation(RejoinerEngine.isRunning())
+    }
+
+    override fun onDestroy() {
+        if (activeRef?.get() === this) {
+            activeRef = null
+        }
+        super.onDestroy()
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
