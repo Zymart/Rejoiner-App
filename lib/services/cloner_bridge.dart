@@ -162,7 +162,7 @@ class ClonerBridge {
     };
   }
 
-  static Future<LicenseStatusInfo> verifyAppLoginCode(
+  static Future<Map<String, dynamic>> verifyAppLoginCode(
     String challengeId,
     String code, {
     String? serverUrl,
@@ -172,6 +172,35 @@ class ClonerBridge {
       {
         'challengeId': challengeId.trim(),
         'code': code.trim(),
+        if (serverUrl != null && serverUrl.trim().isNotEmpty) 'serverUrl': serverUrl.trim(),
+      },
+    );
+    final rawKeys = (res?['keys'] as List<dynamic>?) ?? const [];
+    final parsedKeys = rawKeys
+        .whereType<Map>()
+        .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+        .toList();
+    return {
+      'ok': res?['ok'] == true,
+      'selectionToken': res?['selectionToken']?.toString() ?? '',
+      'email': res?['email']?.toString() ?? '',
+      'username': res?['username']?.toString() ?? '',
+      'keys': parsedKeys,
+      'code': res?['code']?.toString() ?? '',
+      'message': res?['message']?.toString() ?? '',
+    };
+  }
+
+  static Future<LicenseStatusInfo> selectAppAccountKey(
+    String selectionToken,
+    String keyId, {
+    String? serverUrl,
+  }) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'selectAppAccountKey',
+      {
+        'selectionToken': selectionToken.trim(),
+        'keyId': keyId.trim(),
         if (serverUrl != null && serverUrl.trim().isNotEmpty) 'serverUrl': serverUrl.trim(),
       },
     );

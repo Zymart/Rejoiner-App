@@ -102,6 +102,16 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+            "selectAppAccountKey" -> {
+                val selectionToken = call.argument<String>("selectionToken").orEmpty()
+                val keyId = call.argument<String>("keyId").orEmpty()
+                val serverUrl = call.argument<String>("serverUrl")
+                ioExec.execute {
+                    val res = LicenseManager.selectAccountKey(this, selectionToken, keyId, serverUrl)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
             "logoutLicense" -> {
                 LicenseManager.clearSession(this)
                 result.success(LicenseManager.getCurrentMap(this))
