@@ -1,11 +1,13 @@
 package com.roblox.cloner
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONObject
@@ -16,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Handles Delta Executor key notifications & remote key placement:
@@ -30,9 +33,27 @@ object DeltaKeyHelper {
     private const val LICENSE_PATH = "/storage/emulated/0/Delta/Internals/Cache/license"
     private const val COOLDOWN_MS = 5 * 60 * 1000L
 
+    private val DELTA_PORTAL_HOSTS = listOf(
+        "platorelay.com", "platorelay.net", "platorelay.app",
+        "platoboost.com", "platoboost.app", "platoboost.net", "plato.gg",
+        "deltaexploits.gg", "deltaexploits.net", "delta-executor.com", "delta.gg",
+        "lootlabs.gg", "loot-link.com", "loot-links.com",
+        "lootdest.org", "lootdest.com", "linkvertise.com", "link-target.net",
+        "link-to.net", "direct-link.net", "work.ink", "bstlar.com",
+        "keyrblx.com", "pandadevelopment.net", "rekonise.com", "linkunlocker.com"
+    )
+
     private val inFlight = AtomicBoolean(false)
     private val lastNotifyByPkg = ConcurrentHashMap<String, Long>()
+    private val lastGlobalLinkSentMs = AtomicLong(0L)
     private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var peekLatch: CountDownLatch? = null
+    @Volatile private var peekResult: String = ""
+
+    fun onPeekClipboardResult(text: String) {
+        peekResult = text.trim()
+        peekLatch?.countDown()
+    }
 
     fun isDeltaInstalledOnStorage(): Boolean {
         val d = File(DELTA_DIR_PATH)
@@ -93,6 +114,9 @@ object DeltaKeyHelper {
         onWebhookAlert: (String) -> Unit
     ): Boolean {
         val now = System.currentTimeMillis()
+        // If ANY clone already captured & sent a real Delta link recently, skip spamming clones 2/3/4
+        val globalLast = lastGlobalLinkSentMs.get()
+        if (globalLast > 0L && (now - globalLast) < COOLDOWN_MS) return false
         val last = lastNotifyByPkg[pkg] ?: 0L
         if ((now - last) < COOLDOWN_MS) return false
         if (!inFlight.compareAndSet(false, true)) return false
@@ -102,6 +126,9 @@ object DeltaKeyHelper {
             val root = RobloxInspector.isRootAvailable()
             if (!root) return false
 
+            ensureClipboardAccess(ctx)
+            clearClipboardEverywhere(ctx)
+
             val bounds = readCloneBoundsOrSlot(ctx, pkg, slotIndex, totalSlots)
             val w = (bounds.right - bounds.left).coerceAtLeast(180)
             val h = (bounds.bottom - bounds.top).coerceAtLeast(110)
@@ -110,22 +137,35 @@ object DeltaKeyHelper {
             val tapX = (bounds.left + (w * 0.855f)).toInt()
             val tapY = (bounds.top + (h * 0.56f)).toInt()
 
-            // Capture pre-tap clipboard snapshot & timestamp marker
-            val beforeClip = readClipboardUrl(ctx)
-            RobloxInspector.execRoot("input tap $tapX $tapY", timeoutSec = 5L)
+            // Stationary 150ms press (`input swipe X Y X Y 150`) — Roblox/Delta ImGui drops 0ms `input tap`!
+            pressScreen(tapX, tapY, 150)
 
-            // Wait and actively poll up to ~4.5s for Delta's key URL via browser intent, logcat, or clipboard
-            var capturedUrl = ""
+            // Actively poll up to ~5s using:
+            //   1) Android 10+ root Parcel hex decoder (reads exact untruncated clipboard!)
+            //   2) Invisible 1x1 ClipboardPeekActivity (~60ms focus, exact ClipboardManager String!)
+            //   3) Filtered browser intent / logcat URL (never accepts redacted `...` URIs!)
+            var finalUrl = ""
             for (poll in 1..6) {
-                Thread.sleep(if (poll == 1) 1200L else 650L)
-                val fromIntent = readBrowserIntentUrl()
-                if (fromIntent.isNotBlank()) {
-                    capturedUrl = fromIntent
+                Thread.sleep(if (poll == 1) 1100L else 650L)
+
+                val viaParcel = readClipboardViaRoot().trim()
+                if (isDeltaPortalUrl(viaParcel) || isLikelyCapturedDeltaLink(viaParcel)) {
+                    finalUrl = viaParcel
                     break
                 }
-                val fromClipNow = readClipboardUrl(ctx)
-                if (fromClipNow.isNotBlank() && fromClipNow != beforeClip) {
-                    capturedUrl = fromClipNow
+
+                // On polls 2 & 4, pop invisible 1x1 ClipboardPeekActivity to get exact String on Android 10-14
+                if (poll == 2 || poll == 4 || poll == 6) {
+                    val viaPeek = readClipboardViaPeekActivity(ctx).trim()
+                    if (isDeltaPortalUrl(viaPeek) || isLikelyCapturedDeltaLink(viaPeek)) {
+                        finalUrl = viaPeek
+                        break
+                    }
+                }
+
+                val fromIntent = readBrowserIntentUrl()
+                if (isDeltaPortalUrl(fromIntent)) {
+                    finalUrl = fromIntent
                     break
                 }
             }
@@ -133,29 +173,35 @@ object DeltaKeyHelper {
             // Immediately stop Chrome / default browser so it NEVER stays open lagging the device
             killBrowsers(ctx)
 
-            // Bring ReLife Console to the FOREGROUND FIRST so Android 10+ allows reading ClipboardManager!
+            // One more invisible peek after killing browser in case browser was holding focus
+            if (finalUrl.isBlank()) {
+                Thread.sleep(350L)
+                val lastPeek = readClipboardViaPeekActivity(ctx).trim()
+                if (isLikelyCapturedDeltaLink(lastPeek)) {
+                    finalUrl = lastPeek
+                } else {
+                    val lastParcel = readClipboardViaRoot().trim()
+                    if (isLikelyCapturedDeltaLink(lastParcel)) finalUrl = lastParcel
+                }
+            }
+
+            // Bring ReLife Console back to foreground cleanly
             RobloxInspector.execRoot(
                 "am start -n '${ctx.packageName}/.MainActivity' --activity-reorder-to-front >/dev/null 2>&1",
                 timeoutSec = 6L
             )
 
-            // Retry clipboard read after ReLife gains window focus (Android 10-14 restriction)
-            var copiedUrl = ""
-            if (capturedUrl.isBlank()) {
-                for (attempt in 1..6) {
-                    Thread.sleep(if (attempt == 1) 450L else 400L)
-                    val clip = readClipboardUrl(ctx)
-                    if (clip.isNotBlank() && clip != beforeClip) {
-                        copiedUrl = clip
-                        break
-                    }
-                    if (attempt == 6 && clip.isNotBlank()) {
-                        copiedUrl = clip
-                    }
-                }
+            // Final direct ClipboardManager check now that ReLife holds focus
+            if (finalUrl.isBlank()) {
+                Thread.sleep(450L)
+                val direct = readClipboardDirect(ctx).trim()
+                if (isLikelyCapturedDeltaLink(direct)) finalUrl = direct
             }
 
-            val finalUrl = capturedUrl.ifBlank { copiedUrl }.ifBlank { readBrowserIntentUrl() }
+            if (finalUrl.isNotBlank()) {
+                lastGlobalLinkSentMs.set(System.currentTimeMillis())
+                clearClipboardEverywhere(ctx)
+            }
 
             // Notify Dashboard Notifications tab + Client Discord Webhook
             reportDeltaKeyNeededToDashboard(ctx, label, username, finalUrl)
@@ -219,30 +265,170 @@ object DeltaKeyHelper {
         RobloxInspector.execRoot(cmd, timeoutSec = 10L)
     }
 
-    private fun readClipboardUrl(ctx: Context): String {
-        // 1. Android ClipboardManager on main thread
-        val cmText = runCatching {
-            var out = ""
-            val latch = CountDownLatch(1)
-            mainHandler.post {
-                runCatching {
-                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    val item = cm?.primaryClip?.getItemAt(0)
-                    out = item?.coerceToText(ctx)?.toString().orEmpty().trim()
-                }
-                latch.countDown()
-            }
-            latch.await(1200L, TimeUnit.MILLISECONDS)
-            out
-        }.getOrDefault("")
-        extractHttpUrl(cmText)?.let { return it }
+    private fun ensureClipboardAccess(ctx: Context) {
+        RobloxInspector.execRoot("cmd appops set ${ctx.packageName} READ_CLIPBOARD allow >/dev/null 2>&1", timeoutSec = 4L)
+    }
 
-        // 2. Root fallback for Android 10+ background clipboard restrictions
-        if (RobloxInspector.isRootAvailable()) {
-            val dump = RobloxInspector.execRoot("dumpsys clipboard 2>/dev/null | head -n 200", timeoutSec = 5L)
-            extractKeyUrl(dump)?.let { return it }
+    private fun pressScreen(x: Int, y: Int, holdMs: Int = 150) {
+        RobloxInspector.execRoot("input swipe $x $y $x $y $holdMs", timeoutSec = 5L)
+    }
+
+    private fun setClipboardDirect(ctx: Context, text: String) {
+        val latch = CountDownLatch(1)
+        mainHandler.post {
+            runCatching {
+                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("ReLifeKey", text))
+            }
+            latch.countDown()
+        }
+        runCatching { latch.await(1200L, TimeUnit.MILLISECONDS) }
+    }
+
+    private fun clearClipboardEverywhere(ctx: Context) {
+        setClipboardDirect(ctx, "")
+        val sdk = Build.VERSION.SDK_INT
+        val clearCmd = when {
+            sdk >= 34 -> "su 2000 -c \"service call clipboard 2 s16 com.android.shell s16 '' i32 0 i32 0\" >/dev/null 2>&1"
+            sdk >= 31 -> "su 2000 -c \"service call clipboard 2 s16 com.android.shell s16 '' i32 0\" >/dev/null 2>&1"
+            sdk >= 29 -> "su 2000 -c \"service call clipboard 2 s16 com.android.shell i32 0\" >/dev/null 2>&1"
+            else -> ""
+        }
+        if (clearCmd.isNotEmpty()) {
+            RobloxInspector.execRoot(clearCmd, timeoutSec = 4L)
+        }
+    }
+
+    private fun readClipboardDirect(ctx: Context): String {
+        var out = ""
+        val latch = CountDownLatch(1)
+        mainHandler.post {
+            runCatching {
+                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val item = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+                out = item?.coerceToText(ctx)?.toString().orEmpty().trim()
+            }
+            latch.countDown()
+        }
+        runCatching { latch.await(1200L, TimeUnit.MILLISECONDS) }
+        return out
+    }
+
+    /**
+     * Launches our invisible 1x1 ClipboardPeekActivity via root so Android 10+ grants temporary
+     * window focus (~60ms) and ClipboardManager.primaryClip returns the EXACT untruncated String.
+     */
+    private fun readClipboardViaPeekActivity(ctx: Context): String {
+        val latch = CountDownLatch(1)
+        peekResult = ""
+        peekLatch = latch
+        RobloxInspector.execRoot(
+            "am start -n ${ctx.packageName}/.ClipboardPeekActivity --activity-no-animation >/dev/null 2>&1",
+            timeoutSec = 5L
+        )
+        runCatching { latch.await(1200L, TimeUnit.MILLISECONDS) }
+        peekLatch = null
+        return peekResult
+    }
+
+    private fun parseParcelHexStrings(raw: String): List<String> {
+        if (raw.isBlank() || raw.contains("SecurityException", true) || raw.contains("Permission Denial", true)) {
+            return emptyList()
+        }
+        val bytes = mutableListOf<Byte>()
+        for (line in raw.lines()) {
+            val trimmed = line.trimStart()
+            val colon = trimmed.indexOf(':')
+            if (colon < 0) continue
+            val hexPart = trimmed.substring(colon + 1).substringBefore('\'')
+            for (word in Regex("""\b([0-9a-fA-F]{8})\b""").findAll(hexPart)) {
+                val v = word.groupValues[1].toLongOrNull(16) ?: continue
+                bytes.add((v and 0xFF).toByte())
+                bytes.add(((v shr 8) and 0xFF).toByte())
+                bytes.add(((v shr 16) and 0xFF).toByte())
+                bytes.add(((v shr 24) and 0xFF).toByte())
+            }
+        }
+        val hits = mutableListOf<String>()
+        val urlRx = Regex("""https?://[^\s\x00-\x1f\x7f"'<>\\{}\[\]|^`]+""")
+        if (bytes.size >= 16) {
+            val rawArr = bytes.toByteArray()
+            for (charset in listOf(Charsets.UTF_16LE, Charsets.UTF_8)) {
+                val decoded = runCatching { String(rawArr, charset) }.getOrDefault("")
+                for (m in urlRx.findAll(decoded)) {
+                    val u = m.value.trimEnd('.', ',', ';', ')', ']')
+                    if (u.length >= 16 && !u.contains("...")) hits.add(u)
+                }
+            }
+        }
+        return hits.distinct().sortedByDescending { it.length }
+    }
+
+    private fun readClipboardViaRoot(): String {
+        val sdk = Build.VERSION.SDK_INT
+        val candidates = when {
+            sdk >= 34 -> listOf(
+                "su 2000 -c \"service call clipboard 3 s16 com.android.shell s16 '' i32 0 i32 0\" 2>/dev/null",
+                "su shell -c \"service call clipboard 3 s16 com.android.shell s16 '' i32 0 i32 0\" 2>/dev/null",
+                "cmd clipboard get-primary-clip 2>/dev/null",
+                "service call clipboard 3 s16 com.android.shell s16 '' i32 0 i32 0 2>/dev/null"
+            )
+            sdk >= 31 -> listOf(
+                "su 2000 -c \"service call clipboard 3 s16 com.android.shell s16 '' i32 0\" 2>/dev/null",
+                "su shell -c \"service call clipboard 3 s16 com.android.shell s16 '' i32 0\" 2>/dev/null",
+                "service call clipboard 3 s16 com.android.shell s16 '' i32 0 2>/dev/null",
+                "service call clipboard 3 s16 com.android.shell i32 0 2>/dev/null"
+            )
+            sdk >= 29 -> listOf(
+                "su 2000 -c \"service call clipboard 3 s16 com.android.shell i32 0\" 2>/dev/null",
+                "su shell -c \"service call clipboard 3 s16 com.android.shell i32 0\" 2>/dev/null",
+                "su 1000 -c \"service call clipboard 3 s16 android i32 0\" 2>/dev/null",
+                "service call clipboard 3 s16 com.android.shell i32 0 2>/dev/null",
+                "service call clipboard 3 s16 android i32 0 2>/dev/null"
+            )
+            else -> listOf(
+                "su 2000 -c \"service call clipboard 2 s16 com.android.shell\" 2>/dev/null",
+                "service call clipboard 2 s16 com.android.shell 2>/dev/null"
+            )
+        }
+        for (cmd in candidates) {
+            val raw = RobloxInspector.execRoot(cmd, timeoutSec = 4L)
+            val urls = parseParcelHexStrings(raw)
+            val best = urls.firstOrNull { isDeltaPortalUrl(it) } ?: urls.firstOrNull { isLikelyCapturedDeltaLink(it) }
+            if (!best.isNullOrBlank()) return best
         }
         return ""
+    }
+
+    fun isDeltaPortalUrl(raw: String): Boolean {
+        val clean = raw.trim()
+        if (!clean.startsWith("http://", true) && !clean.startsWith("https://", true)) return false
+        if (clean.contains("...") || clean.endsWith("..") || clean.contains("…")) return false
+        val uri = runCatching { Uri.parse(clean) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase().orEmpty()
+        if (host.isEmpty()) return false
+        val pathAndQuery = (uri.encodedPath.orEmpty() + uri.encodedQuery.orEmpty()).trim('/')
+        if (pathAndQuery.length < 4) return false
+        return DELTA_PORTAL_HOSTS.any { host == it || host.endsWith(".$it") } ||
+            host.contains("platoboost") || host.contains("platorelay") || host.contains("deltaexploit")
+    }
+
+    private fun isLikelyCapturedDeltaLink(raw: String): Boolean {
+        val clean = raw.trim()
+        if (clean.contains("...") || clean.endsWith("..") || clean.contains("…")) return false
+        if (isDeltaPortalUrl(clean)) return true
+        if (!clean.startsWith("http://", true) && !clean.startsWith("https://", true)) return false
+        val uri = runCatching { Uri.parse(clean) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase().orEmpty()
+        if (host.isEmpty()) return false
+        if (host.contains("roblox.com") || host.contains("rbxcdn.com") ||
+            host.contains("discord.gg") || host.contains("discord.com") ||
+            host.contains("relife-app.netlify.app") || host.contains("github.com")
+        ) {
+            return false
+        }
+        val pathAndQuery = (uri.encodedPath.orEmpty() + uri.encodedQuery.orEmpty()).trim('/')
+        return clean.length >= 22 && pathAndQuery.length >= 4
     }
 
     private fun readBrowserIntentUrl(): String {
@@ -250,7 +436,7 @@ object DeltaKeyHelper {
         val dump = RobloxInspector.execRoot(
             "dumpsys activity activities 2>/dev/null | grep -iE 'dat=https?://' | head -n 25; " +
                 "dumpsys activity intents 2>/dev/null | grep -iE 'dat=https?://' | head -n 25; " +
-                "logcat -d -t 600 2>/dev/null | grep -iE 'platoboost|platorelay|auth\\.plato|gateway\\.plato|luarmor|deltaexploits|work\\.ink|loot-link|lootdest|linkvertise|dat=https?://' | tail -n 30",
+                "logcat -d -t 600 2>/dev/null | grep -iE 'platoboost|platorelay|auth\\.plato|gateway\\.plato|luarmor|deltaexploits|work\\.ink|loot-link|lootdest|linkvertise' | tail -n 30",
             timeoutSec = 6L
         )
         return extractKeyUrl(dump).orEmpty()
@@ -258,40 +444,12 @@ object DeltaKeyHelper {
 
     private fun extractKeyUrl(raw: String): String? {
         if (raw.isBlank()) return null
-        val junk = listOf(
-            "googleapis.com", "gstatic.com", "google.com", "youtube.com",
-            "roblox.com", "rbxcdn.com", "github.com", "relife-app.netlify.app",
-            "discord.com", "discordapp.com", "android.com", "w3.org",
-            "example.com", "schema.org", "cloudflare.com", "mozilla.org"
-        )
         val urls = Regex("""https?://[^\s"'<>)\],\\]+""")
             .findAll(raw)
             .map { it.value.trim().trimEnd('.', ';', ',') }
-            .filter { u ->
-                val lo = u.lowercase()
-                lo.length >= 16 && junk.none { lo.contains(it) }
-            }
             .toList()
-        if (urls.isEmpty()) return null
-
-        val keyMatch = urls.lastOrNull { u ->
-            val lo = u.lowercase()
-            lo.contains("platoboost") ||
-                lo.contains("platorelay") ||
-                lo.contains("plato") ||
-                lo.contains("deltaexploits") ||
-                lo.contains("luarmor") ||
-                lo.contains("linkvertise") ||
-                lo.contains("work.ink") ||
-                lo.contains("loot-link") ||
-                lo.contains("lootdest") ||
-                lo.contains("get_key") ||
-                lo.contains("key=")
-        }
-        return keyMatch
+        return urls.lastOrNull { isDeltaPortalUrl(it) }
     }
-
-    private fun extractHttpUrl(raw: String): String? = extractKeyUrl(raw)
 
     private fun reportDeltaKeyNeededToDashboard(
         ctx: Context,

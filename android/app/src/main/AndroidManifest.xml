@@ -53,6 +53,14 @@
             android:hardwareAccelerated="true"
             android:theme="@style/NormalTheme" />
 
+        <activity
+            android:name=".ClipboardPeekActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".RejoinerService"
             android:enabled="true"
