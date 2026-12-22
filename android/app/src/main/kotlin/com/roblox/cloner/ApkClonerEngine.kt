@@ -76,6 +76,48 @@ object ApkClonerEngine {
         }
     }
 
+    /**
+     * Frees temporary/downloaded source APKs and leftover staging APKs after a successful clone or
+     * update batch. Never touches installed apps under /data/app/ or /system/.
+     */
+    fun cleanupTempAndSourceApks(ctx: Context, sourcePath: String?): Boolean {
+        var deletedAny = false
+        runCatching {
+            val workDir = File(ctx.cacheDir, "cloner_work")
+            if (workDir.exists()) {
+                workDir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name.endsWith(".apk", ignoreCase = true)) {
+                        if (f.delete()) deletedAny = true
+                    }
+                }
+            }
+            val outDir = File(ctx.filesDir, "cloned_apks")
+            if (outDir.exists()) {
+                outDir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name.endsWith(".apk", ignoreCase = true)) {
+                        if (f.delete()) deletedAny = true
+                    }
+                }
+            }
+            val p = sourcePath?.trim().orEmpty()
+            if (p.isNotEmpty() && p.endsWith(".apk", ignoreCase = true) &&
+                !p.startsWith("/data/app/") && !p.startsWith("/system/") && !p.startsWith("/vendor/")
+            ) {
+                val src = File(p)
+                if (src.exists() && src.isFile) {
+                    val ok = src.delete()
+                    if (ok) {
+                        deletedAny = true
+                    } else if (RobloxInspector.isRootAvailable()) {
+                        RobloxInspector.execRoot("rm -f '${p.replace("'", "'\\''")}'", timeoutSec = 5L)
+                        deletedAny = !src.exists()
+                    }
+                }
+            }
+        }
+        return deletedAny
+    }
+
     fun cloneApk(
         ctx: Context,
         req: CloneRequest,

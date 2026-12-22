@@ -766,6 +766,11 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         if (res.ok) okCount++; else lastErr = res.message;
       }
     } finally {
+      if (okCount > 0) {
+        await ClonerBridge.cleanupTempApks(
+          sourcePath: apk.sourceType == 'file' ? apk.sourceValue : null,
+        );
+      }
       await sub.cancel();
     }
 
@@ -855,6 +860,11 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         }
       }
     } finally {
+      if (okCount > 0) {
+        await ClonerBridge.cleanupTempApks(
+          sourcePath: app.sourceType == 'file' ? app.sourceValue : null,
+        );
+      }
       await sub.cancel();
     }
 

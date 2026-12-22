@@ -102,6 +102,14 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+            "cleanupTempApks" -> {
+                val sourcePath = call.argument<String>("sourcePath")
+                ioExec.execute {
+                    val ok = ApkClonerEngine.cleanupTempAndSourceApks(this, sourcePath)
+                    mainHandler.post { result.success(ok) }
+                }
+            }
+
             "ensureLandscape720Dp" -> {
                 ioExec.execute {
                     val ok = if (RobloxInspector.isRootAvailable()) {
