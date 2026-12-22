@@ -106,14 +106,16 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       if (changed) {
         setState(() => _license = lic);
       }
+      // Auto-download & silently install whenever ReLife detects it is outdated (or owner pushed Update All)!
       if (lic.valid &&
-          lic.forceUpdateRequired &&
+          (lic.hasAppUpdate || lic.forceUpdateRequired) &&
           !_downloading &&
           !_cloning &&
           (lic.updateEpoch != _autoSelfUpdateTriggeredEpoch ||
               lic.latestAppVersion != _autoSelfUpdateTriggeredVer)) {
         _autoSelfUpdateTriggeredEpoch = lic.updateEpoch;
         _autoSelfUpdateTriggeredVer = lic.latestAppVersion;
+        _snack('New ReLife update detected — auto-downloading & installing...');
         unawaited(_runSelfUpdate());
       }
     } catch (_) {
@@ -263,14 +265,15 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         _rejoinerStatus = results[4] as RejoinerStatusInfo;
         _loading = false;
       });
-      // Immediately start silent self-update if owner pushed a mandatory update — NO tap needed!
-      if (lic.forceUpdateRequired &&
+      // Immediately start silent self-update whenever ReLife detects it is outdated — NO tap needed!
+      if ((lic.hasAppUpdate || lic.forceUpdateRequired) &&
           !_downloading &&
           !_cloning &&
           (lic.updateEpoch != _autoSelfUpdateTriggeredEpoch ||
               lic.latestAppVersion != _autoSelfUpdateTriggeredVer)) {
         _autoSelfUpdateTriggeredEpoch = lic.updateEpoch;
         _autoSelfUpdateTriggeredVer = lic.latestAppVersion;
+        _snack('New ReLife update detected — auto-downloading & installing...');
         unawaited(_runSelfUpdate());
         return;
       }

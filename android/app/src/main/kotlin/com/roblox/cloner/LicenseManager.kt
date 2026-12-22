@@ -833,9 +833,14 @@ object LicenseManager {
         customUrl: String?,
         onProgress: (Int, String) -> Unit
     ): Map<String, Any?> {
-        val targetUrl = customUrl?.trim()?.takeIf { it.isNotBlank() }
+        val rawUrl = customUrl?.trim()?.takeIf { it.isNotBlank() }
             ?: activeSession?.clonerApkUrl?.takeIf { it.isNotBlank() }
-            ?: "https://github.com/Zymart/Rejoiner-App/releases/download/latest/DeltaCloner.apk"
+            ?: ""
+        val targetUrl = if (rawUrl.isBlank() || rawUrl.contains("mediafire.com", ignoreCase = true)) {
+            "https://github.com/Zymart/Rejoiner-App/releases/download/latest/DeltaCloner.apk"
+        } else {
+            rawUrl
+        }
 
         onProgress(5, "Downloading ReLife update...")
         val dl = DeltaDriveDownloader.downloadLatestApk(ctx, targetUrl, onProgress)
