@@ -1880,130 +1880,119 @@ class _PickCountSheetState extends State<_PickCountSheet> {
   Widget build(BuildContext context) {
     final maxAllowed = widget.maxAllowed.clamp(1, 9);
     if (_selected > maxAllowed) _selected = maxAllowed;
-    return Container(
-      decoration: const BoxDecoration(
-        color: CyberColors.surface,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border(top: BorderSide(color: CyberColors.cyan, width: 1.3)),
-      ),
-      padding: EdgeInsets.fromLTRB(18, 14, 18, 18 + MediaQuery.of(context).viewInsets.bottom),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 40,
-            height: 4,
-            decoration: BoxDecoration(color: CyberColors.border, borderRadius: BorderRadius.circular(4)),
+    final screenH = MediaQuery.of(context).size.height;
+    return SafeArea(
+      top: false,
+      child: Center(
+        heightFactor: 1.0,
+        child: Container(
+          constraints: BoxConstraints(maxWidth: 640, maxHeight: screenH * 0.88),
+          decoration: const BoxDecoration(
+            color: CyberColors.surface,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+            border: Border(top: BorderSide(color: CyberColors.cyan, width: 1.3)),
           ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              BadgedCloneIcon(
-                iconBytes: widget.app.iconBytes,
-                slotNumber: _selected,
-                badgeColor: CyberColors.cyan,
-                size: 48,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+          padding: EdgeInsets.fromLTRB(18, 12, 18, 14 + MediaQuery.of(context).viewInsets.bottom),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(color: CyberColors.border, borderRadius: BorderRadius.circular(4)),
+                ),
+                const SizedBox(height: 12),
+                Row(
                   children: [
-                    Text(
-                      widget.app.label,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: CyberColors.textPrimary, fontWeight: FontWeight.w800, fontSize: 15),
+                    BadgedCloneIcon(
+                      iconBytes: widget.app.iconBytes,
+                      slotNumber: _selected,
+                      badgeColor: CyberColors.cyan,
+                      size: 44,
                     ),
-                    Text(
-                      'How many clones? (License max: $maxAllowed)',
-                      style: const TextStyle(color: CyberColors.cyan, fontSize: 12, fontWeight: FontWeight.w600),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            widget.app.label,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: CyberColors.textPrimary, fontWeight: FontWeight.w800, fontSize: 15),
+                          ),
+                          Text(
+                            'How many clones? (Max: $maxAllowed)',
+                            style: const TextStyle(color: CyberColors.cyan, fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 18),
-          GridView.count(
-            shrinkWrap: true,
-            crossAxisCount: 3,
-            mainAxisSpacing: 10,
-            crossAxisSpacing: 10,
-            childAspectRatio: 2.1,
-            physics: const NeverScrollableScrollPhysics(),
-            children: List.generate(9, (idx) {
-              final num = idx + 1;
-              final allowed = num <= maxAllowed;
-              final active = _selected == num && allowed;
-              return Material(
-                color: !allowed
-                    ? CyberColors.bg
-                    : (active ? CyberColors.cyan : CyberColors.surfaceElevated),
-                borderRadius: BorderRadius.circular(12),
-                child: InkWell(
-                  onTap: allowed ? () => setState(() => _selected = num) : null,
-                  borderRadius: BorderRadius.circular(12),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: !allowed
-                            ? CyberColors.border.withValues(alpha: 0.35)
-                            : (active ? CyberColors.cyan : CyberColors.border),
-                        width: 1.4,
-                      ),
-                    ),
-                    alignment: Alignment.center,
-                    child: allowed
-                        ? Text(
-                            '$num',
-                            style: TextStyle(
-                              color: active ? CyberColors.bg : CyberColors.textPrimary,
-                              fontSize: 18,
-                              fontWeight: FontWeight.w900,
-                              fontFamily: 'monospace',
-                            ),
-                          )
-                        : Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.lock_rounded, size: 13, color: CyberColors.textSecondary.withValues(alpha: 0.45)),
-                              const SizedBox(width: 4),
-                              Text(
-                                '$num',
-                                style: TextStyle(
-                                  color: CyberColors.textSecondary.withValues(alpha: 0.45),
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w700,
-                                  fontFamily: 'monospace',
-                                ),
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  alignment: WrapAlignment.center,
+                  children: List.generate(maxAllowed, (idx) {
+                    final num = idx + 1;
+                    final active = _selected == num;
+                    return SizedBox(
+                      width: maxAllowed <= 4 ? 120 : 88,
+                      height: 52,
+                      child: Material(
+                        color: active ? CyberColors.cyan : CyberColors.surfaceElevated,
+                        borderRadius: BorderRadius.circular(12),
+                        child: InkWell(
+                          onTap: () => setState(() => _selected = num),
+                          borderRadius: BorderRadius.circular(12),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: active ? CyberColors.cyan : CyberColors.border,
+                                width: 1.5,
                               ),
-                            ],
+                            ),
+                            alignment: Alignment.center,
+                            child: Text(
+                              '$num',
+                              style: TextStyle(
+                                color: active ? CyberColors.bg : CyberColors.textPrimary,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w900,
+                                fontFamily: 'monospace',
+                              ),
+                            ),
                           ),
+                        ),
+                      ),
+                    );
+                  }),
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed: () => Navigator.pop(context, _selected),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: CyberColors.cyan,
+                      foregroundColor: CyberColors.bg,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                    icon: const Icon(Icons.check_circle_rounded, size: 20),
+                    label: Text(
+                      'ENTER • CLONE $_selected ${_selected == 1 ? "APP" : "APPS"}',
+                      style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14, letterSpacing: 0.7),
+                    ),
                   ),
                 ),
-              );
-            }),
-          ),
-          const SizedBox(height: 18),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              onPressed: () => Navigator.pop(context, _selected),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: CyberColors.cyan,
-                foregroundColor: CyberColors.bg,
-                padding: const EdgeInsets.symmetric(vertical: 15),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-              ),
-              icon: const Icon(Icons.check_circle_rounded, size: 20),
-              label: Text(
-                'ENTER • CLONE $_selected ${_selected == 1 ? "APP" : "APPS"}',
-                style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14.5, letterSpacing: 0.7),
-              ),
+              ],
             ),
           ),
-        ],
+        ),
       ),
     );
   }
