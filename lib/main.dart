@@ -1012,8 +1012,10 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
                 onTap: _showLicenseDetailsDialog,
                 child: Center(
                   child: CyberTag(
-                    text: '${lic.tier.toUpperCase()} • ${lic.maxClones}',
-                    color: CyberColors.emerald,
+                    text: lic.isOwner
+                        ? 'OWNER'
+                        : 'v${lic.installedAppVersion.isNotEmpty ? lic.installedAppVersion : "1.0.39"}',
+                    color: lic.isOwner ? CyberColors.amber : CyberColors.emerald,
                   ),
                 ),
               ),

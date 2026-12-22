@@ -402,8 +402,9 @@ object RejoinerEngine {
         }
         RejoinerOverlayController.showOrUpdate(appCtx, paused.get())
         if (RobloxInspector.isRootAvailable()) {
-            // Ensure Developer Options "Smallest width" is 720dp BEFORE launching/tiling clones!
-            runCatching { ensureSmallestWidth720Dp(appCtx, cfg.fpsOptimization) }
+            // Ensure system is LOCKED to LANDSCAPE and Developer Options "Smallest width" is 720dp
+            // BEFORE launching or tiling any Roblox clones!
+            runCatching { ensureLandscapeAnd720Dp(appCtx, cfg.fpsOptimization) }
         }
         restartSchedulerLoop(appCtx, cfg)
         if (!restoreFromSaved) {
@@ -412,14 +413,16 @@ object RejoinerEngine {
         return true
     }
 
-    private fun ensureSmallestWidth720Dp(ctx: Context, applyAnimZero: Boolean) {
+    private fun ensureLandscapeAnd720Dp(ctx: Context, applyAnimZero: Boolean) {
         val out = RobloxInspector.execRoot(
-            "wm size 2>/dev/null; echo '---'; wm density 2>/dev/null",
+            "wm size 2>/dev/null; echo '---'; wm density 2>/dev/null; echo '---'; settings get system user_rotation 2>/dev/null; echo '---'; settings get system accelerometer_rotation 2>/dev/null",
             timeoutSec = 6L
         )
         val parts = out.split("---")
         val sizeText = parts.getOrNull(0).orEmpty()
         val densityText = parts.getOrNull(1).orEmpty()
+        val curRot = parts.getOrNull(2)?.trim()?.toIntOrNull() ?: -1
+        val curAccel = parts.getOrNull(3)?.trim()?.toIntOrNull() ?: -1
 
         // Prefer Override size/density if present, else Physical
         val sizeMatch = Regex("""Override size:\s*(\d+)x(\d+)""").find(sizeText)
@@ -432,15 +435,24 @@ object RejoinerEngine {
         val currentDpi = dpiMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
 
         val cmds = mutableListOf<String>()
-        var changedDensity = false
+        var displayChanged = false
+
+        // 1) Force system LANDSCAPE (disable auto-rotate & lock rotation = 1 [90 deg] unless already 1 or 3)
+        if (curAccel != 0 || (curRot != 1 && curRot != 3)) {
+            cmds.add("settings put system accelerometer_rotation 0 >/dev/null 2>&1")
+            cmds.add("settings put system user_rotation 1 >/dev/null 2>&1")
+            cmds.add("wm set-user-rotation lock 1 >/dev/null 2>&1")
+            displayChanged = true
+        }
+
+        // 2) Force Developer Options "Smallest width" = 720dp (e.g. 720x1280 -> 160dpi, 1080x1920 -> 240dpi)
         if (w > 0 && h > 0 && currentDpi > 0) {
             val shortSide = minOf(w, h)
             val currentSw = (shortSide * 160f) / currentDpi
             val targetDpi = Math.round((shortSide * 160f) / 720f).coerceIn(120, 640)
-            // Only apply if smallest width is meaningfully different from 720dp (avoids unnecessary flicker)
             if (kotlin.math.abs(currentSw - 720f) > 4f && targetDpi != currentDpi) {
                 cmds.add("wm density $targetDpi >/dev/null 2>&1")
-                changedDensity = true
+                displayChanged = true
             }
         }
 
@@ -452,8 +464,8 @@ object RejoinerEngine {
 
         if (cmds.isNotEmpty()) {
             RobloxInspector.execRoot(cmds.joinToString("; "), timeoutSec = 8L)
-            if (changedDensity) {
-                Thread.sleep(600L)
+            if (displayChanged) {
+                Thread.sleep(900L)
             }
         }
     }
