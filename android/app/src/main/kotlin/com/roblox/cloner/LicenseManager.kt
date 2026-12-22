@@ -833,17 +833,20 @@ object LicenseManager {
         customUrl: String?,
         onProgress: (Int, String) -> Unit
     ): Map<String, Any?> {
+        val ghFallback = "https://github.com/Zymart/Rejoiner-App/releases/download/latest/DeltaCloner.apk"
         val rawUrl = customUrl?.trim()?.takeIf { it.isNotBlank() }
             ?: activeSession?.clonerApkUrl?.takeIf { it.isNotBlank() }
             ?: ""
-        val targetUrl = if (rawUrl.isBlank() || rawUrl.contains("mediafire.com", ignoreCase = true)) {
-            "https://github.com/Zymart/Rejoiner-App/releases/download/latest/DeltaCloner.apk"
-        } else {
-            rawUrl
-        }
+        val isHtmlShareHost = rawUrl.contains("mediafire.com", ignoreCase = true) ||
+            rawUrl.contains("drive.google.com", ignoreCase = true)
+        val primaryUrl = if (rawUrl.isBlank() || isHtmlShareHost) ghFallback else rawUrl
 
         onProgress(5, "Downloading ReLife update...")
-        val dl = DeltaDriveDownloader.downloadLatestApk(ctx, targetUrl, onProgress)
+        var dl = DeltaDriveDownloader.downloadApkPrivate(ctx, primaryUrl, onProgress)
+        if ((!dl.ok || dl.apkPath.isBlank()) && primaryUrl != ghFallback) {
+            onProgress(5, "Retrying from direct ReLife release...")
+            dl = DeltaDriveDownloader.downloadApkPrivate(ctx, ghFallback, onProgress)
+        }
         if (!dl.ok || dl.apkPath.isBlank()) {
             return mapOf("ok" to false, "message" to dl.message.ifBlank { "Download failed" })
         }
@@ -855,8 +858,13 @@ object LicenseManager {
             }
         }.getOrDefault(false)
         val pkgInfo = runCatching { ctx.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0) }.getOrNull()
-        if (!zipOk || pkgInfo == null || pkgInfo.packageName != ctx.packageName) {
-            return mapOf("ok" to false, "message" to "Downloaded file is not a valid ReLife APK (${pkgInfo?.packageName ?: "corrupt"}).")
+        val pkgName = pkgInfo?.packageName.orEmpty()
+        if (!zipOk || (pkgName.isNotEmpty() && pkgName != ctx.packageName)) {
+            runCatching { apkFile.delete() }
+            return mapOf(
+                "ok" to false,
+                "message" to "Downloaded file is not a valid ReLife APK (${pkgName.ifBlank { "zip=${zipOk}, size=${apkFile.length()}" }})."
+            )
         }
 
         val curEpoch = activeSession?.updateEpoch ?: 0

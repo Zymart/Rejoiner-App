@@ -123,6 +123,28 @@ object DeltaDriveDownloader {
         rawUrl: String,
         onProgress: (percent: Int, detail: String) -> Unit
     ): DownloadResult {
+        return downloadLatestApkInternal(ctx, rawUrl, allowPublicMove = true, onProgress = onProgress)
+    }
+
+    /**
+     * Self-update helper: always downloads into app-private storage (`filesDir/relife_updates`)
+     * so `ZipFile` and `PackageManager.getPackageArchiveInfo` never fail under scoped storage
+     * (e.g. Seaphone / Redfinger / Android 11+ FUSE mounts).
+     */
+    fun downloadApkPrivate(
+        ctx: Context,
+        rawUrl: String,
+        onProgress: (percent: Int, detail: String) -> Unit
+    ): DownloadResult {
+        return downloadLatestApkInternal(ctx, rawUrl, allowPublicMove = false, onProgress = onProgress)
+    }
+
+    private fun downloadLatestApkInternal(
+        ctx: Context,
+        rawUrl: String,
+        allowPublicMove: Boolean,
+        onProgress: (percent: Int, detail: String) -> Unit
+    ): DownloadResult {
         return try {
             val url = rawUrl.trim()
             if (url.isEmpty()) {
@@ -139,11 +161,15 @@ object DeltaDriveDownloader {
                 if (it.lowercase().endsWith(".apk")) it else "$it.apk"
             }
 
-            val publicDl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val targetDir = if (publicDl != null && (publicDl.exists() || publicDl.mkdirs()) && publicDl.canWrite()) {
-                publicDl
+            val targetDir = if (allowPublicMove) {
+                val publicDl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (publicDl != null && (publicDl.exists() || publicDl.mkdirs()) && publicDl.canWrite()) {
+                    publicDl
+                } else {
+                    File(ctx.filesDir, "delta_downloads").apply { mkdirs() }
+                }
             } else {
-                File(ctx.filesDir, "delta_downloads").apply { mkdirs() }
+                File(ctx.filesDir, "relife_updates").apply { mkdirs() }
             }
             val partFile = File(targetDir, "$dlName.part")
             val finalFile = File(targetDir, dlName)
@@ -234,7 +260,7 @@ object DeltaDriveDownloader {
             val renamed = hdrPartFile.renameTo(hdrOutFile)
             var outFile = if (renamed) hdrOutFile else hdrPartFile
 
-            if (!outFile.absolutePath.startsWith("/storage/emulated/0/") && RobloxInspector.isRootAvailable()) {
+            if (allowPublicMove && !outFile.absolutePath.startsWith("/storage/emulated/0/") && RobloxInspector.isRootAvailable()) {
                 val pubDest = "/storage/emulated/0/Download/${outFile.name}"
                 RobloxInspector.execRoot("mkdir -p /storage/emulated/0/Download && cp '${outFile.absolutePath}' '$pubDest' && chmod 666 '$pubDest'")
                 val pubF = File(pubDest)
