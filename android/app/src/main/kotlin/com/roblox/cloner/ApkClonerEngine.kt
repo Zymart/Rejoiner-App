@@ -404,8 +404,26 @@ object ApkClonerEngine {
                 Triple(tmp, emptyList(), readOrig)
             }
             else -> {
-                val f = File(req.sourceValue)
+                var f = File(req.sourceValue)
+                if ((!f.exists() || !f.canRead()) && RobloxInspector.isRootAvailable()) {
+                    // Scoped-storage / Seaphone fallback: copy unreadable external APK into workDir via root
+                    val safeSrc = req.sourceValue.replace("'", "'\\''")
+                    val staged = File(workDir, "src_${System.nanoTime()}.apk")
+                    val safeDst = staged.absolutePath.replace("'", "'\\''")
+                    val uid = android.os.Process.myUid()
+                    RobloxInspector.execRoot(
+                        "rm -f '$safeDst'; " +
+                            "(cat '$safeSrc' > '$safeDst' 2>/dev/null || cp -f '$safeSrc' '$safeDst' 2>/dev/null) && " +
+                            "chown $uid:$uid '$safeDst' 2>/dev/null; chmod 644 '$safeDst' 2>/dev/null",
+                        timeoutSec = 60L
+                    )
+                    if (staged.exists() && staged.length() > 1024L && staged.canRead()) {
+                        onTempSource(staged)
+                        f = staged
+                    }
+                }
                 if (!f.exists()) throw IllegalStateException("File not found: ${req.sourceValue}")
+                if (!f.canRead()) throw IllegalStateException("Permission denied reading: ${req.sourceValue}")
                 val readOrig = AxmlHelper.readPackageNameFromApk(f) ?: "com.roblox.client"
                 Triple(f, emptyList(), readOrig)
             }

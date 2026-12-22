@@ -244,13 +244,13 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         return;
       }
 
-      // Auto-request/verify root permissions & auto-apply Landscape + 720dp once logged in & open!
+      // Auto-request/verify root permissions once logged in & open.
+      // Landscape + 720dp smallest width are applied ONLY when the Rejoiner starts!
       if (!_appliedDisplaySetup) {
         _appliedDisplaySetup = true;
         unawaited(() async {
           try {
             await ClonerBridge.grantRootPermissions();
-            await ClonerBridge.ensureLandscape720Dp();
           } catch (_) {}
         }());
       }

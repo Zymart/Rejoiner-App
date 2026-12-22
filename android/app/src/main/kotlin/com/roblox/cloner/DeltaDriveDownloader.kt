@@ -162,12 +162,9 @@ object DeltaDriveDownloader {
             }
 
             val targetDir = if (allowPublicMove) {
-                val publicDl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                if (publicDl != null && (publicDl.exists() || publicDl.mkdirs()) && publicDl.canWrite()) {
-                    publicDl
-                } else {
-                    File(ctx.filesDir, "delta_downloads").apply { mkdirs() }
-                }
+                // Always download into app-private storage first so cloning & ZipFile never hit
+                // Android 11+ scoped-storage / Seaphone FUSE `Permission denied` errors!
+                File(ctx.filesDir, "delta_downloads").apply { mkdirs() }
             } else {
                 File(ctx.filesDir, "relife_updates").apply { mkdirs() }
             }
@@ -260,15 +257,9 @@ object DeltaDriveDownloader {
             val renamed = hdrPartFile.renameTo(hdrOutFile)
             var outFile = if (renamed) hdrOutFile else hdrPartFile
 
-            if (allowPublicMove && !outFile.absolutePath.startsWith("/storage/emulated/0/") && RobloxInspector.isRootAvailable()) {
-                val pubDest = "/storage/emulated/0/Download/${outFile.name}"
-                RobloxInspector.execRoot("mkdir -p /storage/emulated/0/Download && cp '${outFile.absolutePath}' '$pubDest' && chmod 666 '$pubDest'")
-                val pubF = File(pubDest)
-                if (pubF.exists() && pubF.length() == outFile.length()) {
-                    outFile.delete()
-                    outFile = pubF
-                }
-            }
+            // Keep `outFile` in app-private storage so `ApkClonerEngine` always has direct read
+            // access on Seaphone / Redfinger / Android 11+ without scoped-storage Permission denied.
+            // (If cleanupTempAndSourceApks runs after cloning, it deletes this private copy cleanly.)
 
             val parsedVer = readApkVersion(ctx, outFile.absolutePath)
                 .ifBlank { probe.version }
