@@ -110,41 +110,52 @@ object DeltaKeyHelper {
             val tapX = (bounds.left + (w * 0.855f)).toInt()
             val tapY = (bounds.top + (h * 0.56f)).toInt()
 
-            // Clear old logcat markers isn't needed; capture pre-tap timestamp/clipboard snapshot
+            // Capture pre-tap clipboard snapshot & timestamp marker
             val beforeClip = readClipboardUrl(ctx)
             RobloxInspector.execRoot("input tap $tapX $tapY", timeoutSec = 5L)
 
-            // Wait for Delta to copy its official key-claim URL (and/or launch browser)
-            Thread.sleep(1000L)
+            // Wait and actively poll up to ~4.5s for Delta's key URL via browser intent, logcat, or clipboard
+            var capturedUrl = ""
+            for (poll in 1..6) {
+                Thread.sleep(if (poll == 1) 1200L else 650L)
+                val fromIntent = readBrowserIntentUrl()
+                if (fromIntent.isNotBlank()) {
+                    capturedUrl = fromIntent
+                    break
+                }
+                val fromClipNow = readClipboardUrl(ctx)
+                if (fromClipNow.isNotBlank() && fromClipNow != beforeClip) {
+                    capturedUrl = fromClipNow
+                    break
+                }
+            }
 
-            // 1) Before killing Chrome, check if Delta fired a browser VIEW intent with the URL
-            val intentUrl = readBrowserIntentUrl()
-
-            // 2) Immediately stop Chrome / default browser so it NEVER stays open lagging the device
+            // Immediately stop Chrome / default browser so it NEVER stays open lagging the device
             killBrowsers(ctx)
 
-            // 3) Bring ReLife Console to the FOREGROUND FIRST so Android 10+ allows reading ClipboardManager!
+            // Bring ReLife Console to the FOREGROUND FIRST so Android 10+ allows reading ClipboardManager!
             RobloxInspector.execRoot(
                 "am start -n '${ctx.packageName}/.MainActivity' --activity-reorder-to-front >/dev/null 2>&1",
                 timeoutSec = 6L
             )
 
-            // 4) Retry clipboard read after ReLife gains window focus (Android 10-14 restriction)
+            // Retry clipboard read after ReLife gains window focus (Android 10-14 restriction)
             var copiedUrl = ""
-            for (attempt in 1..6) {
-                Thread.sleep(if (attempt == 1) 450L else 350L)
-                val clip = readClipboardUrl(ctx)
-                if (clip.isNotBlank() && clip != beforeClip) {
-                    copiedUrl = clip
-                    break
-                }
-                if (attempt == 6 && clip.isNotBlank()) {
-                    copiedUrl = clip
+            if (capturedUrl.isBlank()) {
+                for (attempt in 1..6) {
+                    Thread.sleep(if (attempt == 1) 450L else 400L)
+                    val clip = readClipboardUrl(ctx)
+                    if (clip.isNotBlank() && clip != beforeClip) {
+                        copiedUrl = clip
+                        break
+                    }
+                    if (attempt == 6 && clip.isNotBlank()) {
+                        copiedUrl = clip
+                    }
                 }
             }
 
-            // Prefer newly copied clipboard URL, fall back to captured browser intent URL
-            val finalUrl = copiedUrl.ifBlank { intentUrl }
+            val finalUrl = capturedUrl.ifBlank { copiedUrl }.ifBlank { readBrowserIntentUrl() }
 
             // Notify Dashboard Notifications tab + Client Discord Webhook
             reportDeltaKeyNeededToDashboard(ctx, label, username, finalUrl)
@@ -228,8 +239,8 @@ object DeltaKeyHelper {
 
         // 2. Root fallback for Android 10+ background clipboard restrictions
         if (RobloxInspector.isRootAvailable()) {
-            val dump = RobloxInspector.execRoot("dumpsys clipboard 2>/dev/null | head -n 60", timeoutSec = 4L)
-            extractHttpUrl(dump)?.let { return it }
+            val dump = RobloxInspector.execRoot("dumpsys clipboard 2>/dev/null | head -n 200", timeoutSec = 5L)
+            extractKeyUrl(dump)?.let { return it }
         }
         return ""
     }
@@ -237,20 +248,47 @@ object DeltaKeyHelper {
     private fun readBrowserIntentUrl(): String {
         if (!RobloxInspector.isRootAvailable()) return ""
         val dump = RobloxInspector.execRoot(
-            "dumpsys activity activities 2>/dev/null | grep -iE 'dat=https?://' | head -n 10; " +
-                "logcat -d -t 80 2>/dev/null | grep -iE 'platoboost|platorelay|luarmor|deltaexploits|dat=https?://' | tail -n 15",
-            timeoutSec = 5L
+            "dumpsys activity activities 2>/dev/null | grep -iE 'dat=https?://' | head -n 25; " +
+                "dumpsys activity intents 2>/dev/null | grep -iE 'dat=https?://' | head -n 25; " +
+                "logcat -d -t 600 2>/dev/null | grep -iE 'platoboost|platorelay|auth\\.plato|gateway\\.plato|luarmor|deltaexploits|work\\.ink|loot-link|lootdest|linkvertise|dat=https?://' | tail -n 30",
+            timeoutSec = 6L
         )
         return extractKeyUrl(dump).orEmpty()
     }
 
     private fun extractKeyUrl(raw: String): String? {
         if (raw.isBlank()) return null
-        val urls = Regex("""https?://[^\s"'<>)\],]+""").findAll(raw).map { it.value.trim() }.toList()
-        return urls.firstOrNull { u ->
+        val junk = listOf(
+            "googleapis.com", "gstatic.com", "google.com", "youtube.com",
+            "roblox.com", "rbxcdn.com", "github.com", "relife-app.netlify.app",
+            "discord.com", "discordapp.com", "android.com", "w3.org",
+            "example.com", "schema.org", "cloudflare.com", "mozilla.org"
+        )
+        val urls = Regex("""https?://[^\s"'<>)\],\\]+""")
+            .findAll(raw)
+            .map { it.value.trim().trimEnd('.', ';', ',') }
+            .filter { u ->
+                val lo = u.lowercase()
+                lo.length >= 16 && junk.none { lo.contains(it) }
+            }
+            .toList()
+        if (urls.isEmpty()) return null
+
+        val keyMatch = urls.lastOrNull { u ->
             val lo = u.lowercase()
-            lo.contains("platoboost") || lo.contains("platorelay") || lo.contains("delta") || lo.contains("key") || lo.contains("luarmor") || lo.contains("linkvertise")
-        } ?: urls.firstOrNull()
+            lo.contains("platoboost") ||
+                lo.contains("platorelay") ||
+                lo.contains("plato") ||
+                lo.contains("deltaexploits") ||
+                lo.contains("luarmor") ||
+                lo.contains("linkvertise") ||
+                lo.contains("work.ink") ||
+                lo.contains("loot-link") ||
+                lo.contains("lootdest") ||
+                lo.contains("get_key") ||
+                lo.contains("key=")
+        }
+        return keyMatch
     }
 
     private fun extractHttpUrl(raw: String): String? = extractKeyUrl(raw)
