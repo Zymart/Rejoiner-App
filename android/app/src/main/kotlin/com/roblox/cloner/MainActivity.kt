@@ -104,8 +104,9 @@ class MainActivity : FlutterActivity() {
 
             "cleanupTempApks" -> {
                 val sourcePath = call.argument<String>("sourcePath")
+                val deleteStaged = call.argument<Boolean>("deleteStagedOutputs") ?: true
                 ioExec.execute {
-                    val ok = ApkClonerEngine.cleanupTempAndSourceApks(this, sourcePath)
+                    val ok = ApkClonerEngine.cleanupTempAndSourceApks(this, sourcePath, deleteStaged)
                     mainHandler.post { result.success(ok) }
                 }
             }

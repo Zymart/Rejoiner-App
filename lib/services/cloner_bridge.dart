@@ -82,10 +82,16 @@ class ClonerBridge {
   static Future<void> requestAllFilesPermission() async =>
       _method.invokeMethod('requestAllFilesPermission');
 
-  static Future<bool> cleanupTempApks({String? sourcePath}) async =>
+  static Future<bool> cleanupTempApks({
+    String? sourcePath,
+    bool deleteStagedOutputs = true,
+  }) async =>
       (await _method.invokeMethod<bool>(
         'cleanupTempApks',
-        {if (sourcePath != null && sourcePath.trim().isNotEmpty) 'sourcePath': sourcePath.trim()},
+        {
+          if (sourcePath != null && sourcePath.trim().isNotEmpty) 'sourcePath': sourcePath.trim(),
+          'deleteStagedOutputs': deleteStagedOutputs,
+        },
       )) == true;
 
   static Future<bool> ensureLandscape720Dp() async =>

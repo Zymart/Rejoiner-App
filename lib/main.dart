@@ -717,6 +717,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     });
 
     int okCount = 0;
+    int rootOkCount = 0;
+    bool anySystemInstaller = false;
     String lastErr = '';
     try {
       for (int i = 0; i < targetPkgs.length; i++) {
@@ -763,12 +765,20 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
             autoInstall: true,
           ),
         );
-        if (res.ok) okCount++; else lastErr = res.message;
+        if (res.ok) {
+          okCount++;
+          if (res.installedViaRoot) rootOkCount++;
+          if (res.launchedSystemInstaller) anySystemInstaller = true;
+        } else {
+          lastErr = res.message;
+        }
       }
     } finally {
       if (okCount > 0) {
+        final safeToDelete = !anySystemInstaller && rootOkCount == okCount;
         await ClonerBridge.cleanupTempApks(
-          sourcePath: apk.sourceType == 'file' ? apk.sourceValue : null,
+          sourcePath: safeToDelete && apk.sourceType == 'file' ? apk.sourceValue : null,
+          deleteStagedOutputs: safeToDelete,
         );
       }
       await sub.cancel();
@@ -821,6 +831,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     });
 
     int okCount = 0;
+    int rootOkCount = 0;
+    bool anySystemInstaller = false;
     String lastErr = '';
     try {
       for (int i = 0; i < slotsToBuild.length; i++) {
@@ -855,6 +867,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
 
         if (res.ok) {
           okCount++;
+          if (res.installedViaRoot) rootOkCount++;
+          if (res.launchedSystemInstaller) anySystemInstaller = true;
           // Refresh installed list immediately after each slot succeeds
           if (mounted) {
             try {
@@ -870,8 +884,10 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       lastErr = '$e';
     } finally {
       if (okCount > 0) {
+        final safeToDelete = !anySystemInstaller && rootOkCount == okCount;
         await ClonerBridge.cleanupTempApks(
-          sourcePath: app.sourceType == 'file' ? app.sourceValue : null,
+          sourcePath: safeToDelete && app.sourceType == 'file' ? app.sourceValue : null,
+          deleteStagedOutputs: safeToDelete,
         );
       }
       await sub.cancel();

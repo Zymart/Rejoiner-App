@@ -78,9 +78,15 @@ object ApkClonerEngine {
 
     /**
      * Frees temporary/downloaded source APKs and leftover staging APKs after a successful clone or
-     * update batch. Never touches installed apps under /data/app/ or /system/.
+     * update batch. When `deleteStagedOutputs` is false (e.g. Android System Installer UI is still
+     * open reading the signed APK), `filesDir/cloned_apks/` and the source APK are preserved so
+     * PackageInstaller never fails with a parse error!
      */
-    fun cleanupTempAndSourceApks(ctx: Context, sourcePath: String?): Boolean {
+    fun cleanupTempAndSourceApks(
+        ctx: Context,
+        sourcePath: String?,
+        deleteStagedOutputs: Boolean = true
+    ): Boolean {
         var deletedAny = false
         runCatching {
             val workDir = File(ctx.cacheDir, "cloner_work")
@@ -91,6 +97,7 @@ object ApkClonerEngine {
                     }
                 }
             }
+            if (!deleteStagedOutputs) return@runCatching
             val outDir = File(ctx.filesDir, "cloned_apks")
             if (outDir.exists()) {
                 outDir.listFiles()?.forEach { f ->
@@ -290,7 +297,10 @@ object ApkClonerEngine {
                             "cat '${outApkFile.absolutePath}' > '$tmpStage' 2>/dev/null || cp -f '${outApkFile.absolutePath}' '$tmpStage' 2>/dev/null; " +
                             "chmod 644 '$tmpStage' 2>/dev/null; " +
                             "chcon u:object_r:shell_data_file:s0 '$tmpStage' 2>/dev/null; " +
-                            "if [ ! -s '$tmpStage' ]; then echo 'STAGE_FAIL'; else " +
+                            "sync; " +
+                            "sz=\$(stat -c %s '$tmpStage' 2>/dev/null || echo 0); " +
+                            "if [ ! -s '$tmpStage' ]; then echo 'STAGE_FAIL'; " +
+                            "elif [ \"\$sz\" != \"$apkSize\" ]; then echo \"STAGE_TRUNCATED:\$sz/$apkSize (low storage?)\"; else " +
                             "out=\$(pm install -r -g '$tmpStage' 2>&1); " +
                             "case \"\$out\" in *Success*) echo \"\$out\";; *) " +
                             "out2=\$(pm install -r '$tmpStage' 2>&1); " +
