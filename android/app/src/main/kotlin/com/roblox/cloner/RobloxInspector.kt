@@ -49,10 +49,21 @@ object RobloxInspector {
             if (bin.startsWith("/") && !File(bin).exists()) continue
             val ok = runCatching {
                 val p = ProcessBuilder(bin, "-c", "id").redirectErrorStream(true).start()
-                val out = p.inputStream.bufferedReader().readText()
-                val done = p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+                val sb = StringBuilder()
+                val reader = Thread {
+                    runCatching {
+                        p.inputStream.bufferedReader().useLines { lines ->
+                            lines.forEach { sb.append(it).append('\n') }
+                        }
+                    }
+                }.apply {
+                    isDaemon = true
+                    start()
+                }
+                val done = p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)
                 if (!done) p.destroyForcibly()
-                done && out.contains("uid=0")
+                reader.join(500L)
+                done && sb.toString().contains("uid=0")
             }.getOrDefault(false)
             if (ok) {
                 rootSuBinary = bin

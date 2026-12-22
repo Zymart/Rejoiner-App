@@ -244,10 +244,15 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         return;
       }
 
-      // Immediately force Landscape + 720dp smallest width once logged in & open (no need to start rejoiner first!)
+      // Auto-request/verify root permissions & auto-apply Landscape + 720dp once logged in & open!
       if (!_appliedDisplaySetup) {
         _appliedDisplaySetup = true;
-        unawaited(ClonerBridge.ensureLandscape720Dp().catchError((_) => false));
+        unawaited(() async {
+          try {
+            await ClonerBridge.grantRootPermissions();
+            await ClonerBridge.ensureLandscape720Dp();
+          } catch (_) {}
+        }());
       }
 
       final results = await Future.wait([
@@ -1076,8 +1081,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
                   },
                   child: Center(
                     child: CyberTag(
-                      text: r.root ? 'ROOT SU' : (r.overlay ? 'READY' : 'ALLOW OVERLAY'),
-                      color: r.root ? CyberColors.emerald : (r.overlay ? CyberColors.cyan : CyberColors.amber),
+                      text: r.root ? 'ROOT SU' : (r.overlay ? 'NO ROOT' : 'ALLOW OVERLAY'),
+                      color: r.root ? CyberColors.emerald : CyberColors.amber,
                     ),
                   ),
                 ),
