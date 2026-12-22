@@ -479,7 +479,10 @@ object RejoinerEngine {
             val currentSw = (shortSide * 160f) / currentDpi
             val targetDpi = Math.round((shortSide * 160f) / 720f).coerceIn(120, 640)
             if (kotlin.math.abs(currentSw - 720f) > 4f && targetDpi != currentDpi) {
-                cmds.add("(wm density $targetDpi || cmd window density $targetDpi) >/dev/null 2>&1 || true")
+                cmds.add("wm density $targetDpi >/dev/null 2>&1 || true")
+                cmds.add("cmd window density $targetDpi >/dev/null 2>&1 || true")
+                cmds.add("settings put secure display_density_forced $targetDpi >/dev/null 2>&1 || true")
+                cmds.add("settings put global display_density_forced $targetDpi >/dev/null 2>&1 || true")
                 displayChanged = true
             }
         }

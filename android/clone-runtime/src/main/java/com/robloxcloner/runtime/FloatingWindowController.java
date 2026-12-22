@@ -416,11 +416,44 @@ public final class FloatingWindowController implements Application.ActivityLifec
         return Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(app);
     }
 
+    private void applyVirtual720DpIfNeeded(final Activity act) {
+        if (act == null || screenW <= 0 || screenH <= 0) return;
+        try {
+            int shortPx = Math.min(screenW, screenH);
+            int sysDpi = app.getResources().getDisplayMetrics().densityDpi;
+            if (sysDpi <= 0) return;
+            float curSwDp = (shortPx * 160f) / sysDpi;
+            // Only activate when the device locks Smallest Width under 650dp (e.g. Seaphone 411dp)
+            if (curSwDp >= 650f) return;
+
+            int targetDpi = Math.max(120, Math.min(640, Math.round((shortPx * 160f) / 720f)));
+            float targetDensity = targetDpi / 160f;
+            int wDp = Math.max(320, Math.round(screenW / targetDensity));
+            int hDp = Math.max(320, Math.round(screenH / targetDensity));
+
+            android.content.res.Resources res = act.getResources();
+            android.util.DisplayMetrics dm = res.getDisplayMetrics();
+            if (dm.densityDpi == targetDpi && res.getConfiguration().smallestScreenWidthDp == 720) return;
+            Configuration cfg = res.getConfiguration();
+            float fontScale = cfg.fontScale > 0f ? cfg.fontScale : 1f;
+            dm.density = targetDensity;
+            dm.scaledDensity = targetDensity * fontScale;
+            dm.densityDpi = targetDpi;
+            cfg.densityDpi = targetDpi;
+            cfg.smallestScreenWidthDp = 720;
+            cfg.screenWidthDp = wDp;
+            cfg.screenHeightDp = hDp;
+            res.updateConfiguration(cfg, dm);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void applyWindowBounds(final Activity act) {
         if (act == null || !CloneBootstrapProvider.floatingEnabled || isApplyingWindow) return;
         isApplyingWindow = true;
         try {
             refreshLiveScreenSize();
+            applyVirtual720DpIfNeeded(act);
             currentRect = clampRect(currentRect);
 
             final Window win = act.getWindow();
