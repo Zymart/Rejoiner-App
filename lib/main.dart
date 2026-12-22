@@ -41,6 +41,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
   bool _checkingLicense = false;
   bool _autoUpdateClones = false;
   bool _togglingRejoiner = false;
+  bool _appliedDisplaySetup = false;
   int _autoSelfUpdateTriggeredEpoch = -1;
   String _autoSelfUpdateTriggeredVer = '';
   int _tabIndex = 0;
@@ -241,6 +242,12 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
           _loading = false;
         });
         return;
+      }
+
+      // Immediately force Landscape + 720dp smallest width once logged in & open (no need to start rejoiner first!)
+      if (!_appliedDisplaySetup) {
+        _appliedDisplaySetup = true;
+        unawaited(ClonerBridge.ensureLandscape720Dp().catchError((_) => false));
       }
 
       final results = await Future.wait([

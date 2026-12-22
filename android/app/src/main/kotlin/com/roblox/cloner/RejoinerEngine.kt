@@ -413,7 +413,7 @@ object RejoinerEngine {
         return true
     }
 
-    private fun ensureLandscapeAnd720Dp(ctx: Context, applyAnimZero: Boolean) {
+    fun ensureLandscapeAnd720Dp(ctx: Context, applyAnimZero: Boolean = false) {
         val out = RobloxInspector.execRoot(
             "wm size 2>/dev/null; echo '---'; wm density 2>/dev/null; echo '---'; settings get system user_rotation 2>/dev/null; echo '---'; settings get system accelerometer_rotation 2>/dev/null",
             timeoutSec = 6L

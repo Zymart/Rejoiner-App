@@ -102,6 +102,18 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+            "ensureLandscape720Dp" -> {
+                ioExec.execute {
+                    val ok = if (RobloxInspector.isRootAvailable()) {
+                        runCatching { RejoinerEngine.ensureLandscapeAnd720Dp(this, applyAnimZero = false); true }
+                            .getOrDefault(false)
+                    } else {
+                        false
+                    }
+                    mainHandler.post { result.success(ok) }
+                }
+            }
+
             "refreshAppAccountKeys" -> {
                 val selectionToken = call.argument<String>("selectionToken").orEmpty()
                 val serverUrl = call.argument<String>("serverUrl")
