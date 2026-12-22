@@ -315,8 +315,9 @@ object ApkClonerEngine {
                             val tileBounds = RobloxInspector.computeSlotBounds(ctx, req.tileIndex, req.tileTotal, forceLandscape = true)
                             RobloxInspector.writeCloneFloatingBounds(req.targetPkg, tileBounds, m.width, m.height)
                         }
-                        // Free 170MB+ staging APK immediately after successful silent root install
+                        // Give PackageManager a brief moment to settle before a back-to-back clone install
                         outApkFile.delete()
+                        Thread.sleep(1500L)
                     } else {
                         // Root device: NEVER pop up Android's unknown-sources dialog! Surface exact terminal output.
                         rootInstallError = installOut.ifBlank { "Root pm install timed out or returned empty output" }

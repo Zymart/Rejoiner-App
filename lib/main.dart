@@ -855,10 +855,19 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
 
         if (res.ok) {
           okCount++;
+          // Refresh installed list immediately after each slot succeeds
+          if (mounted) {
+            try {
+              final updated = await ClonerBridge.listInstalledClones();
+              if (mounted) setState(() => _clones = updated);
+            } catch (_) {}
+          }
         } else {
-          lastErr = res.message;
+          lastErr = res.message.isNotEmpty ? res.message : 'Unknown error on slot $slotNum';
         }
       }
+    } catch (e) {
+      lastErr = '$e';
     } finally {
       if (okCount > 0) {
         await ClonerBridge.cleanupTempApks(
@@ -869,20 +878,23 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     }
 
     if (!mounted) return;
+    final partialFail = okCount < slotsToBuild.length;
     setState(() {
       _cloning = false;
       _cloneDone = slotsToBuild.length;
       _stepPercent = 100;
-      _statusText = okCount == slotsToBuild.length
+      _statusText = !partialFail
           ? 'Done! Cloned $okCount/${slotsToBuild.length} app(s).'
           : 'Cloned $okCount/${slotsToBuild.length}. Error: $lastErr';
     });
 
     _snack(
-      okCount > 0
+      !partialFail
           ? 'Cloned $okCount/${slotsToBuild.length} slot(s)!'
-          : 'Clone failed: $lastErr',
-      error: okCount == 0,
+          : okCount > 0
+              ? 'Cloned $okCount/${slotsToBuild.length} — Error: $lastErr'
+              : 'Clone failed: $lastErr',
+      error: partialFail,
     );
     _refresh();
   }
