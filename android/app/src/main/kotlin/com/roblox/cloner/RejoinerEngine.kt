@@ -192,6 +192,7 @@ object RejoinerEngine {
     private val running = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
     private val pendingInitialPurge = AtomicBoolean(false)
+    private val pendingDisplaySetup = AtomicBoolean(false)
     private val purgingNow = AtomicBoolean(false)
     private val slotStates = ConcurrentHashMap<String, SlotRuntime>()
     private val avatarUrlCache = ConcurrentHashMap<Long, String>()
@@ -329,6 +330,7 @@ object RejoinerEngine {
         val cfg = loadConfig(appCtx)
         paused.set(false)
         pendingInitialPurge.set(true)
+        pendingDisplaySetup.set(true)
         lastGlobalLaunchMs = 0L
         DeltaCrashWatcher.markBaseline()
         slotStates.values.forEach {
@@ -382,6 +384,7 @@ object RejoinerEngine {
             if (!skipPurge && !restoreFromSaved) {
                 DeltaCrashWatcher.markBaseline()
                 pendingInitialPurge.set(true)
+        pendingDisplaySetup.set(true)
                 slotStates.values.forEach {
                     it.lastLaunchMs = 0L
                     it.lastPid = 0
@@ -394,6 +397,7 @@ object RejoinerEngine {
             } else {
                 DeltaCrashWatcher.markBaseline()
                 pendingInitialPurge.set(false)
+        pendingDisplaySetup.set(false)
             }
         }
         persistRuntimeState(appCtx)
@@ -403,18 +407,9 @@ object RejoinerEngine {
         }
         MainActivity.syncRejoinerOrientation(true)
         RejoinerOverlayController.showOrUpdate(appCtx, paused.get())
-        if (RobloxInspector.isRootAvailable()) {
-            // Ensure system is LOCKED to LANDSCAPE and Developer Options "Smallest width" is 720dp
-            // BEFORE launching or tiling any Roblox clones!
-            runCatching { ensureLandscapeAnd720Dp(appCtx, cfg.fpsOptimization) }
-        }
-        // Wait briefly for display metrics to report landscape before first tile computation
-        val rotDeadline = System.currentTimeMillis() + 1400L
-        while (System.currentTimeMillis() < rotDeadline) {
-            val dm = appCtx.resources.displayMetrics
-            if (dm.widthPixels >= dm.heightPixels) break
-            runCatching { Thread.sleep(150L) }
-        }
+        // Run root display lock + 720dp on the background scheduler thread (never block UI thread
+        // in RejoinerService.onStartCommand, which delays MainActivity.requestedOrientation!).
+        pendingDisplaySetup.set(true)
         restartSchedulerLoop(appCtx, cfg)
         if (!restoreFromSaved) {
             sendWebhookAsync(cfg, "🟢 **ReLife Auto-Rejoiner Started** — Monitoring clones every ${cfg.checkIntervalSec}s (stagger ${cfg.staggerDelaySec}s).")
@@ -423,9 +418,13 @@ object RejoinerEngine {
     }
 
     fun ensureLandscapeAnd720Dp(ctx: Context, applyAnimZero: Boolean = false) {
+        val pathPrefix = "export PATH=/system/bin:/system/xbin:/vendor/bin:/product/bin:/sbin:\$PATH; "
         val out = RobloxInspector.execRoot(
-            "wm size 2>/dev/null; echo '---'; wm density 2>/dev/null; echo '---'; settings get system user_rotation 2>/dev/null; echo '---'; settings get system accelerometer_rotation 2>/dev/null",
-            timeoutSec = 6L
+            pathPrefix +
+                "wm size 2>/dev/null; echo '---'; wm density 2>/dev/null; echo '---'; " +
+                "settings get system user_rotation 2>/dev/null; echo '---'; " +
+                "settings get system accelerometer_rotation 2>/dev/null",
+            timeoutSec = 15L
         )
         val parts = out.split("---")
         val sizeText = parts.getOrNull(0).orEmpty()
@@ -433,24 +432,41 @@ object RejoinerEngine {
         val curRot = parts.getOrNull(2)?.trim()?.toIntOrNull() ?: -1
         val curAccel = parts.getOrNull(3)?.trim()?.toIntOrNull() ?: -1
 
-        // Prefer Override size/density if present, else Physical
+        // Prefer Override size/density if present, else Physical, else Android DisplayMetrics fallback
         val sizeMatch = Regex("""Override size:\s*(\d+)x(\d+)""").find(sizeText)
             ?: Regex("""Physical size:\s*(\d+)x(\d+)""").find(sizeText)
         val dpiMatch = Regex("""Override density:\s*(\d+)""").find(densityText)
             ?: Regex("""Physical density:\s*(\d+)""").find(densityText)
 
-        val w = sizeMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        val h = sizeMatch?.groupValues?.get(2)?.toIntOrNull() ?: 0
-        val currentDpi = dpiMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val dm = ctx.resources.displayMetrics
+        val wmFallback = ctx.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
+        val realPt = android.graphics.Point()
+        if (wmFallback != null) {
+            @Suppress("DEPRECATION")
+            runCatching { wmFallback.defaultDisplay.getRealSize(realPt) }
+        }
+
+        val w = sizeMatch?.groupValues?.get(1)?.toIntOrNull()
+            ?: (if (realPt.x > 0) realPt.x else dm.widthPixels)
+        val h = sizeMatch?.groupValues?.get(2)?.toIntOrNull()
+            ?: (if (realPt.y > 0) realPt.y else dm.heightPixels)
+        val currentDpi = dpiMatch?.groupValues?.get(1)?.toIntOrNull()
+            ?: dm.densityDpi
 
         val cmds = mutableListOf<String>()
         var displayChanged = false
 
-        // 1) Force system LANDSCAPE (Android 8–15 safe: disable auto-rotate & lock rotation = 1 [90 deg])
-        if (curAccel != 0 || (curRot != 1 && curRot != 3)) {
-            cmds.add("settings put system accelerometer_rotation 0 >/dev/null 2>&1")
-            cmds.add("settings put system user_rotation 1 >/dev/null 2>&1")
-            cmds.add("(wm set-user-rotation lock 1 || cmd window user-rotation lock 1) >/dev/null 2>&1")
+        // 1) Force system LANDSCAPE across Android 8–15 (Seaphone, Redfinger, VSPhone, LDCloud, UGPhone)
+        val livePortrait = (if (realPt.x > 0 && realPt.y > 0) realPt.x < realPt.y else dm.widthPixels < dm.heightPixels)
+        if (livePortrait || curAccel != 0 || (curRot != 1 && curRot != 3)) {
+            cmds.add("wm fixed-to-user-rotation disabled >/dev/null 2>&1 || true")
+            cmds.add("cmd window fixed-to-user-rotation disabled >/dev/null 2>&1 || true")
+            cmds.add("cmd window set-ignore-orientation-request false >/dev/null 2>&1 || true")
+            cmds.add("settings put system accelerometer_rotation 0 >/dev/null 2>&1 || true")
+            cmds.add("settings put system user_rotation 1 >/dev/null 2>&1 || true")
+            cmds.add("wm set-user-rotation lock 1 >/dev/null 2>&1 || true")
+            cmds.add("cmd window user-rotation lock 1 >/dev/null 2>&1 || true")
+            cmds.add("wm user-rotation lock 1 >/dev/null 2>&1 || true")
             displayChanged = true
         }
 
@@ -460,21 +476,26 @@ object RejoinerEngine {
             val currentSw = (shortSide * 160f) / currentDpi
             val targetDpi = Math.round((shortSide * 160f) / 720f).coerceIn(120, 640)
             if (kotlin.math.abs(currentSw - 720f) > 4f && targetDpi != currentDpi) {
-                cmds.add("wm density $targetDpi >/dev/null 2>&1")
+                cmds.add("(wm density $targetDpi || cmd window density $targetDpi) >/dev/null 2>&1 || true")
                 displayChanged = true
             }
         }
 
         if (applyAnimZero) {
-            cmds.add("settings put global window_animation_scale 0 >/dev/null 2>&1")
-            cmds.add("settings put global transition_animation_scale 0 >/dev/null 2>&1")
-            cmds.add("settings put global animator_duration_scale 0 >/dev/null 2>&1")
+            cmds.add("settings put global window_animation_scale 0 >/dev/null 2>&1 || true")
+            cmds.add("settings put global transition_animation_scale 0 >/dev/null 2>&1 || true")
+            cmds.add("settings put global animator_duration_scale 0 >/dev/null 2>&1 || true")
         }
 
         if (cmds.isNotEmpty()) {
-            RobloxInspector.execRoot(cmds.joinToString("; "), timeoutSec = 8L)
+            RobloxInspector.execRoot(pathPrefix + cmds.joinToString("; "), timeoutSec = 15L)
             if (displayChanged) {
-                Thread.sleep(900L)
+                val rotDeadline = System.currentTimeMillis() + 1800L
+                while (System.currentTimeMillis() < rotDeadline) {
+                    val curDm = ctx.resources.displayMetrics
+                    if (curDm.widthPixels >= curDm.heightPixels) break
+                    runCatching { Thread.sleep(150L) }
+                }
             }
         }
     }
@@ -510,6 +531,7 @@ object RejoinerEngine {
         running.set(false)
         paused.set(false)
         pendingInitialPurge.set(false)
+        pendingDisplaySetup.set(false)
         scheduler?.shutdownNow()
         scheduler = null
         slotStates.values.forEach {
@@ -547,6 +569,11 @@ object RejoinerEngine {
     private fun monitorTick(ctx: Context) {
         val cfg = loadConfig(ctx)
         val root = RobloxInspector.isRootAvailable()
+        if (pendingDisplaySetup.getAndSet(false) && root) {
+            MainActivity.syncRejoinerOrientation(true)
+            runCatching { ensureLandscapeAnd720Dp(ctx, cfg.fpsOptimization) }
+        }
+
         if (pendingInitialPurge.getAndSet(false) && root) {
             purgingNow.set(true)
             try {
