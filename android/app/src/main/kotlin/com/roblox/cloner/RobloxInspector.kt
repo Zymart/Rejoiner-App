@@ -519,7 +519,7 @@ object RobloxInspector {
         val density = m.density
         val liveW = m.width
         val liveH = m.height
-        val headerH = max(26, (32f * density).roundToInt())
+        val headerH = max(24, min((liveH * 0.068f).roundToInt(), (30f * density).roundToInt()))
         val minW = max(180, (160f * density).roundToInt())
         val minH = max(110, (105f * density).roundToInt())
 

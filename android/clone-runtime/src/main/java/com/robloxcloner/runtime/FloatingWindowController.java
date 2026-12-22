@@ -272,8 +272,10 @@ public final class FloatingWindowController implements Application.ActivityLifec
             int b = p.getInt("app_cloner_current_window_bottom", screenH - navBarH - 8);
             int w = r - l;
             int h = b - t;
-            // Reject stale portrait-shaped tile on a landscape screen if screen size metadata wasn't present
-            boolean isBadAspect = (savedW <= 0 && screenW >= screenH && CloneBootstrapProvider.tileTotal >= 2 && h > w * 1.15f);
+            // Always reject stale skinny/portrait-shaped tiles on a landscape screen (even if savedW > 0!)
+            int availW = Math.max(minWinW, usableRight() - usableLeft());
+            boolean isBadAspect = (screenW >= screenH && CloneBootstrapProvider.tileTotal >= 2
+                    && (h > w * 1.15f || (CloneBootstrapProvider.tileTotal <= 4 && w < availW * 0.30f)));
             if (!isBadAspect && w >= minWinW && h >= minWinH) {
                 currentRect = clampRect(new Rect(l, t, r, b));
             }
@@ -312,7 +314,16 @@ public final class FloatingWindowController implements Application.ActivityLifec
         int t = p.getInt("app_cloner_current_window_top", currentRect.top);
         int r = p.getInt("app_cloner_current_window_right", currentRect.right);
         int b = p.getInt("app_cloner_current_window_bottom", currentRect.bottom);
-        if ((r - l) >= minWinW && (b - t) >= minWinH) {
+        int w = r - l;
+        int h = b - t;
+        int availW = Math.max(minWinW, usableRight() - usableLeft());
+        boolean isBadAspect = (screenW >= screenH && CloneBootstrapProvider.tileTotal >= 2
+                && (h > w * 1.15f || (CloneBootstrapProvider.tileTotal <= 4 && w < availW * 0.30f)));
+        if (isBadAspect) {
+            currentRect = computeDefaultFloatingTile();
+            originalRect = new Rect(currentRect);
+            saveBoundsToPrefs(currentRect, originalRect);
+        } else if (w >= minWinW && h >= minWinH) {
             currentRect = clampRect(new Rect(l, t, r, b));
         }
     }
@@ -416,13 +427,17 @@ public final class FloatingWindowController implements Application.ActivityLifec
         return Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(app);
     }
 
+    private int initialSysDpi = 0;
+
     private void applyVirtual720DpIfNeeded(final Activity act) {
         if (act == null || screenW <= 0 || screenH <= 0) return;
         try {
             int shortPx = Math.min(screenW, screenH);
-            int sysDpi = app.getResources().getDisplayMetrics().densityDpi;
-            if (sysDpi <= 0) return;
-            float curSwDp = (shortPx * 160f) / sysDpi;
+            if (initialSysDpi <= 0) {
+                initialSysDpi = app.getResources().getDisplayMetrics().densityDpi;
+            }
+            if (initialSysDpi <= 0) return;
+            float curSwDp = (shortPx * 160f) / initialSysDpi;
             // Only activate when the device locks Smallest Width under 650dp (e.g. Seaphone 411dp)
             if (curSwDp >= 650f) return;
 
@@ -431,19 +446,26 @@ public final class FloatingWindowController implements Application.ActivityLifec
             int wDp = Math.max(320, Math.round(screenW / targetDensity));
             int hDp = Math.max(320, Math.round(screenH / targetDensity));
 
-            android.content.res.Resources res = act.getResources();
-            android.util.DisplayMetrics dm = res.getDisplayMetrics();
-            if (dm.densityDpi == targetDpi && res.getConfiguration().smallestScreenWidthDp == 720) return;
-            Configuration cfg = res.getConfiguration();
-            float fontScale = cfg.fontScale > 0f ? cfg.fontScale : 1f;
-            dm.density = targetDensity;
-            dm.scaledDensity = targetDensity * fontScale;
-            dm.densityDpi = targetDpi;
-            cfg.densityDpi = targetDpi;
-            cfg.smallestScreenWidthDp = 720;
-            cfg.screenWidthDp = wDp;
-            cfg.screenHeightDp = hDp;
-            res.updateConfiguration(cfg, dm);
+            // Update BOTH Activity and Application resources (Roblox native UI reads Application DisplayMetrics!)
+            android.content.res.Resources[] targets = new android.content.res.Resources[]{
+                    act.getResources(),
+                    app.getResources()
+            };
+            for (android.content.res.Resources res : targets) {
+                if (res == null) continue;
+                android.util.DisplayMetrics dm = res.getDisplayMetrics();
+                Configuration cfg = res.getConfiguration();
+                if (dm.densityDpi == targetDpi && cfg.smallestScreenWidthDp == 720) continue;
+                float fontScale = cfg.fontScale > 0f ? cfg.fontScale : 1f;
+                dm.density = targetDensity;
+                dm.scaledDensity = targetDensity * fontScale;
+                dm.densityDpi = targetDpi;
+                cfg.densityDpi = targetDpi;
+                cfg.smallestScreenWidthDp = 720;
+                cfg.screenWidthDp = wDp;
+                cfg.screenHeightDp = hDp;
+                res.updateConfiguration(cfg, dm);
+            }
         } catch (Throwable ignored) {
         }
     }
