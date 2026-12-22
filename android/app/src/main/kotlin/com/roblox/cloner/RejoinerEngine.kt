@@ -184,7 +184,9 @@ object RejoinerEngine {
         @Volatile var pingMs: Int = 0,
         @Volatile var sawHeartbeatForLaunch: Boolean = false,
         @Volatile var noGameStrikes: Int = 0,
-        @Volatile var noGameForceStopNext: Boolean = false
+        @Volatile var noGameForceStopNext: Boolean = false,
+        @Volatile var disconnectStrikes: Int = 0,
+        @Volatile var lastRelaunchAtMs: Long = 0L
     )
 
     private val running = AtomicBoolean(false)
@@ -513,15 +515,22 @@ object RejoinerEngine {
             sendWebhookAsync(cfg, detailMsg)
         }
 
-        val clones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx)
-        val visiblePkgs = if (root && clones.isNotEmpty()) {
-            RobloxInspector.readVisibleClonePackages(clones.map { it["pkg"].toString() })
+        val clones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx, includeBounds = false, forceMemRefresh = false)
+        val pkgList = clones.map { it["pkg"].toString() }
+        // Single lightweight batched root call reads PID + VmRSS + CPU ticks for ALL clones at once!
+        val procStats = if (root && pkgList.isNotEmpty()) {
+            RobloxInspector.readBatchProcessStats(pkgList)
+        } else {
+            emptyMap()
+        }
+        val visiblePkgs = if (root && pkgList.isNotEmpty()) {
+            RobloxInspector.readVisibleClonePackages(pkgList)
         } else null
         val now = System.currentTimeMillis()
         lastTickAtMs = now
 
         val total = clones.size.coerceAtLeast(1)
-        val activePkgs = clones.map { it["pkg"].toString() }.toSet()
+        val activePkgs = pkgList.toSet()
         slotStates.keys.retainAll(activePkgs)
 
         var launchedThisTick = false
@@ -530,13 +539,16 @@ object RejoinerEngine {
             if (!running.get()) return
             val pkg = clone["pkg"].toString()
             val label = clone["label"]?.toString() ?: pkg
-            val ramMb = (clone["ramMb"] as? Number)?.toInt() ?: 0
-            val isRunning = clone["isRunning"] == true || ramMb > 0
+            val pStat = procStats[pkg]
+            val pid = pStat?.first ?: 0
+            val ramMb = pStat?.second ?: ((clone["ramMb"] as? Number)?.toInt() ?: 0)
+            val cpuTicks = pStat?.third ?: -1L
+            val isRunning = pid > 0 || ramMb > 0
             val st = slotStates.getOrPut(pkg) { SlotRuntime() }
             val elapsedSinceLaunchSec = if (st.lastLaunchMs > 0L) (now - st.lastLaunchMs) / 1000L else Long.MAX_VALUE
             val inGrace = elapsedSinceLaunchSec < cfg.startupGraceSec
 
-            // Check actual Roblox session cookie so signed-out clones on the Login screen NEVER show RUNNING
+            // Check actual Roblox session cookie (cached 5 min) so signed-out clones NEVER show RUNNING
             val acct = if (root) RobloxAccountChecker.checkClone(pkg) else null
             if (acct != null && acct.username.isNotBlank()) st.username = acct.username
             if (acct != null && acct.userId > 0L) {
@@ -547,6 +559,7 @@ object RejoinerEngine {
                 st.state = "LOGGED OUT"
                 st.detail = acct.reason.ifBlank { "Signed out — please log in again" }
                 st.freezeStrikes = 0
+                st.disconnectStrikes = 0
                 st.lastCpuTicks = -1L
                 if (!st.logoutAlertSent) {
                     st.logoutAlertSent = true
@@ -559,6 +572,7 @@ object RejoinerEngine {
 
             if (paused.get()) {
                 st.freezeStrikes = 0
+                st.disconnectStrikes = 0
                 st.state = "PAUSED"
                 st.detail = if (isRunning) {
                     if (ramMb > 0) "Paused • ${ramMb}MB RAM" else "Paused • Running"
@@ -568,12 +582,13 @@ object RejoinerEngine {
                 return@forEachIndexed
             }
 
-            // If Delta logged a native crash for this EXACT clone, immediately force-stop & rejoin ONLY this clone!
+            // 1) If Delta logged a native crash for THIS EXACT clone, immediately force-stop & rejoin ONLY this clone!
             val crashNote = st.pendingCrashSummary
             if (crashNote.isNotEmpty()) {
                 if (cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
                     st.pendingCrashSummary = ""
                     st.freezeStrikes = 0
+                    st.disconnectStrikes = 0
                     st.lastCpuTicks = -1L
                     if (root) RobloxInspector.stopPackage(pkg)
                     Thread.sleep(600L)
@@ -587,23 +602,38 @@ object RejoinerEngine {
             }
 
             if (isRunning) {
-                val pid = if (root) readPrimaryPid(pkg) else 0
                 if (pid > 0 && pid != st.lastPid) {
                     st.lastPid = pid
-                    st.lastCpuTicks = -1L
+                    st.lastCpuTicks = cpuTicks
                     st.freezeStrikes = 0
+                    st.disconnectStrikes = 0
                 }
 
-                // Detect clones whose process is still alive in Recents / background but window is closed/hidden!
+                // Track real CPU activity from our single batched /proc/$pid/stat read!
+                val cpuAlive = if (cpuTicks >= 0L && st.lastCpuTicks >= 0L) {
+                    cpuTicks > st.lastCpuTicks
+                } else {
+                    true // fail-open: assume alive until proven stalled
+                }
+                if (cpuTicks >= 0L) {
+                    st.lastCpuTicks = cpuTicks
+                }
+                if (cpuAlive) {
+                    st.freezeStrikes = 0
+                } else if (cfg.antiFreezeEnabled && !inGrace) {
+                    st.freezeStrikes++
+                }
+
+                // 2) Detect clones whose process is still alive in Recents / background but window is closed/hidden
                 val windowIsVisible = visiblePkgs == null || pkg in visiblePkgs
                 if (!windowIsVisible && !inGrace) {
                     st.hiddenWindowStrikes++
-                    st.freezeStrikes = 0
                     st.state = "BACKGROUND"
-                    st.detail = "Window closed / in tab (${st.hiddenWindowStrikes}/2)"
-                    if (st.hiddenWindowStrikes >= 2 && cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
+                    st.detail = "Window closed / in tab (${st.hiddenWindowStrikes}/3)"
+                    if (st.hiddenWindowStrikes >= 3 && cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
                         st.hiddenWindowStrikes = 0
                         st.lastCpuTicks = -1L
+                        st.freezeStrikes = 0
                         if (root) {
                             RobloxInspector.stopPackage(pkg)
                             Thread.sleep(600L)
@@ -616,8 +646,7 @@ object RejoinerEngine {
                     st.hiddenWindowStrikes = 0
                 }
 
-                // If Delta Executor is installed on storage but its license file is missing/empty,
-                // tap "Receive Key" once (5m cooldown), kill Chrome, return to ReLife, and notify Webhook + Dashboard.
+                // 3) Delta Executor key prompt helper (only when license file is missing/empty)
                 if (root && !inGrace && windowIsVisible &&
                     DeltaKeyHelper.isDeltaInstalledOnStorage() &&
                     !DeltaKeyHelper.hasValidLicenseFile()
@@ -637,23 +666,32 @@ object RejoinerEngine {
                     }
                 }
 
-                // In-game heartbeat + ping + disconnect + Home/Lobby detection from Delta Autoexecute (`relife_heartbeat.lua`)
+                // 4) Non-aggressive in-game heartbeat check (NEVER kills a healthy lagging clone!)
                 val nowSec = now / 1000L
                 val launchSec = if (st.lastLaunchMs > 0L) st.lastLaunchMs / 1000L else 0L
                 val hb = if (st.userId > 0L) DeltaHeartbeatManager.readHeartbeat(st.userId) else null
-                val hasFreshHb = hb != null && hb.tsSec >= launchSec && hb.placeId > 0L
-                if (hasFreshHb && hb != null) {
+                // Accept recent heartbeats written even before a service restart (3 min tolerance when launchSec == 0)
+                val hbIsRelevant = hb != null && hb.placeId > 0L && (
+                    if (launchSec > 0L) hb.tsSec >= launchSec - 15L
+                    else (nowSec - hb.tsSec) <= 300L
+                )
+
+                var hbStatusTag = ""
+                if (hbIsRelevant && hb != null) {
                     st.sawHeartbeatForLaunch = true
                     st.noGameStrikes = 0
                     st.noGameForceStopNext = false
                     st.pingMs = hb.pingMs
                     val ageSec = (nowSec - hb.tsSec).coerceAtLeast(0L)
 
+                    // Explicit disconnect / error dialog: require 2 consecutive strikes so brief match teleports never false-trigger!
                     if ((hb.disconnected || hb.errorCode > 0) && !inGrace) {
+                        st.disconnectStrikes++
                         val errLabel = if (hb.errorCode > 0) "Error ${hb.errorCode}" else "Disconnected"
                         st.state = "DISCONNECTED"
-                        st.detail = errLabel
-                        if (cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
+                        st.detail = "$errLabel (${st.disconnectStrikes}/2)"
+                        if (st.disconnectStrikes >= 2 && cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
+                            st.disconnectStrikes = 0
                             st.sawHeartbeatForLaunch = false
                             st.pingMs = 0
                             st.freezeStrikes = 0
@@ -664,11 +702,15 @@ object RejoinerEngine {
                             launchedThisTick = true
                         }
                         return@forEachIndexed
+                    } else {
+                        st.disconnectStrikes = 0
                     }
 
-                    if (cfg.antiFreezeEnabled && ageSec >= 45L && !inGrace) {
+                    // CRITICAL FIX: A stale heartbeat while CPU is STILL ALIVE just means Roblox is lagging / loading a wave!
+                    // NEVER force-stop a lagging clone! Only relaunch if BOTH heartbeat is stale >= 180s AND CPU truly froze!
+                    if (ageSec >= 180L && !cpuAlive && st.freezeStrikes >= 3 && cfg.antiFreezeEnabled && !inGrace) {
                         st.state = "FROZEN"
-                        st.detail = "In-game stalled (${ageSec}s no ping)"
+                        st.detail = "Frozen (HB ${ageSec}s + CPU dead)"
                         if (!launchedThisTick && canLaunchNow(now, cfg)) {
                             st.sawHeartbeatForLaunch = false
                             st.pingMs = 0
@@ -676,75 +718,73 @@ object RejoinerEngine {
                             st.lastCpuTicks = -1L
                             if (root) RobloxInspector.stopPackage(pkg)
                             Thread.sleep(800L)
-                            relaunchClone(ctx, pkg, label, idx, total, cfg, st, "In-game heartbeat timeout (${ageSec}s)")
+                            relaunchClone(ctx, pkg, label, idx, total, cfg, st, "True freeze (HB ${ageSec}s + CPU stalled)")
                             launchedThisTick = true
                         }
                         return@forEachIndexed
+                    } else if (ageSec >= 90L && !inGrace) {
+                        hbStatusTag = "Lagging • "
                     }
                 } else {
                     st.pingMs = 0
-                    // If the clone is alive past startupGraceSec with a valid Delta license and a target game configured,
-                    // yet NO in-game heartbeat has arrived (meaning it's stuck on the Roblox Home/Lobby instead of in-game!),
-                    // mark LOBBY and auto-join the configured Place ID / VIP link instead of falsely displaying RUNNING.
+                    st.disconnectStrikes = 0
+                    // Only detect Home/Lobby if WE actually launched this clone in this session (`st.lastLaunchMs > 0L`),
+                    // it is well past grace (+60s buffer), AND heartbeat stayed completely missing for 4 consecutive checks.
                     val cloneTarget = targetForClone(cfg, pkg)
                     val hasConfiguredTarget = cloneTarget.placeId.isNotBlank() || cloneTarget.privateServerUrl.isNotBlank()
-                    val canCheckLobby = !inGrace &&
+                    val wellPastGrace = st.lastLaunchMs > 0L && elapsedSinceLaunchSec >= (cfg.startupGraceSec + 60L)
+                    val canCheckLobby = wellPastGrace &&
                         st.userId > 0L &&
                         hasConfiguredTarget &&
+                        cpuAlive &&
                         DeltaHeartbeatManager.isScriptInstalled() &&
                         (!DeltaKeyHelper.isDeltaInstalledOnStorage() || DeltaKeyHelper.hasValidLicenseFile())
-                    if (canCheckLobby) {
+                    if (canCheckLobby && !st.sawHeartbeatForLaunch) {
                         st.noGameStrikes++
-                        st.freezeStrikes = 0
                         st.state = "LOBBY"
-                        st.detail = "Not in game — on Home/Lobby (${st.noGameStrikes}/2)"
-                        if (st.noGameStrikes >= 2 && cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
+                        st.detail = "No game heartbeat (${st.noGameStrikes}/4)"
+                        if (st.noGameStrikes >= 4 && cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
                             st.noGameStrikes = 0
                             st.lastCpuTicks = -1L
+                            st.freezeStrikes = 0
                             if (root) {
                                 RobloxInspector.stopPackage(pkg)
                                 Thread.sleep(600L)
                             }
-                            relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Stuck on Roblox Home/Lobby")
+                            relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Stuck on Home/Lobby")
                             launchedThisTick = true
                         }
                         return@forEachIndexed
                     }
                 }
 
-                if (cfg.antiFreezeEnabled && root && pid > 0 && !inGrace) {
-                    val ticks = readProcCpuTicks(pid)
-                    if (ticks >= 0L && st.lastCpuTicks >= 0L && ticks == st.lastCpuTicks) {
-                        st.freezeStrikes++
-                        st.state = "FROZEN"
-                        st.detail = "CPU stalled (${st.freezeStrikes}/3)"
-                        if (st.freezeStrikes >= 3 && !launchedThisTick && canLaunchNow(now, cfg)) {
-                            st.freezeStrikes = 0
-                            st.lastCpuTicks = -1L
-                            RobloxInspector.stopPackage(pkg)
-                            Thread.sleep(800L)
-                            relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Frozen CPU detected")
-                            launchedThisTick = true
-                        }
-                        return@forEachIndexed
+                // 5) Pure CPU-dead freeze fallback (ONLY when CPU ticks literally stay 0-changed for 4 consecutive polls = ~80s!)
+                if (cfg.antiFreezeEnabled && root && pid > 0 && !inGrace && !cpuAlive && st.freezeStrikes >= 4) {
+                    st.state = "FROZEN"
+                    st.detail = "CPU completely frozen (${st.freezeStrikes}/4)"
+                    if (!launchedThisTick && canLaunchNow(now, cfg)) {
+                        st.freezeStrikes = 0
+                        st.lastCpuTicks = -1L
+                        RobloxInspector.stopPackage(pkg)
+                        Thread.sleep(800L)
+                        relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Frozen CPU detected")
+                        launchedThisTick = true
                     }
-                    st.lastCpuTicks = ticks
-                    st.freezeStrikes = 0
-                } else {
-                    st.freezeStrikes = 0
+                    return@forEachIndexed
                 }
 
                 st.state = if (inGrace) "STARTING" else "RUNNING"
                 st.detail = if (inGrace) {
                     "Loading (${cfg.startupGraceSec - elapsedSinceLaunchSec}s grace)"
                 } else {
-                    val pingPart = if (st.pingMs > 0) "${st.pingMs}ms • " else ""
+                    val pingPart = if (st.pingMs > 0) "${st.pingMs}ms • " else hbStatusTag
                     if (ramMb > 0) "${pingPart}${ramMb}MB RAM" else "${pingPart}Active"
                 }
             } else {
                 st.lastPid = 0
                 st.lastCpuTicks = -1L
                 st.freezeStrikes = 0
+                st.disconnectStrikes = 0
                 st.hiddenWindowStrikes = 0
                 st.noGameStrikes = 0
                 st.noGameForceStopNext = false
@@ -981,8 +1021,12 @@ object RejoinerEngine {
 
     fun getStatus(ctx: Context): Map<String, Any?> {
         val cfg = loadConfig(ctx)
-        val clones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx)
-        val root = RobloxInspector.isRootAvailable()
+        // ZERO-LAG UI snapshot: uses cached clone metadata, cached memory, and cached account info (NO extra root/zip/cookie scans!)
+        val clones = RobloxInspector.listInstalledClonesWithLiveTelemetry(
+            ctx,
+            includeBounds = false,
+            forceMemRefresh = false
+        )
         val isPaused = running.get() && paused.get()
         val isPurging = purgingNow.get()
         val cloneItems = clones.map { c ->
@@ -990,7 +1034,7 @@ object RejoinerEngine {
             val ramMb = (c["ramMb"] as? Number)?.toInt() ?: 0
             val live = c["isRunning"] == true || ramMb > 0
             val st = slotStates[pkg]
-            val acct = if (root) RobloxAccountChecker.checkClone(pkg) else null
+            val acct = RobloxAccountChecker.getCached(pkg)
             val loggedOut = acct?.state == RobloxAccountChecker.LoginState.LOGGED_OUT
             val username = acct?.username?.takeIf { it.isNotBlank() } ?: st?.username.orEmpty()
             val userId = acct?.userId?.takeIf { it > 0L } ?: st?.userId ?: 0L

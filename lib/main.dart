@@ -75,7 +75,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     _otaPollTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       _checkOtaUpdateSilently();
     });
-    _rejoinerPollTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+    _rejoinerPollTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (!mounted || (_tabIndex != 1 && !_rejoinerStatus.running) || _loading || _togglingRejoiner) return;
       if (!(_license?.valid ?? false)) return;
       _pollRejoinerStatus();

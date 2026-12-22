@@ -20,8 +20,8 @@ object RobloxAccountChecker {
         val checkedAtMs: Long = 0L
     )
 
-    private const val CACHE_TTL_MS = 45_000L
-    private const val LOGGED_OUT_CACHE_TTL_MS = 12_000L
+    private const val CACHE_TTL_MS = 5 * 60_000L
+    private const val LOGGED_OUT_CACHE_TTL_MS = 30_000L
     private val cache = ConcurrentHashMap<String, AccountStatus>()
 
     fun checkClone(pkg: String, forceRefresh: Boolean = false): AccountStatus {

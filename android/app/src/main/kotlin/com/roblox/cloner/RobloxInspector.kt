@@ -211,10 +211,35 @@ object RobloxInspector {
         )
     }
 
-    fun listInstalledClonesWithLiveTelemetry(ctx: Context): List<Map<String, Any?>> {
+    private data class CachedCloneMeta(
+        val sourceDir: String,
+        val lastUpdateTime: Long,
+        val label: String,
+        val versionName: String,
+        val sizeMb: Double,
+        val isDelta: Boolean,
+        val isClonedByUs: Boolean,
+        val isAppCloner: Boolean,
+        val slotNumber: Int,
+        val floatingEnabled: Boolean,
+        val iconB64: String?
+    )
+
+    private val cloneMetaCache = java.util.concurrent.ConcurrentHashMap<String, CachedCloneMeta>()
+    @Volatile
+    private var lastLiveMemMap: Map<String, Int> = emptyMap()
+    @Volatile
+    private var lastLiveMemAtMs: Long = 0L
+
+    fun listInstalledClonesWithLiveTelemetry(
+        ctx: Context,
+        includeBounds: Boolean = false,
+        forceMemRefresh: Boolean = false
+    ): List<Map<String, Any?>> {
         val pm = ctx.packageManager
         val pkgs = runCatching { pm.getInstalledPackages(PackageManager.GET_META_DATA) }.getOrDefault(emptyList())
         val installed = mutableListOf<Map<String, Any?>>()
+        val seenPkgs = HashSet<String>()
         for (pi in pkgs) {
             val pkg = pi.packageName ?: continue
             if (pkg == ctx.packageName) continue
@@ -224,30 +249,73 @@ object RobloxInspector {
             val isRobloxClone = pkg.startsWith("com.roblox.") && pkg != "com.roblox.client"
             if (!isClonedByUs && !isRobloxClone) continue
 
-            val apkFile = File(ai.sourceDir)
-            val isAppCloner = detectAppClonerInsideApk(apkFile)
-            val slot = meta?.getInt("com.robloxcloner.slot_number", guessSlotNumber(pkg)) ?: guessSlotNumber(pkg)
-            val label = runCatching { ai.loadLabel(pm).toString() }.getOrDefault(pkg)
-            val iconB64 = drawableToBase64(runCatching { ai.loadIcon(pm) }.getOrNull())
+            seenPkgs.add(pkg)
+            val srcDir = ai.sourceDir.orEmpty()
+            val updatedAt = pi.lastUpdateTime
+            val cached = cloneMetaCache[pkg]
+            val entry = if (cached != null && cached.sourceDir == srcDir && cached.lastUpdateTime == updatedAt) {
+                cached
+            } else {
+                // Only scan the large APK zip & compress icon PNG once per install/update!
+                val apkFile = File(srcDir)
+                val isAppCloner = detectAppClonerInsideApk(apkFile)
+                val slot = meta?.getInt("com.robloxcloner.slot_number", guessSlotNumber(pkg)) ?: guessSlotNumber(pkg)
+                val label = runCatching { ai.loadLabel(pm).toString() }.getOrDefault(pkg)
+                val iconB64 = drawableToBase64(runCatching { ai.loadIcon(pm) }.getOrNull())
+                val fresh = CachedCloneMeta(
+                    sourceDir = srcDir,
+                    lastUpdateTime = updatedAt,
+                    label = label,
+                    versionName = pi.versionName ?: "",
+                    sizeMb = (apkFile.length().coerceAtLeast(0L)) / (1024.0 * 1024.0),
+                    isDelta = detectDeltaInsideApk(apkFile),
+                    isClonedByUs = isClonedByUs,
+                    isAppCloner = isAppCloner,
+                    slotNumber = slot,
+                    floatingEnabled = meta?.getBoolean("com.robloxcloner.floating", isClonedByUs || isAppCloner) ?: false,
+                    iconB64 = iconB64
+                )
+                cloneMetaCache[pkg] = fresh
+                fresh
+            }
+
             installed.add(
                 mapOf(
                     "pkg" to pkg,
-                    "label" to label,
-                    "versionName" to (pi.versionName ?: ""),
-                    "sizeMb" to ((apkFile.length().coerceAtLeast(0L)) / (1024.0 * 1024.0)),
-                    "isDelta" to detectDeltaInsideApk(apkFile),
-                    "isClonedByUs" to isClonedByUs,
-                    "isAppCloner" to isAppCloner,
-                    "slotNumber" to slot,
-                    "floatingEnabled" to (meta?.getBoolean("com.robloxcloner.floating", isClonedByUs || isAppCloner) ?: false),
-                    "iconB64" to iconB64
+                    "label" to entry.label,
+                    "versionName" to entry.versionName,
+                    "sizeMb" to entry.sizeMb,
+                    "isDelta" to entry.isDelta,
+                    "isClonedByUs" to entry.isClonedByUs,
+                    "isAppCloner" to entry.isAppCloner,
+                    "slotNumber" to entry.slotNumber,
+                    "floatingEnabled" to entry.floatingEnabled,
+                    "iconB64" to entry.iconB64
                 )
             )
         }
+        cloneMetaCache.keys.retainAll(seenPkgs)
+
         val sortedInstalled = installed.sortedBy { (it["slotNumber"] as? Int) ?: 99 }
         val root = isRootAvailable()
-        val liveMem = if (root && sortedInstalled.isNotEmpty()) readLiveMemoryMb(sortedInstalled.map { it["pkg"].toString() }) else emptyMap()
-        val savedBounds = if (root && sortedInstalled.isNotEmpty()) readSavedFloatingBoundsMap(sortedInstalled.map { it["pkg"].toString() }) else emptyMap()
+        val now = System.currentTimeMillis()
+        val liveMem = if (root && sortedInstalled.isNotEmpty()) {
+            if (forceMemRefresh || lastLiveMemMap.isEmpty() || (now - lastLiveMemAtMs) >= 8_000L) {
+                val freshMem = readLiveMemoryMb(sortedInstalled.map { it["pkg"].toString() })
+                lastLiveMemMap = freshMem
+                lastLiveMemAtMs = now
+                freshMem
+            } else {
+                lastLiveMemMap
+            }
+        } else {
+            emptyMap()
+        }
+        val savedBounds = if (includeBounds && root && sortedInstalled.isNotEmpty()) {
+            readSavedFloatingBoundsMap(sortedInstalled.map { it["pkg"].toString() })
+        } else {
+            emptyMap()
+        }
 
         return sortedInstalled.map { item ->
             val pkg = item["pkg"].toString()
@@ -259,6 +327,55 @@ object RobloxInspector {
                 put("bounds", rect?.let { mapOf("left" to it.left, "top" to it.top, "right" to it.right, "bottom" to it.bottom) })
             }
         }
+    }
+
+    /**
+     * Reads primary PID + VmRSS MB + CPU ticks (utime+stime) for all clones in ONE lightweight root call.
+     */
+    fun readBatchProcessStats(pkgs: List<String>): Map<String, Triple<Int, Int, Long>> {
+        if (!isRootAvailable() || pkgs.isEmpty()) return emptyMap()
+        val cmd = pkgs.joinToString("; ") { p ->
+            val safe = p.replace("'", "")
+            "pid=\$(pidof '$safe' 2>/dev/null | awk '{print \$1}'); " +
+                "if [ -n \"\$pid\" ]; then " +
+                "rss=0; while read -r k v _; do [ \"\$k\" = 'VmRSS:' ] && { rss=\$((v / 1024)); break; }; done < \"/proc/\$pid/status\" 2>/dev/null; " +
+                "st=\$(cat \"/proc/\$pid/stat\" 2>/dev/null); " +
+                "echo '$safe':\"\$pid\":\"\$rss\":\"\$st\"; fi"
+        }
+        val out = execRoot(cmd, timeoutSec = 10L)
+        val res = HashMap<String, Triple<Int, Int, Long>>()
+        for (line in out.lines()) {
+            val idx1 = line.indexOf(':')
+            if (idx1 <= 0) continue
+            val idx2 = line.indexOf(':', idx1 + 1)
+            if (idx2 <= idx1) continue
+            val idx3 = line.indexOf(':', idx2 + 1)
+            if (idx3 <= idx2) continue
+            val pkg = line.substring(0, idx1).trim()
+            val pid = line.substring(idx1 + 1, idx2).trim().toIntOrNull() ?: 0
+            val rss = line.substring(idx2 + 1, idx3).trim().toIntOrNull() ?: 0
+            val statRaw = line.substring(idx3 + 1)
+            val ticks = parseCpuTicksFromStat(statRaw)
+            if (pid > 0) {
+                res[pkg] = Triple(pid, rss, ticks)
+            }
+        }
+        // Keep lastLiveMemMap warm so UI polling stays zero-cost!
+        val memOnly = HashMap<String, Int>()
+        res.forEach { (k, v) -> memOnly[k] = v.second }
+        lastLiveMemMap = memOnly
+        lastLiveMemAtMs = System.currentTimeMillis()
+        return res
+    }
+
+    private fun parseCpuTicksFromStat(raw: String): Long {
+        val closeParen = raw.lastIndexOf(')')
+        if (closeParen < 0 || closeParen + 2 >= raw.length) return -1L
+        val parts = raw.substring(closeParen + 2).trim().split(Regex("\\s+"))
+        if (parts.size < 15) return -1L
+        val utime = parts[11].toLongOrNull() ?: return -1L
+        val stime = parts[12].toLongOrNull() ?: return -1L
+        return utime + stime
     }
 
     fun getSystemReadiness(ctx: Context): Map<String, Any?> {

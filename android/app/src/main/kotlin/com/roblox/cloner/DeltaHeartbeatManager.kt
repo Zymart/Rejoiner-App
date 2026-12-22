@@ -15,7 +15,7 @@ object DeltaHeartbeatManager {
     const val SCRIPT_NAME = "relife_heartbeat.lua"
     const val USER_SCRIPT_NAME = "relife_selected_script.lua"
 
-    private const val HEARTBEAT_LUA = """-- ReLife In-Game Heartbeat & Ping Monitor (single auto-managed script)
+    private const val HEARTBEAT_LUA = """-- ReLife Lightweight In-Game Heartbeat & Disconnect Monitor
 if getgenv and getgenv()._ReLifeHeartbeatRunning then return end
 if getgenv then getgenv()._ReLifeHeartbeatRunning = true end
 
@@ -24,13 +24,16 @@ local Players = game:GetService("Players")
 local GuiService = game:GetService("GuiService")
 local Stats = game:GetService("Stats")
 
-repeat task.wait(0.5) until game:IsLoaded() and Players.LocalPlayer
+repeat task.wait(1) until game:IsLoaded() and Players.LocalPlayer
 local lp = Players.LocalPlayer
 local fileName = "relife_hb_" .. tostring(lp.UserId) .. ".json"
+local lastErrCode = -1
 
 local function getPingMs()
     local ok, val = pcall(function()
-        local item = Stats.Network.ServerStatsItem["Data Ping"]
+        local net = Stats and Stats.Network
+        local ssi = net and net.ServerStatsItem
+        local item = ssi and ssi["Data Ping"]
         return item and math.floor(item:GetValue() + 0.5) or 0
     end)
     return ok and val or 0
@@ -51,25 +54,29 @@ local function checkDisconnected()
 end
 
 task.spawn(function()
+    -- Gentle 12s interval keeps disk I/O & GC overhead near zero on multi-clone cloud phones
     while true do
-        pcall(function()
+        local ok = pcall(function()
+            if not writefile then return end
             local disc, code, msg = checkDisconnected()
+            if disc and code ~= lastErrCode then
+                lastErrCode = code
+            elseif not disc then
+                lastErrCode = 0
+            end
             local payload = HttpService:JSONEncode({
                 userId = lp.UserId,
                 username = lp.Name,
                 placeId = game.PlaceId,
-                jobId = game.JobId,
                 pingMs = getPingMs(),
                 disconnected = disc,
                 errorCode = code,
                 errorMessage = msg,
                 ts = os.time()
             })
-            if writefile then
-                writefile(fileName, payload)
-            end
+            writefile(fileName, payload)
         end)
-        task.wait(5)
+        task.wait(12)
     end
 end)
 """
@@ -185,15 +192,31 @@ end)
         }.getOrDefault(false)
     }
 
+    @Volatile
+    private var cachedInstalled: Boolean = false
+    @Volatile
+    private var cachedInstalledAtMs: Long = 0L
+
     fun isScriptInstalled(): Boolean {
+        val now = System.currentTimeMillis()
+        if (cachedInstalledAtMs > 0L && (now - cachedInstalledAtMs) < 60_000L) {
+            return cachedInstalled
+        }
         val f = File(AUTOEXEC_DIR, SCRIPT_NAME)
         val direct = runCatching { f.exists() && f.length() > 50L }.getOrDefault(false)
-        if (direct) return true
-        if (!RobloxInspector.isRootAvailable()) return false
-        return RobloxInspector.execRoot(
-            "[ -s '/storage/emulated/0/Delta/Autoexecute/$SCRIPT_NAME' ] && echo YES || echo NO",
-            timeoutSec = 4L
-        ).contains("YES")
+        val res = if (direct) {
+            true
+        } else if (!RobloxInspector.isRootAvailable()) {
+            false
+        } else {
+            RobloxInspector.execRoot(
+                "[ -s '/storage/emulated/0/Delta/Autoexecute/$SCRIPT_NAME' ] && echo YES || echo NO",
+                timeoutSec = 4L
+            ).contains("YES")
+        }
+        cachedInstalled = res
+        cachedInstalledAtMs = now
+        return res
     }
 
     /** Reads the latest in-game heartbeat JSON written for a specific Roblox userId. */
