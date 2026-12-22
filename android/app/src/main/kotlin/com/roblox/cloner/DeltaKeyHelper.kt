@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
@@ -19,6 +21,17 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+private data class DeltaPanelCoords(
+    val cardRect: Rect,
+    val cx: Int,
+    val enterKeyY: Int,
+    val continueY: Int,
+    val receiveKeyY: Int,
+    val blueScore: Int
+)
 
 /**
  * Handles Delta Executor key notifications & remote key placement:
@@ -122,52 +135,61 @@ object DeltaKeyHelper {
         if (!inFlight.compareAndSet(false, true)) return false
 
         return try {
-            lastNotifyByPkg[pkg] = now
             val root = RobloxInspector.isRootAvailable()
             if (!root) return false
 
+            val box = readCloneBoundsOrSlot(ctx, pkg, slotIndex, totalSlots)
+
+            // LIVE PIXEL VISION (ported from Pilot App):
+            // Only press Receive Key when Delta's "Welcome Back!" card (blue Continue button)
+            // is ACTUALLY visible inside this clone window! Zero blind taps, zero wasted cooldowns.
+            val vision = detectDeltaWelcomePanel(ctx, box)
+            if (vision == null || vision.blueScore < 14) {
+                return false
+            }
+
+            lastNotifyByPkg[pkg] = now
             ensureClipboardAccess(ctx)
             clearClipboardEverywhere(ctx)
 
-            val bounds = readCloneBoundsOrSlot(ctx, pkg, slotIndex, totalSlots)
-            val w = (bounds.right - bounds.left).coerceAtLeast(180)
-            val h = (bounds.bottom - bounds.top).coerceAtLeast(110)
+            // 3-point vertical sweep around exact detected Receive Key center (dead-center, -stepY, +stepY)
+            val stepY = max(8, (vision.cardRect.height() * 0.045f).roundToInt())
+            val maxSafeY = (vision.cardRect.bottom - (vision.cardRect.height() * 0.16f).roundToInt())
+                .coerceAtLeast(vision.receiveKeyY)
+            val tapPoints = listOf(
+                vision.cx to vision.receiveKeyY.coerceAtMost(maxSafeY),
+                vision.cx to (vision.receiveKeyY - stepY).coerceIn(box.top + 8, maxSafeY),
+                vision.cx to (vision.receiveKeyY + stepY).coerceIn(box.top + 8, maxSafeY)
+            ).distinct()
 
-            // Verified tap position from v1.0.22 (bounds.top is already below the caption bar):
-            val tapX = (bounds.left + (w * 0.855f)).toInt()
-            val tapY = (bounds.top + (h * 0.56f)).toInt()
-
-            // Stationary 150ms press (`input swipe X Y X Y 150`) — Roblox/Delta ImGui drops 0ms `input tap`!
-            pressScreen(tapX, tapY, 150)
-
-            // Actively poll up to ~5s using:
-            //   1) Android 10+ root Parcel hex decoder (reads exact untruncated clipboard!)
-            //   2) Invisible 1x1 ClipboardPeekActivity (~60ms focus, exact ClipboardManager String!)
-            //   3) Filtered browser intent / logcat URL (never accepts redacted `...` URIs!)
             var finalUrl = ""
-            for (poll in 1..6) {
-                Thread.sleep(if (poll == 1) 1100L else 650L)
+            for ((tx, ty) in tapPoints) {
+                // Stationary 150ms press (`input swipe X Y X Y 150`) — Roblox/Delta ImGui drops 0ms `input tap`!
+                pressScreen(tx, ty, 150)
 
-                val viaParcel = readClipboardViaRoot().trim()
-                if (isDeltaPortalUrl(viaParcel) || isLikelyCapturedDeltaLink(viaParcel)) {
-                    finalUrl = viaParcel
-                    break
-                }
+                // Check for full untruncated URL right after press via Parcel hex, 1x1 Peek, and intent/logcat
+                for (attempt in 1..3) {
+                    Thread.sleep(if (attempt == 1) 800L else 600L)
 
-                // On polls 2 & 4, pop invisible 1x1 ClipboardPeekActivity to get exact String on Android 10-14
-                if (poll == 2 || poll == 4 || poll == 6) {
+                    val viaParcel = readClipboardViaRoot().trim()
+                    if (isDeltaPortalUrl(viaParcel) || isLikelyCapturedDeltaLink(viaParcel)) {
+                        finalUrl = viaParcel
+                        break
+                    }
+
                     val viaPeek = readClipboardViaPeekActivity(ctx).trim()
                     if (isDeltaPortalUrl(viaPeek) || isLikelyCapturedDeltaLink(viaPeek)) {
                         finalUrl = viaPeek
                         break
                     }
-                }
 
-                val fromIntent = readBrowserIntentUrl()
-                if (isDeltaPortalUrl(fromIntent)) {
-                    finalUrl = fromIntent
-                    break
+                    val fromIntent = readBrowserIntentUrl()
+                    if (isDeltaPortalUrl(fromIntent)) {
+                        finalUrl = fromIntent
+                        break
+                    }
                 }
+                if (finalUrl.isNotBlank()) break
             }
 
             // Immediately stop Chrome / default browser so it NEVER stays open lagging the device
@@ -222,6 +244,186 @@ object DeltaKeyHelper {
             false
         } finally {
             inFlight.set(false)
+        }
+    }
+
+    /**
+     * Live pixel-vision detector (ported directly from Pilot App's verified DeltaKeyWatcher):
+     *   1. Locates the exact dark-slate vertical Welcome Back card inside the right 85% of `box`.
+     *   2. Locates the exact bright-blue/cyan outlined `Continue` button band inside the card.
+     *   3. Computes dead-center pixel coords for Continue & Receive Key across 1/2/3/4/6 clones at any DPI.
+     */
+    private fun detectDeltaWelcomePanel(ctx: Context, box: Rect): DeltaPanelCoords? {
+        val ts = System.nanoTime()
+        val tmpPath = "/data/local/tmp/relife_dscan_$ts.png"
+        val localFile = File(ctx.cacheDir, "dscan_$ts.png")
+        try {
+            RobloxInspector.execRoot(
+                "rm -f '$tmpPath'; (screencap -p '$tmpPath' 2>/dev/null || screencap -p > '$tmpPath' 2>/dev/null); " +
+                    "if [ -s '$tmpPath' ]; then cp '$tmpPath' '${localFile.absolutePath}' && chmod 666 '${localFile.absolutePath}'; fi; " +
+                    "rm -f '$tmpPath'",
+                timeoutSec = 8L
+            )
+            if (!localFile.exists() || localFile.length() < 1024L) return null
+            val bmp = BitmapFactory.decodeFile(localFile.absolutePath) ?: return null
+            try {
+                val bL = box.left.coerceIn(0, bmp.width - 2)
+                val bT = box.top.coerceIn(0, bmp.height - 2)
+                val bR = box.right.coerceIn(bL + 2, bmp.width)
+                val bB = box.bottom.coerceIn(bT + 2, bmp.height)
+                val bW = bR - bL
+                val bH = bB - bT
+                if (bW < 180 || bH < 120) return null
+
+                val step = if (bW >= 900 || bH >= 500) 3 else 2
+                val aspect = bW.toFloat() / bH.toFloat()
+                val darkColMinRatio = if (bH > 460 && aspect < 1.35f) 0.34f else 0.48f
+                val xStart = bL + (bW * 0.15f).toInt()
+                val yScanTop = bT + 6
+                val yScanBot = (bB - 6).coerceAtLeast(yScanTop + 2)
+
+                var bestRunL = -1
+                var bestRunR = -1
+                var curL = -1
+                var x = xStart
+                while (x < bR) {
+                    var dark = 0
+                    var total = 0
+                    var y = yScanTop
+                    while (y < yScanBot) {
+                        val px = bmp.getPixel(x, y)
+                        val r = Color.red(px)
+                        val g = Color.green(px)
+                        val b = Color.blue(px)
+                        total++
+                        if (r < 44 && g < 54 && b < 70 && b >= r - 4) dark++
+                        y += step
+                    }
+                    val ratio = if (total > 0) dark.toFloat() / total.toFloat() else 0f
+                    if (ratio >= darkColMinRatio) {
+                        if (curL < 0) curL = x
+                        if ((x - curL) > (bestRunR - bestRunL)) {
+                            bestRunL = curL
+                            bestRunR = x
+                        }
+                    } else {
+                        curL = -1
+                    }
+                    x += step
+                }
+
+                val cardW = bestRunR - bestRunL
+                if (bestRunL < 0 || cardW < (bW * 0.16f).toInt().coerceAtLeast(70)) return null
+
+                var bestT = -1
+                var bestB = -1
+                var curT = -1
+                var curB = -1
+                var vGap = 0
+                val maxVGapSteps = max(6, (bH * 0.06f / step).roundToInt())
+                var y = bT
+                while (y < bB) {
+                    var dark = 0
+                    var total = 0
+                    var xx = bestRunL
+                    while (xx <= bestRunR) {
+                        val px = bmp.getPixel(xx, y)
+                        val r = Color.red(px)
+                        val g = Color.green(px)
+                        val b = Color.blue(px)
+                        total++
+                        if (r < 48 && g < 58 && b < 74 && b >= r - 4) dark++
+                        xx += step
+                    }
+                    val ratio = if (total > 0) dark.toFloat() / total.toFloat() else 0f
+                    if (ratio >= 0.55f) {
+                        if (curT < 0) curT = y
+                        curB = y
+                        vGap = 0
+                        if ((curB - curT) > (bestB - bestT)) {
+                            bestT = curT
+                            bestB = curB
+                        }
+                    } else {
+                        vGap++
+                        if (vGap > maxVGapSteps) curT = -1
+                    }
+                    y += step
+                }
+
+                val cardH = bestB - bestT
+                if (bestT < 0 || cardH < (bH * 0.25f).toInt().coerceAtLeast(90)) return null
+
+                val cardCx = ((bestRunL + bestRunR) / 2).coerceIn(bL + 8, bR - 8)
+                val blueTopLimit = bestT + (cardH * 0.30f).toInt()
+                val blueBotLimit = bestT + (cardH * 0.68f).toInt()
+                val blueXStart = (bestRunL + 6).coerceAtMost(bestRunR)
+                val blueXEnd = (bestRunR - 6).coerceAtLeast(blueXStart)
+
+                var bestBlueScore = 0
+                var contT = -1
+                var contB = -1
+                var runStart = -1
+                var runEnd = -1
+                var runScore = 0
+                var gap = 0
+                val maxBlueGap = max(3, (cardH * 0.025f).roundToInt())
+
+                var by = blueTopLimit
+                while (by <= blueBotLimit) {
+                    var blue = 0
+                    var bx = blueXStart
+                    while (bx <= blueXEnd) {
+                        val px = bmp.getPixel(bx, by)
+                        val r = Color.red(px)
+                        val b = Color.blue(px)
+                        if (b > r + 20 && b > 95) blue++
+                        bx += 2
+                    }
+                    if (blue >= 2) {
+                        if (runStart < 0) {
+                            runStart = by
+                            runScore = 0
+                        }
+                        runEnd = by
+                        runScore += blue
+                        gap = 0
+                        if (runScore > bestBlueScore) {
+                            bestBlueScore = runScore
+                            contT = runStart
+                            contB = runEnd
+                        }
+                    } else {
+                        gap++
+                        if (gap > maxBlueGap) {
+                            runStart = -1
+                            runScore = 0
+                        }
+                    }
+                    by += 1
+                }
+
+                if (bestBlueScore < 14 || contT <= 0 || contB < contT) return null
+
+                val cY = ((contT + contB) / 2).coerceIn(bT + 8, bB - 8)
+                val eY = (cY - (cardH * 0.135f).roundToInt()).coerceIn(bT + 8, bB - 8)
+                val rY = (cY + (cardH * 0.125f).roundToInt()).coerceIn(bT + 8, bB - 8)
+
+                return DeltaPanelCoords(
+                    cardRect = Rect(bestRunL, bestT, bestRunR, bestB),
+                    cx = cardCx,
+                    enterKeyY = eY,
+                    continueY = cY,
+                    receiveKeyY = rY,
+                    blueScore = bestBlueScore
+                )
+            } finally {
+                bmp.recycle()
+            }
+        } catch (_: Throwable) {
+            return null
+        } finally {
+            runCatching { localFile.delete() }
         }
     }
 
