@@ -102,6 +102,15 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+            "refreshAppAccountKeys" -> {
+                val selectionToken = call.argument<String>("selectionToken").orEmpty()
+                val serverUrl = call.argument<String>("serverUrl")
+                ioExec.execute {
+                    val res = LicenseManager.refreshAccountKeys(this, selectionToken, serverUrl)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
             "selectAppAccountKey" -> {
                 val selectionToken = call.argument<String>("selectionToken").orEmpty()
                 val keyId = call.argument<String>("keyId").orEmpty()

@@ -25,7 +25,6 @@ class _OwnerTabState extends State<OwnerTab> {
   List<Map<String, dynamic>> _keys = const [];
   String _githubLatest = '';
 
-  String _mintTier = 'pro';
   int _mintDays = 30;
   String _lastMintedKey = '';
   String _search = '';
@@ -178,14 +177,6 @@ class _OwnerTabState extends State<OwnerTab> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  _pill('PRO (9)', _mintTier == 'pro', () => setState(() => _mintTier = 'pro')),
-                  const SizedBox(width: 8),
-                  _pill('STARTER (4)', _mintTier == 'starter', () => setState(() => _mintTier = 'starter')),
-                ],
-              ),
-              const SizedBox(height: 8),
               Wrap(
                 spacing: 6,
                 runSpacing: 6,
@@ -207,7 +198,7 @@ class _OwnerTabState extends State<OwnerTab> {
                       ? null
                       : () => _runOwnerAction(
                             'createKey',
-                            {'tier': _mintTier, 'daysValid': _mintDays, 'label': 'Mobile Mint'},
+                            {'tier': 'standard', 'daysValid': _mintDays, 'label': 'Mobile Mint'},
                             'Generated new key!',
                           ),
                   style: ElevatedButton.styleFrom(
@@ -481,7 +472,7 @@ class _OwnerTabState extends State<OwnerTab> {
           ),
           const SizedBox(height: 3),
           Text(
-            '$owner • ${(k['tier'] ?? 'pro').toString().toUpperCase()} • ${days > 0 ? "${days}d" : "Lifetime"}${bound ? " • ${k['boundDeviceLabel']}" : ""}',
+            '$owner${k['tier'] == 'owner' ? ' • OWNER' : ''} • ${days > 0 ? "${days}d" : "Lifetime"}${bound ? " • ${k['boundDeviceLabel']}" : ""}',
             style: const TextStyle(color: CyberColors.textSecondary, fontSize: 10.5),
           ),
           const SizedBox(height: 7),

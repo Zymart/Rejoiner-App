@@ -191,6 +191,30 @@ class ClonerBridge {
     };
   }
 
+  static Future<Map<String, dynamic>> refreshAppAccountKeys(
+    String selectionToken, {
+    String? serverUrl,
+  }) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'refreshAppAccountKeys',
+      {
+        'selectionToken': selectionToken.trim(),
+        if (serverUrl != null && serverUrl.trim().isNotEmpty) 'serverUrl': serverUrl.trim(),
+      },
+    );
+    final rawKeys = (res?['keys'] as List<dynamic>?) ?? const [];
+    final parsedKeys = rawKeys
+        .whereType<Map>()
+        .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+        .toList();
+    return {
+      'ok': res?['ok'] == true,
+      'keys': parsedKeys,
+      'code': res?['code']?.toString() ?? '',
+      'message': res?['message']?.toString() ?? '',
+    };
+  }
+
   static Future<LicenseStatusInfo> selectAppAccountKey(
     String selectionToken,
     String keyId, {

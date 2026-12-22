@@ -359,6 +359,14 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     }
   }
 
+  Future<Map<String, dynamic>> _refreshAccountKeys(String selectionToken, String serverUrl) async {
+    try {
+      return await ClonerBridge.refreshAppAccountKeys(selectionToken, serverUrl: serverUrl);
+    } catch (e) {
+      return {'ok': false, 'message': 'Refresh error: $e'};
+    }
+  }
+
   Future<void> _selectAccountKey(String selectionToken, String keyId, String serverUrl) async {
     if (_checkingLicense) return;
     setState(() => _checkingLicense = true);
@@ -370,7 +378,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         _checkingLicense = false;
       });
       if (lic.valid) {
-        _snack('Activated! Strictly locked to this 1 HWID (${lic.tier.toUpperCase()} • max ${lic.maxClones}).');
+        _snack('Activated! Strictly locked to this 1 HWID${lic.isOwner ? " (OWNER)" : ""}.');
         _refresh();
       } else {
         _snack(lic.message.isNotEmpty ? lic.message : 'Activation rejected (${lic.code})', error: true);
@@ -406,7 +414,10 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
           children: [
             Text('Key: ${lic.key}', style: const TextStyle(color: CyberColors.cyan, fontFamily: 'monospace', fontSize: 12.5, fontWeight: FontWeight.w700)),
             const SizedBox(height: 6),
-            Text('Tier: ${lic.tier.toUpperCase()} (Max ${lic.maxClones} clones)', style: const TextStyle(color: CyberColors.textPrimary, fontSize: 12.5)),
+            Text(
+              'Plan: ${lic.isOwner ? "OWNER" : "ReLife License"}',
+              style: const TextStyle(color: CyberColors.textPrimary, fontSize: 12.5),
+            ),
             const SizedBox(height: 4),
             Text('Device Lock: ${lic.boundDeviceLabel.isNotEmpty ? lic.boundDeviceLabel : lic.hwidPreview}', style: const TextStyle(color: CyberColors.textSecondary, fontSize: 12)),
             const SizedBox(height: 4),
@@ -876,6 +887,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
           busy: _checkingLicense || _loading,
           onStartEmailLogin: _startEmailLogin,
           onVerifyLoginCode: _verifyEmailLoginCode,
+          onRefreshAccountKeys: _refreshAccountKeys,
           onSelectAccountKey: _selectAccountKey,
           onOpenDashboard: (url) => ClonerBridge.openExternalUrl(url),
         ),
@@ -2093,6 +2105,7 @@ class _LicenseGateView extends StatefulWidget {
   final bool busy;
   final Future<Map<String, dynamic>> Function(String email, String password, String serverUrl) onStartEmailLogin;
   final Future<Map<String, dynamic>> Function(String challengeId, String code, String serverUrl) onVerifyLoginCode;
+  final Future<Map<String, dynamic>> Function(String selectionToken, String serverUrl) onRefreshAccountKeys;
   final Future<void> Function(String selectionToken, String keyId, String serverUrl) onSelectAccountKey;
   final Future<bool> Function(String url) onOpenDashboard;
 
@@ -2101,6 +2114,7 @@ class _LicenseGateView extends StatefulWidget {
     required this.busy,
     required this.onStartEmailLogin,
     required this.onVerifyLoginCode,
+    required this.onRefreshAccountKeys,
     required this.onSelectAccountKey,
     required this.onOpenDashboard,
   });
@@ -2109,7 +2123,7 @@ class _LicenseGateView extends StatefulWidget {
   State<_LicenseGateView> createState() => _LicenseGateViewState();
 }
 
-class _LicenseGateViewState extends State<_LicenseGateView> {
+class _LicenseGateViewState extends State<_LicenseGateView> with WidgetsBindingObserver {
   late final TextEditingController _emailCtrl;
   late final TextEditingController _passCtrl;
   late final TextEditingController _otpCtrl;
@@ -2117,6 +2131,8 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
 
   bool _obscurePass = true;
   bool _showUrl = false;
+  bool _refreshingKeys = false;
+  Timer? _keyPollTimer;
   String _challengeId = '';
   String _selectionToken = '';
   String _accountLabel = '';
@@ -2128,6 +2144,7 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _emailCtrl = TextEditingController();
     _passCtrl = TextEditingController();
     _otpCtrl = TextEditingController();
@@ -2139,7 +2156,85 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted && _selectionToken.isNotEmpty) {
+      unawaited(_pollAccountKeys(manual: false));
+    }
+  }
+
+  void _startKeyPolling() {
+    _keyPollTimer?.cancel();
+    _keyPollTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (!mounted || _selectionToken.isEmpty || widget.busy) return;
+      unawaited(_pollAccountKeys(manual: false));
+    });
+  }
+
+  void _stopKeyPolling() {
+    _keyPollTimer?.cancel();
+    _keyPollTimer = null;
+  }
+
+  Future<void> _pollAccountKeys({required bool manual}) async {
+    if (_refreshingKeys || _selectionToken.isEmpty || !mounted) return;
+    if (manual) {
+      setState(() => _refreshingKeys = true);
+    } else {
+      _refreshingKeys = true;
+    }
+    try {
+      final res = await widget.onRefreshAccountKeys(_selectionToken, _cleanBaseUrl());
+      if (!mounted || _selectionToken.isEmpty) return;
+      if (res['ok'] == true) {
+        final list = (res['keys'] as List<dynamic>? ?? const [])
+            .whereType<Map>()
+            .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+            .toList();
+        final prevCount = _accountKeys.length;
+        final prevIds = _accountKeys.map((k) => k['keyId']?.toString() ?? '').toSet();
+        final nextIds = list.map((k) => k['keyId']?.toString() ?? '').toSet();
+        final changed = prevCount != list.length ||
+            prevIds.length != nextIds.length ||
+            !prevIds.containsAll(nextIds);
+        // Keep selection valid; never auto-pick so user explicitly clicks the key & hits Use Key
+        final keepSelected = list.any(
+          (k) => k['keyId']?.toString() == _selectedKeyId && k['selectable'] == true,
+        );
+        if (changed || manual) {
+          setState(() {
+            _accountKeys = list;
+            if (!keepSelected) _selectedKeyId = '';
+            if (list.isNotEmpty && prevCount == 0) {
+              _localNotice = 'Key detected! Tap your key below, then tap Use Key.';
+              _localError = '';
+            }
+          });
+        }
+      } else if (res['code'] == 'SESSION_EXPIRED') {
+        _stopKeyPolling();
+        setState(() {
+          _selectionToken = '';
+          _accountKeys = const [];
+          _selectedKeyId = '';
+          _localError = 'Session expired. Please sign in again.';
+        });
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) {
+        if (manual) {
+          setState(() => _refreshingKeys = false);
+        } else {
+          _refreshingKeys = false;
+        }
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    _stopKeyPolling();
+    WidgetsBinding.instance.removeObserver(this);
     _emailCtrl.dispose();
     _passCtrl.dispose();
     _otpCtrl.dispose();
@@ -2200,11 +2295,14 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
             ? res['username'].toString()
             : (res['email']?.toString() ?? '');
         _accountKeys = list;
-        _selectedKeyId = firstSelectable.isNotEmpty ? firstSelectable.first['keyId'].toString() : '';
-        _localNotice = firstSelectable.isNotEmpty
-            ? 'Pick an available key below (keys in use on another device are locked).'
-            : '';
+        _selectedKeyId = '';
+        _localNotice = list.isEmpty
+            ? ''
+            : (firstSelectable.isNotEmpty
+                ? 'Tap your key below, then tap Use Key.'
+                : '');
       });
+      _startKeyPolling();
     } else {
       setState(() {
         _localError = res['message']?.toString() ?? 'Invalid or expired code.';
@@ -2519,6 +2617,111 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
                         ),
                       ],
                     ),
+                  ] else if (_accountKeys.isEmpty) ...[
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: CyberColors.amber.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: CyberColors.amber.withValues(alpha: 0.55)),
+                      ),
+                      child: Column(
+                        children: [
+                          const Icon(Icons.key_off_rounded, color: CyberColors.amber, size: 34),
+                          const SizedBox(height: 10),
+                          const Text(
+                            'No registered or redeemed key inside your account',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: CyberColors.textPrimary,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          const Text(
+                            'You must redeem it first on the website inside My Keys. Once you redeem it, this screen updates automatically!',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: CyberColors.textSecondary,
+                              fontSize: 11.5,
+                              height: 1.4,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const SizedBox(
+                                width: 12,
+                                height: 12,
+                                child: CircularProgressIndicator(strokeWidth: 1.8, color: CyberColors.emerald),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                _refreshingKeys ? 'Checking account...' : 'Listening for redeemed key...',
+                                style: const TextStyle(
+                                  color: CyberColors.emerald,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        onPressed: widget.busy
+                            ? null
+                            : () => widget.onOpenDashboard('${_cleanBaseUrl()}/keys'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: CyberColors.emerald,
+                          foregroundColor: CyberColors.bg,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+                        ),
+                        icon: const Icon(Icons.redeem_rounded, size: 19),
+                        label: const Text(
+                          'REDEEM KEY ON WEBSITE',
+                          style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5, letterSpacing: 0.6),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        TextButton.icon(
+                          onPressed: _refreshingKeys ? null : () => _pollAccountKeys(manual: true),
+                          icon: const Icon(Icons.refresh_rounded, size: 16, color: CyberColors.cyan),
+                          label: const Text(
+                            'Refresh Now',
+                            style: TextStyle(color: CyberColors.cyan, fontSize: 11.5, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: widget.busy
+                              ? null
+                              : () {
+                                  _stopKeyPolling();
+                                  setState(() {
+                                    _selectionToken = '';
+                                    _challengeId = '';
+                                    _accountKeys = const [];
+                                    _selectedKeyId = '';
+                                    _localNotice = '';
+                                    _localError = '';
+                                  });
+                                },
+                          child: const Text('Switch Account', style: TextStyle(color: CyberColors.textSecondary, fontSize: 11.5)),
+                        ),
+                      ],
+                    ),
                   ] else ...[
                     Text(
                       'Signed in as $_accountLabel • Your Account Keys (${_accountKeys.length})',
@@ -2526,7 +2729,7 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
                     ),
                     const SizedBox(height: 4),
                     const Text(
-                      'You can only pick a key with no device connected (or already bound to this phone). Used keys are locked.',
+                      'Tap an available key below, then click Use Key. Keys connected to another device are locked.',
                       style: TextStyle(color: CyberColors.textSecondary, fontSize: 11.5, height: 1.35),
                     ),
                     const SizedBox(height: 12),
@@ -2543,8 +2746,12 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
                           final isSelected = selectable && _selectedKeyId == keyId;
                           final boundOther = k['boundToOtherDevice'] == true;
                           final boundThis = k['boundToThisDevice'] == true;
-                          final tier = (k['tier']?.toString() ?? 'pro').toUpperCase();
-                          final maxClones = (k['maxClones'] as num?)?.toInt() ?? 9;
+                          final isOwnerKey = k['tier']?.toString() == 'owner';
+                          final keyLabel = isOwnerKey
+                              ? 'OWNER KEY'
+                              : ((k['label']?.toString().isNotEmpty ?? false)
+                                  ? k['label'].toString()
+                                  : 'ReLife Key');
                           final stateReason = k['stateReason']?.toString() ?? '';
                           final preview = k['keyPreview']?.toString() ?? '';
 
@@ -2597,7 +2804,8 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
                                               children: [
                                                 Expanded(
                                                   child: Text(
-                                                    '$tier • $maxClones Clones',
+                                                    keyLabel,
+                                                    overflow: TextOverflow.ellipsis,
                                                     style: const TextStyle(
                                                       color: CyberColors.textPrimary,
                                                       fontSize: 12.5,
@@ -2672,8 +2880,8 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
                               ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.2, color: CyberColors.bg))
                               : const Icon(Icons.verified_user_rounded, size: 19),
                           label: Text(
-                            widget.busy ? 'BINDING TO THIS DEVICE...' : 'ACTIVATE SELECTED KEY',
-                            style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5, letterSpacing: 0.6),
+                            widget.busy ? 'BINDING TO THIS DEVICE...' : 'USE KEY',
+                            style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13, letterSpacing: 0.8),
                           ),
                         ),
                       )
@@ -2708,14 +2916,17 @@ class _LicenseGateViewState extends State<_LicenseGateView> {
                         TextButton(
                           onPressed: widget.busy
                               ? null
-                              : () => setState(() {
+                              : () {
+                                  _stopKeyPolling();
+                                  setState(() {
                                     _selectionToken = '';
                                     _challengeId = '';
                                     _accountKeys = const [];
                                     _selectedKeyId = '';
                                     _localNotice = '';
                                     _localError = '';
-                                  }),
+                                  });
+                                },
                           child: const Text('Switch Account', style: TextStyle(color: CyberColors.textSecondary, fontSize: 11.5)),
                         ),
                       ],
