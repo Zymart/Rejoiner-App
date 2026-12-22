@@ -5,6 +5,7 @@ import 'services/cloner_bridge.dart';
 import 'theme/cyber_theme.dart';
 import 'widgets/configure_tab.dart';
 import 'widgets/cyber_chrome.dart';
+import 'widgets/owner_tab.dart';
 import 'widgets/rejoiner_tab.dart';
 
 void main() {
@@ -955,6 +956,10 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     }
 
     final r = _readiness;
+    final isOwner = lic.isOwner;
+    final maxTabIdx = isOwner ? 3 : 2;
+    final safeTabIndex = _tabIndex.clamp(0, maxTabIdx);
+
     return CyberGridBackground(
       child: Scaffold(
         backgroundColor: Colors.transparent,
@@ -1036,7 +1041,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
                 onTogglePause: _togglePauseRejoiner,
               )
             : IndexedStack(
-                index: _tabIndex,
+                index: safeTabIndex,
                 children: [
                   _buildClonerTab(lic),
                   RejoinerTab(
@@ -1087,6 +1092,11 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
                       }
                     },
                   ),
+                  if (isOwner)
+                    OwnerTab(
+                      onSnack: _snack,
+                      onLicenseRefresh: () => _refresh(runAutoPipeline: false),
+                    ),
                 ],
               ),
         bottomNavigationBar: _rejoinerStatus.running
@@ -1099,27 +1109,33 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
           child: NavigationBar(
             backgroundColor: Colors.transparent,
             indicatorColor: CyberColors.cyan.withValues(alpha: 0.16),
-            selectedIndex: _tabIndex,
+            selectedIndex: safeTabIndex,
             onDestinationSelected: (idx) {
               setState(() => _tabIndex = idx);
               if (idx == 1) _pollRejoinerStatus();
             },
-            destinations: const [
-              NavigationDestination(
+            destinations: [
+              const NavigationDestination(
                 icon: Icon(Icons.copy_all_outlined, color: CyberColors.textSecondary),
                 selectedIcon: Icon(Icons.copy_all_rounded, color: CyberColors.cyan),
                 label: 'Cloner',
               ),
-              NavigationDestination(
+              const NavigationDestination(
                 icon: Icon(Icons.autorenew_outlined, color: CyberColors.textSecondary),
                 selectedIcon: Icon(Icons.autorenew_rounded, color: CyberColors.emerald),
                 label: 'Rejoiner',
               ),
-              NavigationDestination(
+              const NavigationDestination(
                 icon: Icon(Icons.tune_outlined, color: CyberColors.textSecondary),
                 selectedIcon: Icon(Icons.tune_rounded, color: CyberColors.cyan),
                 label: 'Configure',
               ),
+              if (isOwner)
+                const NavigationDestination(
+                  icon: Icon(Icons.workspace_premium_outlined, color: CyberColors.amber),
+                  selectedIcon: Icon(Icons.workspace_premium_rounded, color: CyberColors.amber),
+                  label: 'Owner',
+                ),
             ],
           ),
         ),
@@ -1131,6 +1147,44 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     return ListView(
       padding: const EdgeInsets.fromLTRB(18, 22, 18, 40),
       children: [
+        if (lic.broadcastBanner.isNotEmpty) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            decoration: BoxDecoration(
+              color: CyberColors.cyan.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(13),
+              border: Border.all(color: CyberColors.cyan.withValues(alpha: 0.55)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.campaign_rounded, color: CyberColors.cyan, size: 18),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    lic.broadcastBanner,
+                    style: const TextStyle(color: CyberColors.textPrimary, fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+        if (lic.isOwner && (lic.maintenanceMode || lic.appKillSwitch)) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            decoration: BoxDecoration(
+              color: CyberColors.amber.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: CyberColors.amber.withValues(alpha: 0.65)),
+            ),
+            child: Text(
+              'OWNER BYPASS ACTIVE • ${lic.appKillSwitch ? "Kill Switch ON" : ""}${lic.appKillSwitch && lic.maintenanceMode ? " & " : ""}${lic.maintenanceMode ? "Maintenance Mode ON" : ""}',
+              style: const TextStyle(color: CyberColors.amber, fontSize: 11, fontWeight: FontWeight.w900),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         if (lic.hasAppUpdate) ...[
           _buildAppUpdateBanner(lic),
           const SizedBox(height: 12),

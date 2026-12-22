@@ -207,6 +207,21 @@ class ClonerBridge {
     return LicenseStatusInfo.fromMap(res ?? const {});
   }
 
+  static Future<Map<String, dynamic>> ownerAppAction(
+    String action, [
+    Map<String, dynamic>? params,
+  ]) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'ownerAppAction',
+      {
+        'action': action,
+        'params': params ?? const <String, dynamic>{},
+      },
+    );
+    if (res == null) return const {'ok': false, 'error': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
   static Future<LicenseStatusInfo> logoutLicense() async {
     final res = await _method.invokeMethod<Map<dynamic, dynamic>>('logoutLicense');
     return LicenseStatusInfo.fromMap(res ?? const {});

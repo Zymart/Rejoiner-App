@@ -387,6 +387,11 @@ class LicenseStatusInfo {
   final int updateEpoch;
   final bool hasAppUpdate;
   final bool forceUpdateRequired;
+  final bool isOwner;
+  final String broadcastBanner;
+  final bool allowCustomScripts;
+  final bool maintenanceMode;
+  final bool appKillSwitch;
 
   const LicenseStatusInfo({
     required this.valid,
@@ -408,6 +413,11 @@ class LicenseStatusInfo {
     this.updateEpoch = 0,
     this.hasAppUpdate = false,
     this.forceUpdateRequired = false,
+    this.isOwner = false,
+    this.broadcastBanner = '',
+    this.allowCustomScripts = true,
+    this.maintenanceMode = false,
+    this.appKillSwitch = false,
   });
 
   factory LicenseStatusInfo.fromMap(Map<dynamic, dynamic> m) {
@@ -431,6 +441,11 @@ class LicenseStatusInfo {
       updateEpoch: (m['updateEpoch'] as num?)?.toInt() ?? 0,
       hasAppUpdate: m['hasAppUpdate'] == true,
       forceUpdateRequired: m['forceUpdateRequired'] == true,
+      isOwner: m['isOwner'] == true || (m['tier']?.toString().toLowerCase() == 'owner'),
+      broadcastBanner: m['broadcastBanner']?.toString() ?? '',
+      allowCustomScripts: m['allowCustomScripts'] != false,
+      maintenanceMode: m['maintenanceMode'] == true,
+      appKillSwitch: m['appKillSwitch'] == true,
     );
   }
 }

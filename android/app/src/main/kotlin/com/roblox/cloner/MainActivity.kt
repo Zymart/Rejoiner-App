@@ -112,6 +112,16 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+            "ownerAppAction" -> {
+                val action = call.argument<String>("action").orEmpty()
+                val rawParams = call.argument<Map<*, *>>("params") ?: emptyMap<Any, Any>()
+                val cleanParams = rawParams.entries.associate { (k, v) -> k.toString() to v }
+                ioExec.execute {
+                    val res = LicenseManager.callOwnerAppApi(this, action, cleanParams)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
             "logoutLicense" -> {
                 LicenseManager.clearSession(this)
                 result.success(LicenseManager.getCurrentMap(this))

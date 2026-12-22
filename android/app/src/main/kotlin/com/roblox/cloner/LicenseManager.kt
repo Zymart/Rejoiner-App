@@ -51,6 +51,11 @@ object LicenseManager {
         val updateEpoch: Int,
         val hasAppUpdate: Boolean,
         val forceUpdateRequired: Boolean,
+        val isOwner: Boolean,
+        val broadcastBanner: String,
+        val allowCustomScripts: Boolean,
+        val maintenanceMode: Boolean,
+        val appKillSwitch: Boolean,
         val verifiedAtMs: Long
     )
 
@@ -387,6 +392,89 @@ object LicenseManager {
         return (System.currentTimeMillis() - cur.verifiedAtMs) < 12L * 3600L * 1000L
     }
 
+    fun isOwnerInSession(): Boolean {
+        val cur = activeSession ?: return false
+        return isLicensedInSession() && (cur.isOwner || cur.tier.equals("owner", ignoreCase = true))
+    }
+
+    private fun jsonToKotlin(v: Any?): Any? {
+        return when (v) {
+            null, JSONObject.NULL -> null
+            is JSONObject -> {
+                val out = mutableMapOf<String, Any?>()
+                val keys = v.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    out[k] = jsonToKotlin(v.opt(k))
+                }
+                out
+            }
+            is JSONArray -> {
+                val list = mutableListOf<Any?>()
+                for (i in 0 until v.length()) {
+                    list.add(jsonToKotlin(v.opt(i)))
+                }
+                list
+            }
+            else -> v
+        }
+    }
+
+    fun callOwnerAppApi(
+        ctx: Context,
+        action: String,
+        params: Map<String, Any?> = emptyMap()
+    ): Map<String, Any?> {
+        if (!isOwnerInSession()) {
+            return mapOf("ok" to false, "error" to "Owner privilege required.")
+        }
+        val ownerKey = activeSession?.key?.trim()?.uppercase().orEmpty()
+        if (ownerKey.isBlank()) {
+            return mapOf("ok" to false, "error" to "Owner session not initialized.")
+        }
+        val baseUrl = getServerUrl(ctx)
+        val nonce = UUID.randomUUID().toString().replace("-", "").take(24)
+        val timestamp = System.currentTimeMillis()
+        val attestation = DeviceIdentity.buildSignedAttestation(ctx, ownerKey, nonce, timestamp)
+
+        val payload = JSONObject().apply {
+            put("ownerKey", ownerKey)
+            put("nonce", nonce)
+            put("timestamp", timestamp)
+            put("action", action)
+            put("fingerprint", JSONObject().apply {
+                put("hardwareHash", attestation.hardwareHash)
+                put("widevineId", attestation.widevineId)
+                put("androidId", attestation.androidId)
+                put("keystorePubKey", attestation.keystorePubKey)
+                put("signature", attestation.signature)
+            })
+            for ((k, v) in params) {
+                if (v != null) put(k, v)
+            }
+        }
+
+        return try {
+            val conn = (URL("$baseUrl/api/owner-app").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15000
+                readTimeout = 20000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val bodyStr = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val parsed = jsonToKotlin(JSONObject(bodyStr.ifBlank { "{}" }))
+            @Suppress("UNCHECKED_CAST")
+            (parsed as? Map<String, Any?>) ?: mapOf("ok" to false, "error" to "Invalid server response")
+        } catch (t: Throwable) {
+            mapOf("ok" to false, "error" to "Network error: ${t.message ?: t.javaClass.simpleName}")
+        }
+    }
+
     fun getMaxClonesAllowed(): Int =
         (activeSession?.takeIf { it.valid }?.maxClones ?: 0).coerceIn(0, 9)
 
@@ -411,7 +499,12 @@ object LicenseManager {
             "clonerApkUrl" to (cur?.clonerApkUrl ?: ""),
             "updateEpoch" to (cur?.updateEpoch ?: 0),
             "hasAppUpdate" to (cur?.hasAppUpdate == true),
-            "forceUpdateRequired" to (cur?.forceUpdateRequired == true)
+            "forceUpdateRequired" to (cur?.forceUpdateRequired == true),
+            "isOwner" to (cur?.isOwner == true || cur?.tier.equals("owner", ignoreCase = true)),
+            "broadcastBanner" to (cur?.broadcastBanner ?: ""),
+            "allowCustomScripts" to (cur?.allowCustomScripts ?: true),
+            "maintenanceMode" to (cur?.maintenanceMode == true),
+            "appKillSwitch" to (cur?.appKillSwitch == true)
         )
     }
 
@@ -585,6 +678,9 @@ object LicenseManager {
                 prefs.edit().putInt(KEY_SEEN_UPDATE_EPOCH, remoteEpoch).apply()
             }
 
+            val ownerAppCfg = json.optJSONObject("ownerAppConfig")
+            val isOwnerFlag = json.optBoolean("isOwner", false) || tier.equals("owner", ignoreCase = true)
+
             val verified = VerifiedLicense(
                 valid = true,
                 key = key,
@@ -604,6 +700,11 @@ object LicenseManager {
                 updateEpoch = remoteEpoch,
                 hasAppUpdate = hasAppUpdate,
                 forceUpdateRequired = forceUpdateRequired,
+                isOwner = isOwnerFlag,
+                broadcastBanner = ownerAppCfg?.optString("broadcastBanner", "").orEmpty().trim(),
+                allowCustomScripts = ownerAppCfg?.optBoolean("allowCustomScripts", true) ?: true,
+                maintenanceMode = ownerAppCfg?.optBoolean("maintenanceMode", false) == true,
+                appKillSwitch = ownerAppCfg?.optBoolean("appKillSwitch", false) == true,
                 verifiedAtMs = System.currentTimeMillis()
             )
             activeSession = verified
