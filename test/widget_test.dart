@@ -17,6 +17,48 @@ void main() {
     expect(kScriptChoices.singleWhere((item) => item.id == 'none').supportsAutoExecute, isFalse);
   });
 
+  testWidgets('Per clone inherits shared Buang until a clone is changed', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(640, 1100));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    RejoinerConfig? saved;
+    await tester.pumpWidget(MaterialApp(
+      theme: buildCyberTheme(),
+      home: Scaffold(body: Builder(builder: (context) => TextButton(
+        onPressed: () async {
+          saved = await showModalBottomSheet<RejoinerConfig>(
+            context: context,
+            isScrollControlled: true,
+            builder: (_) => SetupRejoinerSheet(
+              initialConfig: const RejoinerConfig(
+                selectedScript: 'buang',
+                scriptAutoExecute: true,
+                perCloneScripts: {'com.roblox.clienv': CloneScriptConfig(scriptId: 'none')},
+              ),
+              clones: [
+                InstalledClone.fromMap({'pkg': 'com.roblox.clienv', 'slotNumber': 1}),
+                InstalledClone.fromMap({'pkg': 'com.roblox.clienw', 'slotNumber': 2}),
+              ],
+            ),
+          );
+        },
+        child: const Text('Open'),
+      ))),
+    ));
+    for (final label in ['Open', 'NEXT', 'NEXT', 'Per clone']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('✓ Buang'), findsNWidgets(2));
+    await tester.tap(find.text('Nousigi').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('SAVE & START REJOIN'));
+    await tester.pumpAndSettle();
+    expect(saved!.scriptMode, 'different');
+    expect(saved!.perCloneScripts['com.roblox.clienv']!.scriptId, 'buang');
+    expect(saved!.perCloneScripts['com.roblox.clienw']!.scriptId, 'nousigi');
+    expect(saved!.perCloneScripts.values.every((script) => script.autoExecute), isTrue);
+  });
+
   test('Script choices survive mode switches independently of game mode', () {
     const config = RejoinerConfig(
       selectedScript: 'bigfroot',

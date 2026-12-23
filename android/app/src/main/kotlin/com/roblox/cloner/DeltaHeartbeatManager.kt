@@ -13,7 +13,6 @@ object DeltaHeartbeatManager {
     private val AUTOEXEC_DIR = File("/storage/emulated/0/Delta/Autoexecute")
     private val WORKSPACE_DIR = File("/storage/emulated/0/Delta/Workspace")
     const val SCRIPT_NAME = "relife_heartbeat.lua"
-    const val USER_SCRIPT_NAME = "relife_selected_script.lua"
 
     private const val HEARTBEAT_LUA = """-- ReLife Lightweight In-Game Heartbeat & Disconnect Monitor
 if getgenv and getgenv()._ReLifeHeartbeatRunning then return end
@@ -129,114 +128,6 @@ end)
             staged.delete()
             res.contains("OK")
         }.getOrDefault(false)
-    }
-
-    private fun buildScriptLua(scriptId: String, autoExecute: Boolean): String? {
-        if (!autoExecute) return null
-        return when (scriptId.lowercase()) {
-            "nousigi" -> "loadstring(game:HttpGet(\"https://nousigi.com/loader.lua\"))()\n"
-            "buang" -> "loadstring(game:HttpGet(\"https://raw.githubusercontent.com/buang5516/buanghub/main/BUANGHUB.lua\"))()\n"
-            "bigfroot" -> "loadstring(game:HttpGet(\"https://raw.githubusercontent.com/hanniii1/Loader/refs/heads/main/BFLoader.lua\"))()\n"
-            "hinahub" -> "loadstring(game:HttpGet(\"https://raw.githubusercontent.com/Threeeps/acc/refs/heads/main/HINAHUB\"))()\n"
-            else -> null
-        }
-    }
-
-    // Check both known layouts independently. A write to one cannot confirm the other.
-    private val syncFunction = """
-        sync_clone() {
-            pkg=${'$'}1
-            src=${'$'}2
-            base="/storage/emulated/0/Android/data/${'$'}pkg"
-            [ -d "${'$'}base" ] && [ ! -L "${'$'}base" ] || return 0
-            found=0
-            for layout in gloop gloop/gloop; do
-                dir="${'$'}base/files/${'$'}layout/external/Autoexecute"
-                [ -d "${'$'}dir" ] || continue
-                found=1
-                dst="${'$'}dir/$USER_SCRIPT_NAME"
-                if [ -L "${'$'}dir" ] || [ -L "${'$'}dst" ]; then
-                    echo "failed:${'$'}pkg:${'$'}layout"
-                elif [ -z "${'$'}src" ]; then
-                    rm -f "${'$'}dst" || echo "failed:${'$'}pkg:${'$'}layout"
-                elif [ -f "${'$'}dst" ] && cmp -s "${'$'}src" "${'$'}dst"; then
-                    echo "written:${'$'}pkg:${'$'}layout"
-                elif cat "${'$'}src" > "${'$'}dst" && cmp -s "${'$'}src" "${'$'}dst"; then
-                    chmod 644 "${'$'}dst" 2>/dev/null
-                    echo "written:${'$'}pkg:${'$'}layout"
-                else
-                    echo "failed:${'$'}pkg:${'$'}layout"
-                fi
-            done
-            # Other clone versions may use a different directory structure.
-            [ "${'$'}found" -eq 0 ] || return 0
-            find "${'$'}base" -type d -iname autoexecute -exec sh -c '
-                pkg=${'$'}1
-                src=${'$'}2
-                shift 2
-                for dir do
-                    dst="${'$'}dir/$USER_SCRIPT_NAME"
-                    if [ -z "${'$'}src" ]; then
-                        rm -f "${'$'}dst" || echo "failed:${'$'}pkg"
-                    elif [ ! -L "${'$'}dst" ] && [ -d "${'$'}dir" ] &&
-                         cat "${'$'}src" > "${'$'}dst" && cmp -s "${'$'}src" "${'$'}dst"; then
-                        chmod 644 "${'$'}dst" 2>/dev/null
-                        echo "written:${'$'}pkg"
-                    else
-                        echo "failed:${'$'}pkg"
-                    fi
-                done
-            ' sh "${'$'}1" "${'$'}2" {} + || echo "failed:${'$'}1"
-        }
-    """.trimIndent()
-
-    @Synchronized
-    fun syncScriptsForConfig(ctx: Context, cfg: RejoinerEngine.Config): String {
-        if (!RobloxInspector.isRootAvailable()) return "AutoExecute sync requires root."
-        val packages = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx, includeBounds = false)
-            .mapNotNull { it["pkg"] as? String }
-            .filter { it.matches(Regex("[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+")) }
-            .distinct()
-        val shared = RejoinerEngine.CloneScript(cfg.selectedScript, cfg.scriptAutoExecute)
-        val staged = mutableMapOf<String, File>()
-        val expected = mutableSetOf<String>()
-        try {
-            val cmd = StringBuilder(syncFunction).appendLine()
-            // Remove only our legacy global loader. Leave the heartbeat alone.
-            cmd.appendLine("rm -f '$AUTOEXEC_DIR/$USER_SCRIPT_NAME' || echo legacy_failed")
-            for (pkg in packages) {
-                val sc = if (cfg.scriptMode == "different") cfg.perCloneScripts[pkg] else shared
-                val content = sc?.let { buildScriptLua(it.scriptId, it.autoExecute) }
-                val src = if (content == null) "" else {
-                    expected.add(pkg)
-                    staged.getOrPut(content) {
-                        File.createTempFile("relife_", ".lua", ctx.cacheDir)
-                    }.absolutePath
-                }
-                cmd.appendLine("sync_clone '$pkg' '$src'")
-            }
-            staged.forEach { (content, file) -> file.writeText(content) }
-            cmd.appendLine("echo sync_done")
-            val output = RobloxInspector.execRoot(cmd.toString(), timeoutSec = 15L).lines().toSet()
-            if ("sync_done" !in output) return "AutoExecute sync did not finish."
-            val warnings = mutableListOf<String>()
-            if ("legacy_failed" in output) warnings.add("Could not remove the old shared loader.")
-            val layouts = listOf("gloop", "gloop/gloop")
-            for (pkg in packages) {
-                val failed = output.any { it == "failed:$pkg" || it.startsWith("failed:$pkg:") }
-                val missing = layouts.filter { "written:$pkg:$it" !in output }
-                when {
-                    pkg !in expected && failed -> warnings.add("$pkg could not remove the previous loader.")
-                    pkg !in expected -> continue
-                    missing.size == 1 -> warnings.add("$pkg skipped files/${missing.single()}/external/Autoexecute.")
-                    failed || (missing.size == 2 && "written:$pkg" !in output) ->
-                        warnings.add("$pkg has no writable Autoexecute folder.")
-                }
-            }
-            return warnings.joinToString(" ")
-        } finally {
-            staged.values.forEach { it.delete() }
-        }
     }
 
     @Volatile

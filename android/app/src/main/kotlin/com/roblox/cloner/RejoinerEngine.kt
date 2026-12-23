@@ -235,7 +235,7 @@ object RejoinerEngine {
     private val running = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
     private val pendingInitialPurge = AtomicBoolean(false)
-    private val pendingScriptSync = AtomicBoolean(false)
+    private val pendingHeartbeatSetup = AtomicBoolean(false)
     private val pendingDisplaySetup = AtomicBoolean(false)
     private val purgingNow = AtomicBoolean(false)
     private val slotStates = ConcurrentHashMap<String, SlotRuntime>()
@@ -326,7 +326,7 @@ object RejoinerEngine {
             .edit().putString(KEY_CONFIG_JSON, serialized).apply()
         LicenseManager.writeVaultField("rejoinerConfig", serialized)
         val warning = runCatching {
-            DeltaHeartbeatManager.syncScriptsForConfig(ctx.applicationContext, cfg)
+            DeltaCloneStorage.sync(ctx.applicationContext, scanLegacy = true).warning
         }.getOrDefault("AutoExecute sync failed.")
 
         // Apply running interval changes cleanly without interrupting clones
@@ -454,7 +454,7 @@ object RejoinerEngine {
             }
         }
         persistRuntimeState(appCtx)
-        pendingScriptSync.set(true)
+        pendingHeartbeatSetup.set(true)
         MainActivity.syncRejoinerOrientation(true)
         RejoinerOverlayController.showOrUpdate(appCtx, paused.get())
         // Run root display lock + 720dp on the background scheduler thread (never block UI thread
@@ -639,9 +639,8 @@ object RejoinerEngine {
     private fun monitorTick(ctx: Context) {
         val cfg = loadConfig(ctx)
         val root = RobloxInspector.isRootAvailable()
-        if (pendingScriptSync.getAndSet(false)) {
+        if (pendingHeartbeatSetup.getAndSet(false)) {
             runCatching { DeltaHeartbeatManager.ensureScriptInstalled(ctx) }
-            runCatching { DeltaHeartbeatManager.syncScriptsForConfig(ctx, cfg) }
         }
         if (pendingDisplaySetup.getAndSet(false) && root) {
             MainActivity.syncRejoinerOrientation(true)
@@ -680,6 +679,8 @@ object RejoinerEngine {
         }
 
         val clones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx, includeBounds = false, forceMemRefresh = false)
+        // New clones create storage only after their first game launch.
+        val missingKeys = if (root) DeltaCloneStorage.sync(ctx, installed = clones).missingKeys else emptySet()
         val pkgList = clones.map { it["pkg"].toString() }
         // Single lightweight batched root call reads PID + VmRSS + CPU ticks for ALL clones at once!
         val procStats = if (root && pkgList.isNotEmpty()) {
@@ -812,8 +813,7 @@ object RejoinerEngine {
 
                 // 3) Delta Executor key prompt helper (only when license file is missing/empty)
                 if (root && !inGrace && windowIsVisible &&
-                    DeltaKeyHelper.isDeltaInstalledOnStorage() &&
-                    !DeltaKeyHelper.hasValidLicenseFile()
+                    pkg in missingKeys
                 ) {
                     val triggered = DeltaKeyHelper.triggerReceiveKeyAndNotify(
                         ctx = ctx,
@@ -902,7 +902,7 @@ object RejoinerEngine {
                         hasConfiguredTarget &&
                         cpuAlive &&
                         DeltaHeartbeatManager.isScriptInstalled() &&
-                        (!DeltaKeyHelper.isDeltaInstalledOnStorage() || DeltaKeyHelper.hasValidLicenseFile())
+                        pkg !in missingKeys
                     if (canCheckLobby && !st.sawHeartbeatForLaunch) {
                         st.noGameStrikes++
                         st.state = "LOBBY"

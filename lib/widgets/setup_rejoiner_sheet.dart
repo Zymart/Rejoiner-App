@@ -108,6 +108,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
 
   // Script step state
   late String _scriptMode; // "same" | "different"
+  late bool _hasIndividualChoices;
   late String _selectedScript;
   late bool _scriptAutoExecute;
   late Map<String, String> _cloneScriptIds;
@@ -124,6 +125,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
     _sameGameName = cfg.targetGameName;
 
     _scriptMode = cfg.scriptMode == 'different' ? 'different' : 'same';
+    _hasIndividualChoices = _scriptMode == 'different';
     _selectedScript = cfg.selectedScript.isNotEmpty ? cfg.selectedScript : 'none';
     _scriptAutoExecute = cfg.scriptAutoExecute;
 
@@ -192,7 +194,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
       orElse: () => kScriptChoices.last,
     );
 
-    final nextScripts = <String, CloneScriptConfig>{};
+    final nextScripts = <String, CloneScriptConfig>{...widget.initialConfig.perCloneScripts};
     for (final c in widget.clones) {
       final sid = _cloneScriptIds[c.pkg] ?? 'none';
       final scChoice = kScriptChoices.firstWhere(
@@ -229,7 +231,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
             ? (_gameMode == 'same'
                 ? '> Select a built-in game or paste a custom Place ID / VIP link.'
                 : '> Assign a game / Place ID for each of your ${widget.clones.length} clone(s).')
-            : '> Choose which script to use (AutoExecute uses existing clone folders only).');
+            : '> AutoExecute waits for each clone to create its folders on first launch.');
 
     return Container(
       constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.90),
@@ -653,7 +655,17 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
             ChoiceChip(
               label: Text(mode == 'same' ? 'Same script for all' : 'Per clone'),
               selected: _scriptMode == mode,
-              onSelected: (_) => setState(() => _scriptMode = mode),
+              onSelected: (_) => setState(() {
+                // Start with the current shared selection, not stale overrides from an earlier save.
+                if (mode == 'different' && !_hasIndividualChoices) {
+                  for (final clone in widget.clones) {
+                    _cloneScriptIds[clone.pkg] = _selectedScript;
+                    _cloneScriptAutoExec[clone.pkg] = _scriptAutoExecute;
+                  }
+                  _hasIndividualChoices = true;
+                }
+                _scriptMode = mode;
+              }),
             ),
         ],
       ),
@@ -830,6 +842,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                 borderRadius: BorderRadius.circular(14),
                 onTap: () {
                   setState(() {
+                    if (_selectedScript != s.id) _hasIndividualChoices = false;
                     _selectedScript = s.id;
                     if (!s.supportsAutoExecute) _scriptAutoExecute = false;
                   });
@@ -895,7 +908,10 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                             style: TextStyle(color: CyberColors.textMuted, fontSize: 10.5),
                           ),
                           value: _scriptAutoExecute,
-                          onChanged: (v) => setState(() => _scriptAutoExecute = v),
+                          onChanged: (v) => setState(() {
+                            _scriptAutoExecute = v;
+                            _hasIndividualChoices = false;
+                          }),
                         ),
                       const SizedBox(height: 8),
                       Wrap(

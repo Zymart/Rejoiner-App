@@ -14,6 +14,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Test clone storage
+        run: bash test/clone_storage_test.sh
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

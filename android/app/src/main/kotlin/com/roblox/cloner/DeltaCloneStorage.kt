@@ -1,0 +1,136 @@
+package com.roblox.cloner
+
+import android.content.Context
+import android.util.AtomicFile
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/** One serialized pass for settings changes, monitor ticks and dashboard submissions. */
+object DeltaCloneStorage {
+    data class Result(
+        val warning: String = "",
+        val missingKeys: Set<String> = emptySet(),
+        val keyApplied: Boolean = false
+    )
+
+    private val packageName = Regex("[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+")
+    private val receipt = Regex("[A-Za-z0-9_.]+:gloop(/gloop)?/[Ee]xternals?")
+
+    // Keep the submitted Delta key out of the public configuration vault and Android backups.
+    private fun stateFile(ctx: Context) = AtomicFile(File(ctx.noBackupFilesDir, "delta-delivery.json"))
+
+    @Synchronized
+    fun clearKey(ctx: Context) = stateFile(ctx).delete()
+
+    private fun save(file: AtomicFile, state: JSONObject) {
+        val stream = file.startWrite()
+        try {
+            stream.write(state.toString().toByteArray())
+            file.finishWrite(stream)
+        } catch (e: Exception) {
+            file.failWrite(stream)
+            throw e
+        }
+    }
+
+    @Synchronized
+    fun sync(
+        ctx: Context,
+        installed: List<Map<String, Any?>>? = null,
+        dashboardKey: String = "",
+        scanLegacy: Boolean = false
+    ): Result {
+        val staged = mutableListOf<File>()
+        return try {
+            fun stage(content: String): String {
+                val file = File.createTempFile("relife_", ".tmp", ctx.cacheDir)
+                staged.add(file)
+                file.writeText(content)
+                return file.absolutePath
+            }
+
+            val file = stateFile(ctx)
+            val state = try {
+                JSONObject(String(file.readFully(), Charsets.UTF_8))
+            } catch (_: org.json.JSONException) {
+                // A corrupt delivery receipt must not prevent script updates.
+                JSONObject()
+            } catch (_: java.io.FileNotFoundException) {
+                JSONObject()
+            }
+            val submitted = dashboardKey.filterNot { it.isWhitespace() }
+            if (submitted.length >= 4 && submitted != state.optString("key")) {
+                state.put("key", submitted).put("delivered", JSONArray())
+                save(file, state)
+            }
+            if (!RobloxInspector.isRootAvailable()) return Result("AutoExecute sync requires root.")
+            val key = state.optString("key")
+            val keyPath = if (key.isEmpty()) "" else stage(key)
+            val previous = state.optJSONArray("delivered") ?: JSONArray()
+            val delivered = (0 until previous.length()).map { previous.optString(it) }
+                .filter { receipt.matches(it) }.toSet()
+
+            // Reload under the same lock so an older monitor tick cannot undo a more recent save.
+            val cfg = RejoinerEngine.loadConfig(ctx)
+            val shared = RejoinerEngine.CloneScript(cfg.selectedScript, cfg.scriptAutoExecute)
+            val clones = installed ?: RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx, includeBounds = false)
+            val loaders = mutableMapOf<String, String>()
+            val cmd = StringBuilder(ctx.assets.open("sync_clone_storage.sh").bufferedReader().use { it.readText() }
+                .replace("\r\n", "\n")).appendLine()
+            cmd.appendLine("data_root=/storage/emulated/0/Android/data")
+            cmd.appendLine("scan_legacy=${if (scanLegacy) 1 else 0}")
+            if (scanLegacy) {
+                cmd.appendLine("rm -f '/storage/emulated/0/Delta/Autoexecute/relife_selected_script.lua' || echo legacy_failed")
+            }
+            for (clone in clones) {
+                val pkg = clone["pkg"] as? String ?: continue
+                if (!packageName.matches(pkg)) continue
+                val selection = if (cfg.scriptMode == "different") cfg.perCloneScripts[pkg] else shared
+                val content = selection?.let { buildScriptLua(it.scriptId, it.autoExecute) }
+                val src = if (content == null) "" else loaders.getOrPut(content) { stage(content) }
+                val cacheKey = if (clone["isDelta"] == true || clone["isClonedByUs"] == true) keyPath else ""
+                val sent = delivered.filter { it.startsWith("$pkg:") }.joinToString("|") { it.substringAfter(':') }
+                cmd.appendLine("sync_clone '$pkg' '$src' '$cacheKey' '|$sent|'")
+            }
+            cmd.appendLine("echo sync_done")
+            val lines = RobloxInspector.execRoot(cmd.toString(), timeoutSec = 15L).lines().toSet()
+            if ("sync_done" !in lines) return Result("Clone storage sync timed out. Retrying on the next check.")
+
+            fun values(prefix: String) = lines.filter { it.startsWith(prefix) }
+                .map { it.removePrefix(prefix) }.toSet()
+            val confirmed = values("delivered:").filter { receipt.matches(it) }.toSet()
+            if (confirmed != delivered) {
+                state.put("delivered", JSONArray(confirmed))
+                save(file, state)
+            }
+            val errors = values("script_error:") + values("key_error:")
+            val warning = when {
+                errors.isNotEmpty() -> "Could not update ${errors.size} clone(s). Will retry automatically."
+                "legacy_failed" in lines -> "Could not remove the previous shared loader."
+                else -> ""
+            }
+            Result(
+                warning = warning,
+                missingKeys = values("cache:") - values("licensed:"),
+                keyApplied = submitted.isNotEmpty() && submitted == key && confirmed.isNotEmpty() &&
+                    values("key_error:").isEmpty()
+            )
+        } catch (_: Exception) {
+            Result("Clone storage sync failed. Retrying on the next check.")
+        } finally {
+            staged.forEach { it.delete() }
+        }
+    }
+
+    private fun buildScriptLua(scriptId: String, autoExecute: Boolean): String? {
+        if (!autoExecute) return null
+        return when (scriptId.lowercase()) {
+            "nousigi" -> "loadstring(game:HttpGet(\"https://nousigi.com/loader.lua\"))()\n"
+            "buang" -> "loadstring(game:HttpGet(\"https://raw.githubusercontent.com/buang5516/buanghub/main/BUANGHUB.lua\"))()\n"
+            "bigfroot" -> "loadstring(game:HttpGet(\"https://raw.githubusercontent.com/hanniii1/Loader/refs/heads/main/BFLoader.lua\"))()\n"
+            "hinahub" -> "loadstring(game:HttpGet(\"https://raw.githubusercontent.com/Threeeps/acc/refs/heads/main/HINAHUB\"))()\n"
+            else -> null
+        }
+    }
+}

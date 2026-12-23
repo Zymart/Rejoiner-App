@@ -35,15 +35,13 @@ private data class DeltaPanelCoords(
 
 /**
  * Handles Delta Executor key notifications & remote key placement:
- * - Detects missing/empty `/storage/emulated/0/Delta/Internals/Cache/license`.
+ * - Handles clones missing their own Delta license.
  * - Taps "Receive Key" inside a visible clone window (with cooldown), immediately stops Chrome/browser
  *   so it never stays open, returns to ReLife Console, reads the copied official key link, and notifies
  *   BOTH the client's Discord Webhook AND the client's ReLife Dashboard Notifications tab.
- * - Writes any key queued from the Dashboard's "Put Delta Key" button into `.license` and ACKs it.
+ * - Acknowledges dashboard keys after DeltaCloneStorage confirms delivery.
  */
 object DeltaKeyHelper {
-    private const val DELTA_DIR_PATH = "/storage/emulated/0/Delta"
-    private const val LICENSE_PATH = "/storage/emulated/0/Delta/Internals/Cache/license"
     private const val COOLDOWN_MS = 5 * 60 * 1000L
 
     private val DELTA_PORTAL_HOSTS = listOf(
@@ -66,51 +64,6 @@ object DeltaKeyHelper {
     fun onPeekClipboardResult(text: String) {
         peekResult = text.trim()
         peekLatch?.countDown()
-    }
-
-    fun isDeltaInstalledOnStorage(): Boolean {
-        val d = File(DELTA_DIR_PATH)
-        if (d.exists() && d.isDirectory) return true
-        return RobloxInspector.isRootAvailable() &&
-            RobloxInspector.execRoot("[ -d '$DELTA_DIR_PATH' ] && echo YES || echo NO", timeoutSec = 4L).contains("YES")
-    }
-
-    fun hasValidLicenseFile(): Boolean {
-        val f = File(LICENSE_PATH)
-        val directLen = runCatching { if (f.exists()) f.length() else -1L }.getOrDefault(-1L)
-        if (directLen > 8L) return true
-        if (!RobloxInspector.isRootAvailable()) return directLen > 8L
-        val sz = RobloxInspector.execRoot("stat -c '%s' '$LICENSE_PATH' 2>/dev/null || echo 0", timeoutSec = 4L)
-            .trim().toLongOrNull() ?: 0L
-        return sz > 8L
-    }
-
-    fun writeDeltaKey(ctx: Context, rawKey: String): Boolean {
-        val clean = rawKey.replace(Regex("\\s+"), "").trim()
-        if (clean.length < 4) return false
-
-        val directOk = runCatching {
-            val f = File(LICENSE_PATH)
-            f.parentFile?.mkdirs()
-            f.writeText(clean)
-            f.exists() && f.length() >= clean.length
-        }.getOrDefault(false)
-        if (directOk) return true
-
-        if (!RobloxInspector.isRootAvailable()) return false
-        val staged = File(ctx.cacheDir, "relife_delta_lic.tmp")
-        return runCatching {
-            staged.writeText(clean)
-            staged.setReadable(true, false)
-            val res = RobloxInspector.execRoot(
-                "mkdir -p '/storage/emulated/0/Delta/Internals/Cache' && " +
-                    "cat '${staged.absolutePath}' > '$LICENSE_PATH' && chmod 666 '$LICENSE_PATH' && " +
-                    "[ -s '$LICENSE_PATH' ] && echo OK || echo FAIL",
-                timeoutSec = 8L
-            )
-            staged.delete()
-            res.contains("OK")
-        }.getOrDefault(false)
     }
 
     /**

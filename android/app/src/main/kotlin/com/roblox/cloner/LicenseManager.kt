@@ -97,6 +97,7 @@ object LicenseManager {
 
     fun clearSession(ctx: Context) {
         activeSession = null
+        DeltaCloneStorage.clearKey(ctx)
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit().remove(KEY_SAVED_LICENSE).apply()
         writeVaultField("key", "")
@@ -720,6 +721,7 @@ object LicenseManager {
                 )
             }
 
+            if (getSavedKey(ctx) != key) DeltaCloneStorage.clearKey(ctx)
             ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
                 .edit().putString(KEY_SAVED_LICENSE, key).apply()
             writeVaultField("key", key)
@@ -788,9 +790,10 @@ object LicenseManager {
                 verifiedAtMs = System.currentTimeMillis()
             )
             activeSession = verified
-            if (pendingDeltaKey.isNotEmpty()) {
-                val wrote = DeltaKeyHelper.writeDeltaKey(ctx, pendingDeltaKey)
-                if (wrote) {
+            // While idle, the dashboard refresh also catches folders created by manual launches.
+            if (pendingDeltaKey.isNotEmpty() || !RejoinerEngine.isRunning()) {
+                val storage = DeltaCloneStorage.sync(ctx, dashboardKey = pendingDeltaKey)
+                if (storage.keyApplied) {
                     DeltaKeyHelper.ackDeltaKey(baseUrl, key, attestation.hardwareHash)
                     if (RejoinerEngine.isRunning() || RejoinerEngine.shouldRestoreOnLaunch(ctx)) {
                         RejoinerEngine.restartFreshAfterKeyUpdate(ctx)
