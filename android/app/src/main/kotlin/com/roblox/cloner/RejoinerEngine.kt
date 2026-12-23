@@ -577,6 +577,7 @@ object RejoinerEngine {
         pendingDisplaySetup.set(false)
         scheduler?.shutdownNow()
         scheduler = null
+        DeltaCloneStorage.cancelLaunchChecks()
         slotStates.values.forEach {
             it.freezeStrikes = 0
             it.lastCpuTicks = -1L
@@ -654,7 +655,8 @@ object RejoinerEngine {
 
         val clones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx, includeBounds = false, forceMemRefresh = false)
         // New clones create storage only after their first game launch.
-        val missingKeys = if (root) DeltaCloneStorage.sync(ctx, installed = clones).missingKeys else emptySet()
+        val storage = if (root) DeltaCloneStorage.sync(ctx, installed = clones) else DeltaCloneStorage.Result()
+        val missingKeys = storage.missingKeys
         val pkgList = clones.map { it["pkg"].toString() }
         // Single lightweight batched root call reads PID + VmRSS + CPU ticks for ALL clones at once!
         val procStats = if (root && pkgList.isNotEmpty()) {
@@ -912,7 +914,13 @@ object RejoinerEngine {
                 }
 
                 st.state = if (inGrace) "STARTING" else "RUNNING"
-                st.detail = if (inGrace) {
+                st.detail = if (pkg in storage.keyErrors) {
+                    "Delta license write failed • retrying"
+                } else if (pkg in storage.scriptErrors) {
+                    "AutoExecute write failed • retrying"
+                } else if (pkg in missingKeys) {
+                    "Delta key needed • use Put Delta Key"
+                } else if (inGrace) {
                     "Loading (${cfg.startupGraceSec - elapsedSinceLaunchSec}s grace)"
                 } else {
                     val pingPart = if (st.pingMs > 0) "${st.pingMs}ms • " else hbStatusTag
@@ -1072,6 +1080,7 @@ object RejoinerEngine {
         st.lastLaunchMs = now
         lastGlobalLaunchMs = now
         if (ok) {
+            DeltaCloneStorage.checkAfterLaunch(ctx)
             st.relaunchCount++
             totalRelaunches++
             st.state = "STARTING"

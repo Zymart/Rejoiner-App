@@ -27,63 +27,92 @@ replace_if_changed() {
 }
 
 sync_loader() {
-    local dir="$1" dst="$1/relife_selected_script.lua"
+    local dir="$1" dst="" old id
     [ -d "$dir" ] && [ ! -L "$dir" ] || return 0
-    if [ -z "$loader" ]; then
-        if [ -e "$dst" ]; then
-            rm -f "$dst" || echo "script_error:$pkg"
+    if [ -n "$loader" ]; then
+        case "$script_id" in
+            buang|nousigi|bigfroot|hinahub) dst="$dir/relife_$script_id.lua" ;;
+            *) echo "script_error:$pkg"; return 0 ;;
+        esac
+        # Install first. A failed update must not remove the previous selection.
+        if ! replace_if_changed "$loader" "$dst"; then
+            echo "script_error:$pkg"
+            return 0
         fi
-    elif replace_if_changed "$loader" "$dst"; then
         echo "script_ok:$pkg"
-    else
-        echo "script_error:$pkg"
     fi
+    # Only remove ReLife's other selections, never the heartbeat or personal scripts.
+    for id in selected_script buang nousigi bigfroot hinahub; do
+        old="$dir/relife_$id.lua"
+        if [ "$old" != "$dst" ] && [ -f "$old" ] && [ ! -L "$old" ]; then
+            rm -f "$old" || echo "script_error:$pkg"
+        fi
+    done
 }
 
 sync_cache() {
-    local cache="$1" tag="$2" dst="$1/license" size
+    local cache="$1" tag="$2" dst="$1/license" size=0 seen=0
     [ -d "$cache" ] && [ ! -L "$cache" ] || return 0
     echo "cache:$pkg"
-    if [ -L "$dst" ]; then
+    if [ -L "$dst" ] || { [ -e "$dst" ] && [ ! -f "$dst" ]; }; then
         echo "key_error:$pkg"
         return 0
     fi
-    # Delta may consume, replace or expire a key. Deliver a submission only once per cache.
-    if [ -n "$keyfile" ]; then
-        case "$receipts" in
-            *"|$tag|"*) echo "delivered:$pkg:$tag" ;;
-            *)
-                if replace_if_changed "$keyfile" "$dst"; then
-                    echo "delivered:$pkg:$tag"
-                else
-                    echo "key_error:$pkg"
-                fi
-                ;;
-        esac
-    fi
     if [ -f "$dst" ]; then
         size=$(stat -c %s "$dst" 2>/dev/null) || size=0
-        if [ "$size" -gt 8 ]; then echo "licensed:$pkg"; fi
     fi
+    # Older receipts omitted the final Cache component. A receipt alone
+    # cannot prove delivery after Delta removes or recreates its cache.
+    case "$receipts" in
+        *"|$tag|"*|*"|${tag%/*}|"*) seen=1 ;;
+    esac
+    if [ -n "$keyfile" ]; then
+        # Preserve a nonempty license Delta refreshed itself. Repair missing,
+        # empty or truncated files even when the same path was delivered before.
+        if { [ "$seen" = 1 ] && [ "$size" -gt 8 ]; } || replace_if_changed "$keyfile" "$dst"; then
+            echo "delivered:$pkg:$tag"
+        else
+            echo "key_error:$pkg"
+            return 0
+        fi
+    elif [ "$size" -le 8 ]; then
+        echo "missing:$pkg"
+        return 0
+    fi
+    echo "licensed:$pkg"
 }
 
 sync_clone() {
-    local pkg="$1" loader="$2" keyfile="$3" receipts="$4"
-    local base="$data_root/$1/files" layout ext dir cache auto found=0
+    local pkg="$1" loader="$2" keyfile="$3" receipts="$4" script_id="${5:-}"
+    local base="$data_root/$1/files" layout parent dir internal cache auto found=0
     [ -d "$base" ] && [ ! -L "$data_root/$pkg" ] && [ ! -L "$base" ] || return 0
-    for layout in gloop gloop/gloop; do
-        [ ! -L "$base/gloop" ] && [ ! -L "$base/$layout" ] || continue
-        for dir in "$base/$layout"/[Ee]xternal "$base/$layout"/[Ee]xternals; do
-            ext=${dir##*/}
+    for layout in gloop gloop/gloop Delta .; do
+        parent="$base/$layout"
+        [ -d "$parent" ] && [ ! -L "$parent" ] || continue
+        if [ "$layout" = gloop/gloop ] && [ -L "$base/gloop" ]; then continue; fi
+        for dir in "$parent"/[Ee]xternal "$parent"/[Ee]xternals "$parent"/[Ii]nternal "$parent"/[Ii]nternals; do
             [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+            # SeaPhone keeps Internals inside external, alongside Autoexecute.
+            # The cache may appear before Autoexecute, or vice versa.
+            case "${dir##*/}" in
+                [Ee]xternal*)
+                    for internal in "$dir"/[Ii]nternals "$dir"/[Ii]nternal; do
+                        [ -d "$internal" ] && [ ! -L "$internal" ] || continue
+                        for cache in "$internal"/[Cc]ache; do
+                            sync_cache "$cache" "$layout/${dir##*/}/${internal##*/}/${cache##*/}"
+                        done
+                    done
+                    ;;
+            esac
+            for cache in "$dir"/[Cc]ache; do
+                sync_cache "$cache" "$layout/${dir##*/}/${cache##*/}"
+            done
+            case "${dir##*/}" in [Ii]nternal*) continue ;; esac
             for auto in "$dir"/[Aa]uto[Ee]xecute; do
                 [ -d "$auto" ] || continue
                 found=1
                 sync_loader "$auto"
             done
-            cache="$dir/Cache"
-            if [ ! -d "$cache" ]; then cache="$dir/cache"; fi
-            sync_cache "$cache" "$layout/$ext"
         done
     done
     # Older layouts can have Autoexecute elsewhere under files.

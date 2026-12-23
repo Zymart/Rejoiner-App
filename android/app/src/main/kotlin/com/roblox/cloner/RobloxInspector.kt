@@ -270,11 +270,7 @@ object RobloxInspector {
     @Volatile
     private var lastLiveMemAtMs: Long = 0L
 
-    fun listInstalledClonesWithLiveTelemetry(
-        ctx: Context,
-        includeBounds: Boolean = false,
-        forceMemRefresh: Boolean = false
-    ): List<Map<String, Any?>> {
+    fun listInstalledClones(ctx: Context): List<Map<String, Any?>> {
         val pm = ctx.packageManager
         val pkgs = runCatching { pm.getInstalledPackages(PackageManager.GET_META_DATA) }.getOrDefault(emptyList())
         val installed = mutableListOf<Map<String, Any?>>()
@@ -335,7 +331,15 @@ object RobloxInspector {
         }
         cloneMetaCache.keys.retainAll(seenPkgs)
 
-        val sortedInstalled = installed.sortedBy { (it["slotNumber"] as? Int) ?: 99 }
+        return installed.sortedBy { (it["slotNumber"] as? Int) ?: 99 }
+    }
+
+    fun listInstalledClonesWithLiveTelemetry(
+        ctx: Context,
+        includeBounds: Boolean = false,
+        forceMemRefresh: Boolean = false
+    ): List<Map<String, Any?>> {
+        val sortedInstalled = listInstalledClones(ctx)
         val root = isRootAvailable()
         val now = System.currentTimeMillis()
         val liveMem = if (root && sortedInstalled.isNotEmpty()) {
@@ -604,6 +608,7 @@ $sizeLines
                 applied++
             }
         }
+        if (applied > 0) DeltaCloneStorage.checkAfterLaunch(ctx)
         return applied
     }
 

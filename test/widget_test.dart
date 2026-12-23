@@ -29,9 +29,7 @@ void main() {
             context: context,
             isScrollControlled: true,
             builder: (_) => SetupRejoinerSheet(
-              initialConfig: const RejoinerConfig(
-                selectedScript: 'buang',
-                scriptAutoExecute: true,
+              initialConfig: saved ?? const RejoinerConfig(
                 perCloneScripts: {'com.roblox.clienv': CloneScriptConfig(scriptId: 'none')},
               ),
               clones: [
@@ -44,6 +42,15 @@ void main() {
         child: const Text('Open'),
       ))),
     ));
+    // A user selects Buang once without touching the AutoExecute switch.
+    for (final label in ['Open', 'NEXT', 'NEXT', 'Buang', 'SAVE & START REJOIN']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+    expect(saved!.scriptMode, 'same');
+    expect(saved!.selectedScript, 'buang');
+    expect(saved!.scriptAutoExecute, isTrue);
+    saved = RejoinerConfig.fromMap(saved!.toMap());
     for (final label in ['Open', 'NEXT', 'NEXT', 'Per clone']) {
       await tester.tap(find.text(label));
       await tester.pumpAndSettle();

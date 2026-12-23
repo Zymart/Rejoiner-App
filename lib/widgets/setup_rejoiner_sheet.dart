@@ -742,7 +742,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                       onTap: () {
                         setState(() {
                           _cloneScriptIds[c.pkg] = s.id;
-                          if (!s.supportsAutoExecute) _cloneScriptAutoExec[c.pkg] = false;
+                          if (!active) _cloneScriptAutoExec[c.pkg] = s.supportsAutoExecute;
                         });
                       },
                       child: Container(
@@ -845,9 +845,11 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                 borderRadius: BorderRadius.circular(14),
                 onTap: () {
                   setState(() {
-                    if (_selectedScript != s.id) _hasIndividualChoices = false;
+                    if (_selectedScript != s.id) {
+                      _hasIndividualChoices = false;
+                      _scriptAutoExecute = s.supportsAutoExecute;
+                    }
                     _selectedScript = s.id;
-                    if (!s.supportsAutoExecute) _scriptAutoExecute = false;
                   });
                 },
                 child: Padding(
@@ -908,9 +910,9 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                               'Enable AutoExecute',
                               style: const TextStyle(color: CyberColors.textPrimary, fontSize: 12.5, fontWeight: FontWeight.w700),
                             ),
-                            subtitle: const Text(
-                              'Use this loader for all installed clones',
-                              style: TextStyle(color: CyberColors.textMuted, fontSize: 10.5),
+                            subtitle: Text(
+                              'Save relife_${s.id}.lua when each clone creates Autoexecute',
+                              style: const TextStyle(color: CyberColors.textMuted, fontSize: 10.5),
                             ),
                             value: _scriptAutoExecute,
                             onChanged: (v) => setState(() {

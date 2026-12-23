@@ -360,6 +360,7 @@ class MainActivity : FlutterActivity() {
                 val pkg = call.argument<String>("pkg").orEmpty()
                 ioExec.execute {
                     val ok = RobloxInspector.launchPackage(this, pkg)
+                    if (ok) DeltaCloneStorage.checkAfterLaunch(this)
                     mainHandler.post { result.success(ok) }
                 }
             }

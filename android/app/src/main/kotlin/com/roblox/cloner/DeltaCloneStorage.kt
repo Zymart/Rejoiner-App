@@ -5,17 +5,41 @@ import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /** One serialized pass for settings changes, monitor ticks and dashboard submissions. */
 object DeltaCloneStorage {
     data class Result(
         val warning: String = "",
         val missingKeys: Set<String> = emptySet(),
+        val keyErrors: Set<String> = emptySet(),
+        val scriptErrors: Set<String> = emptySet(),
         val keyApplied: Boolean = false
     )
 
     private val packageName = Regex("[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+")
-    private val receipt = Regex("[A-Za-z0-9_.]+:gloop(/gloop)?/[Ee]xternals?")
+    private val receipt = Regex("""[A-Za-z0-9_.]+:(gloop(/gloop)?|Delta|[.])/([Ee]xternals?(/[Ii]nternals?)?|[Ii]nternals?)(/[Cc]ache)?""")
+
+    // A clone can create Autoexecute and Cache at different points during startup.
+    // Share one bounded set of retries across launches. Each pass reloads the saved
+    // settings and the installed packages, even for clones that are still signed out.
+    private val checks = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
+    private var pending = emptyList<ScheduledFuture<*>>()
+
+    fun cancelLaunchChecks() = synchronized(checks) {
+        pending.forEach { it.cancel(false) }
+        pending = emptyList()
+    }
+
+    fun checkAfterLaunch(ctx: Context) = synchronized(checks) {
+        val app = ctx.applicationContext
+        cancelLaunchChecks()
+        pending = listOf(1L, 4L, 10L, 22L, 45L, 90L).map { seconds ->
+            checks.schedule(Runnable { sync(app) }, seconds, TimeUnit.SECONDS)
+        }
+    }
 
     // Keep the submitted Delta key out of the public configuration vault and Android backups.
     private fun stateFile(ctx: Context) = AtomicFile(File(ctx.noBackupFilesDir, "delta-delivery.json"))
@@ -74,7 +98,7 @@ object DeltaCloneStorage {
             // Reload under the same lock so an older monitor tick cannot undo a more recent save.
             val cfg = RejoinerEngine.loadConfig(ctx)
             val shared = RejoinerEngine.CloneScript(cfg.selectedScript, cfg.scriptAutoExecute)
-            val clones = installed ?: RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx, includeBounds = false)
+            val clones = installed ?: RobloxInspector.listInstalledClones(ctx)
             val loaders = mutableMapOf<String, String>()
             val cmd = StringBuilder(ctx.assets.open("sync_clone_storage.sh").bufferedReader().use { it.readText() }
                 .replace("\r\n", "\n")).appendLine()
@@ -86,12 +110,16 @@ object DeltaCloneStorage {
             for (clone in clones) {
                 val pkg = clone["pkg"] as? String ?: continue
                 if (!packageName.matches(pkg)) continue
-                val selection = if (cfg.scriptMode == "different") cfg.perCloneScripts[pkg] else shared
-                val content = selection?.let { buildScriptLua(it.scriptId, it.autoExecute) }
+                val selection = if (cfg.scriptMode == "different") cfg.perCloneScripts[pkg] ?: shared else shared
+                val scriptId = selection.scriptId.lowercase()
+                val content = buildScriptLua(scriptId, selection.autoExecute)
+                val loaderId = if (content == null) "" else scriptId
                 val src = if (content == null) "" else loaders.getOrPut(content) { stage(content) }
                 val cacheKey = if (clone["isDelta"] == true || clone["isClonedByUs"] == true) keyPath else ""
-                val sent = delivered.filter { it.startsWith("$pkg:") }.joinToString("|") { it.substringAfter(':') }
-                cmd.appendLine("sync_clone '$pkg' '$src' '$cacheKey' '|$sent|'")
+                // A fresh submission also replaces a changed key at an existing path.
+                val sent = if (submitted.isNotEmpty() && submitted == key) "" else delivered
+                    .filter { it.startsWith("$pkg:") }.joinToString("|") { it.substringAfter(':') }
+                cmd.appendLine("sync_clone '$pkg' '$src' '$cacheKey' '|$sent|' '$loaderId'")
             }
             cmd.appendLine("echo sync_done")
             val lines = RobloxInspector.execRoot(cmd.toString(), timeoutSec = 15L).lines().toSet()
@@ -104,7 +132,9 @@ object DeltaCloneStorage {
                 state.put("delivered", JSONArray(confirmed))
                 save(file, state)
             }
-            val errors = values("script_error:") + values("key_error:")
+            val scriptErrors = values("script_error:")
+            val keyErrors = values("key_error:")
+            val errors = scriptErrors + keyErrors
             val warning = when {
                 errors.isNotEmpty() -> "Could not update ${errors.size} clone(s). Will retry automatically."
                 "legacy_failed" in lines -> "Could not remove the previous shared loader."
@@ -112,9 +142,11 @@ object DeltaCloneStorage {
             }
             Result(
                 warning = warning,
-                missingKeys = values("cache:") - values("licensed:"),
+                missingKeys = values("missing:"),
+                keyErrors = keyErrors,
+                scriptErrors = scriptErrors,
                 keyApplied = submitted.isNotEmpty() && submitted == key && confirmed.isNotEmpty() &&
-                    values("key_error:").isEmpty()
+                    keyErrors.isEmpty()
             )
         } catch (_: Exception) {
             Result("Clone storage sync failed. Retrying on the next check.")
