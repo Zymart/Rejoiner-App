@@ -42,6 +42,7 @@ public final class RootDisplayDaemon {
     static final int CMD_CLOSE = 3;
     static final int CMD_SET_SURFACE = 4;
     static final int CMD_STOP_ALL = 5;
+    static final int CMD_RESIZE = 6;
 
     static final int EV_READY = 10;
     static final int EV_ERROR = 11;
@@ -57,8 +58,8 @@ public final class RootDisplayDaemon {
         final String pkg;
         final VirtualDisplay vd;
         final int displayId;
-        final int width;
-        final int height;
+        int width;
+        int height;
         Surface surface;
         Messenger replyTo;
         long downTime = 0L;
@@ -299,6 +300,9 @@ public final class RootDisplayDaemon {
                 break;
             case CMD_SET_SURFACE:
                 updateSurface(pkg, b);
+                break;
+            case CMD_RESIZE:
+                resizeDisplay(pkg, b);
                 break;
             case CMD_CLOSE:
                 closeDisplay(pkg, b.getBoolean("killApp", true));
@@ -573,6 +577,22 @@ public final class RootDisplayDaemon {
             if (e.surface != null && e.surface != s) e.surface.release();
             e.surface = s;
         } catch (Throwable ignored) {
+        }
+    }
+
+    private void resizeDisplay(String pkg, Bundle b) {
+        Entry e = entries.get(pkg);
+        if (e == null || e.vd == null) return;
+        int w = Math.max(320, b.getInt("width", e.width));
+        int h = Math.max(320, b.getInt("height", e.height));
+        int dpi = Math.max(80, Math.min(480, b.getInt("dpi", 213)));
+        try {
+            e.vd.resize(w, h, dpi);
+            e.width = w;
+            e.height = h;
+            System.err.println(TAG + " resized " + pkg + " -> " + w + "x" + h + "@" + dpi);
+        } catch (Throwable t) {
+            System.err.println(TAG + " resize failed: " + t);
         }
     }
 

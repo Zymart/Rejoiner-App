@@ -27,11 +27,13 @@ object LiveDashboard {
     private const val LIVE_VERSION = 2
     private const val SERVICE = "com.robloxcloner.runtime.LiveSessionService"
     private const val PERMISSION = "com.roblox.cloner.permission.LIVE_SESSION"
-    // 1024x576 @ 128dpi => smallestWidth = 576 * 160 / 128 = 720dp (tablet landscape mode!).
-    // Roblox Login, Home, Delta UI, and in-game all render full 16:9 landscape with zero portrait pillarboxing!
-    private const val WIDTH = 1024
-    private const val HEIGHT = 576
-    private const val DPI = 128
+    // Landscape (in-game / deep-link join) vs Portrait (Login / Roblox Home fills phone edge-to-edge!)
+    private const val LAND_WIDTH = 1024
+    private const val LAND_HEIGHT = 576
+    private const val LAND_DPI = 160
+    private const val PORT_WIDTH = 576
+    private const val PORT_HEIGHT = 1024
+    private const val PORT_DPI = 213
     private const val START = 1
     private const val TOUCH = 2
     private const val END = 3
@@ -134,6 +136,16 @@ object LiveDashboard {
                     "stopAll" -> {
                         val pkgs = call.argument<List<String>>("packages").orEmpty()
                         if (enabled()) stopMany(pkgs)
+                        result.success(null)
+                    }
+                    "resize" -> {
+                        val pkg = call.argument<String>("pkg").orEmpty()
+                        val w = (call.argument<Number>("width"))?.toInt() ?: 0
+                        val h = (call.argument<Number>("height"))?.toInt() ?: 0
+                        val dpi = (call.argument<Number>("dpi"))?.toInt() ?: PORT_DPI
+                        if (enabled() && pkg.isNotBlank() && w >= 320 && h >= 320) {
+                            sessions[pkg]?.resizeDisplay(w, h, dpi)
+                        }
                         result.success(null)
                     }
                     else -> result.notImplemented()
@@ -507,7 +519,11 @@ object LiveDashboard {
             fallback(pkg, uri, "Preview unavailable.")
             return
         }
-        val session = Session(pkg, uid, texture, uri, rootMode = useRoot)
+        val isGameJoin = uri.isNotBlank()
+        val initW = if (isGameJoin) LAND_WIDTH else PORT_WIDTH
+        val initH = if (isGameJoin) LAND_HEIGHT else PORT_HEIGHT
+        val initDpi = if (isGameJoin) LAND_DPI else PORT_DPI
+        val session = Session(pkg, uid, texture, uri, rootMode = useRoot, width = initW, height = initH, dpi = initDpi)
         sessions[pkg] = session
         active.add(pkg)
         blocked.remove(pkg)
@@ -531,7 +547,7 @@ object LiveDashboard {
             "blocked" to (pkg in blocked), "needsUpdate" to (pkg in legacy)) }
         sessions.forEach { (pkg, s) ->
             feeds[pkg] = mapOf("textureId" to s.texture.id(), "ready" to s.ready,
-                "width" to WIDTH, "height" to HEIGHT, "message" to s.detail)
+                "width" to s.width, "height" to s.height, "message" to s.detail)
         }
         return mapOf("enabled" to enabled(), "feeds" to feeds, "message" to message,
             "updating" to updating, "scanning" to scanning)
@@ -546,7 +562,10 @@ object LiveDashboard {
         val uid: Int,
         val texture: TextureRegistry.SurfaceProducer,
         var uri: String,
-        val rootMode: Boolean = false
+        val rootMode: Boolean = false,
+        var width: Int = PORT_WIDTH,
+        var height: Int = PORT_HEIGHT,
+        var dpi: Int = PORT_DPI
     ) : ServiceConnection {
         var ready = false
         var detail = "Opening game…"
@@ -650,13 +669,23 @@ object LiveDashboard {
             disconnected()
         }
 
+        fun resizeDisplay(w: Int, h: Int, newDpi: Int) {
+            if (!rootMode || released || sessions[pkg] !== this) return
+            width = w
+            height = h
+            dpi = newDpi
+            runCatching { texture.setSize(w, h) }
+            RootDisplayClient.resize(pkg, w, h, newDpi)
+            publish()
+        }
+
         fun startRoot(launch: Boolean) {
             shouldLaunch = launch
             detail = "Starting private display…"
             main.removeCallbacks(timeout)
             main.postDelayed(timeout, 25000)
             val surface = runCatching {
-                texture.setSize(WIDTH, HEIGHT)
+                texture.setSize(width, height)
                 texture.surface
             }.getOrNull()
             if (surface == null) {
@@ -664,10 +693,13 @@ object LiveDashboard {
                 return
             }
             val link = uri
+            val w = width
+            val h = height
+            val d = dpi
             publish()
             worker.execute {
                 val comp = resolveEntryComponent(pkg, link)
-                val ok = RootDisplayClient.open(app, pkg, comp, link, surface, WIDTH, HEIGHT, DPI, launch)
+                val ok = RootDisplayClient.open(app, pkg, comp, link, surface, w, h, d, launch)
                 if (!ok) {
                     val reason = RootDisplayClient.lastError.ifBlank {
                         "Root display daemon failed to start. Check su & relife_vdisp.log."
@@ -680,7 +712,7 @@ object LiveDashboard {
         fun bind(launch: Boolean) {
             shouldLaunch = launch
             bound = runCatching {
-                texture.setSize(WIDTH, HEIGHT)
+                texture.setSize(width, height)
                 val intent = Intent().setClassName(pkg, SERVICE)
                 val flags = if (Build.VERSION.SDK_INT >= 34)
                     Context.BIND_AUTO_CREATE or Context.BIND_ALLOW_ACTIVITY_STARTS else Context.BIND_AUTO_CREATE
@@ -715,6 +747,9 @@ object LiveDashboard {
             uri = link
             shouldLaunch = launch
             if (rootMode) {
+                if (link.isNotBlank() && width < height) {
+                    resizeDisplay(LAND_WIDTH, LAND_HEIGHT, LAND_DPI)
+                }
                 startRoot(launch)
                 return
             }
@@ -724,9 +759,9 @@ object LiveDashboard {
             val sent = runCatching {
                 send(START, Bundle().apply {
                     putParcelable("surface", texture.surface)
-                    putInt("width", WIDTH)
-                    putInt("height", HEIGHT)
-                    putInt("dpi", 160)
+                    putInt("width", width)
+                    putInt("height", height)
+                    putInt("dpi", dpi)
                     putString("uri", link)
                     putBoolean("launch", launch)
                 })

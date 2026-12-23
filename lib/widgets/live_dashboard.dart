@@ -6,6 +6,7 @@ import '../models/live_state.dart';
 import '../theme/cyber_theme.dart';
 
 typedef LiveTouch = void Function(String pkg, String action, int pointer, double x, double y);
+typedef LiveResize = void Function(String pkg, int width, int height, int dpi);
 
 class DashboardModeControl extends StatelessWidget {
   const DashboardModeControl({
@@ -376,6 +377,7 @@ class LiveDashboard extends StatefulWidget {
     this.onTouch,
     this.onRestart,
     this.onStop,
+    this.onResize,
   });
 
   final List<RejoinerCloneStatus> clones;
@@ -384,6 +386,7 @@ class LiveDashboard extends StatefulWidget {
   final LiveTouch? onTouch;
   final ValueChanged<String>? onRestart;
   final ValueChanged<String>? onStop;
+  final LiveResize? onResize;
 
   @override
   State<LiveDashboard> createState() => _LiveDashboardState();
@@ -441,6 +444,24 @@ class _LiveDashboardState extends State<LiveDashboard> {
                       tooltip: 'Restart instance',
                       onPressed: () => widget.onRestart!(clone.pkg),
                       icon: const Icon(Icons.restart_alt_rounded),
+                    ),
+                  if (clone != null && feed != null && widget.onResize != null)
+                    IconButton(
+                      tooltip: feed.width > feed.height ? 'Switch display to Portrait' : 'Switch display to Landscape',
+                      onPressed: () {
+                        final toPortrait = feed.width > feed.height;
+                        widget.onResize!(
+                          clone.pkg,
+                          toPortrait ? 576 : 1024,
+                          toPortrait ? 1024 : 576,
+                          toPortrait ? 213 : 160,
+                        );
+                      },
+                      icon: Icon(
+                        feed.width > feed.height
+                            ? Icons.stay_current_portrait_rounded
+                            : Icons.stay_current_landscape_rounded,
+                      ),
                     ),
                   IconButton(
                     tooltip: _rotated ? 'Reset view' : 'Rotate view',

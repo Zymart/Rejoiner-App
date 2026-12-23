@@ -187,6 +187,20 @@ object RootDisplayClient {
         runCatching { target.send(msg) }
     }
 
+    fun resize(pkg: String, width: Int, height: Int, dpi: Int) {
+        val target = daemon ?: return
+        if (!displayIds.containsKey(pkg)) return
+        val msg = Message.obtain(null, RootDisplayDaemon.CMD_RESIZE).apply {
+            data = Bundle().apply {
+                putString("pkg", pkg)
+                putInt("width", width)
+                putInt("height", height)
+                putInt("dpi", dpi)
+            }
+        }
+        runCatching { target.send(msg) }
+    }
+
     fun close(pkg: String, killApp: Boolean) {
         displayIds.remove(pkg)
         val target = daemon ?: return

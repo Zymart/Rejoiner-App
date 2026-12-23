@@ -92,6 +92,13 @@ class LiveBridge extends ValueNotifier<LiveState> {
     await _channel.invokeMethod<void>('stopAll', {'packages': packages});
   }
 
+  Future<void> resize(String pkg, int width, int height, int dpi) async {
+    if (_closed || !_owner || !value.enabled || pkg.isEmpty) return;
+    await _channel.invokeMethod<void>('resize', {
+      'pkg': pkg, 'width': width, 'height': height, 'dpi': dpi,
+    });
+  }
+
   @override
   void dispose() {
     _closed = true;
