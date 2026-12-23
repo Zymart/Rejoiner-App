@@ -258,7 +258,7 @@ object LiveDashboard {
                         if (active.contains(pkg)) continue
                         val (status, running) = pair
                         record(pkg, status)
-                        if (moveRunning && running && status.uid != null) open(pkg, status.uid, "", false)
+                        if (moveRunning && running && status.uid != null) open(pkg, status.uid, "", true)
                     }
                     if (legacy.isEmpty()) message = ""
                 }
@@ -689,7 +689,16 @@ object LiveDashboard {
                     }
                     val wmPrefix = "wm set-ignore-orientation-request -d $displayId true >/dev/null 2>&1; " +
                         "wm fixed-to-user-rotation -d $displayId enabled >/dev/null 2>&1; "
-                    val out = RobloxInspector.execRoot(wmPrefix + cmd, timeoutSec = 15L)
+                    var out = RobloxInspector.execRoot(wmPrefix + cmd, timeoutSec = 15L)
+                    // After a ReLife reinstall/update, the old VirtualDisplay was destroyed so Android may print
+                    // "Warning: Activity not started..." leaving the new VirtualDisplay solid black.
+                    // Relaunch cleanly with `-S` onto the new displayId so it always renders!
+                    if (out.contains("Warning: Activity not started", true) ||
+                        out.contains("current task has been brought to the front", true)
+                    ) {
+                        val forceCmd = cmd.replaceFirst("am start ", "am start -S ")
+                        out = RobloxInspector.execRoot(wmPrefix + forceCmd, timeoutSec = 15L)
+                    }
                     if (out.contains("Error:", true) || out.contains("Exception", true) || out.contains("unable to resolve", true)) {
                         main.post { failed("am start #$displayId: ${out.take(90)}") }
                     }
