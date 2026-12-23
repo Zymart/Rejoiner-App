@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../models/clone_models.dart';
 import '../models/live_state.dart';
 import '../theme/cyber_theme.dart';
+import 'cyber_chrome.dart';
 
 typedef LiveTouch = void Function(String pkg, String action, int pointer, double x, double y);
 typedef LiveResize = void Function(String pkg, int width, int height, int dpi);
@@ -628,25 +629,60 @@ class _LiveDashboardState extends State<LiveDashboard> {
     );
   }
 
+  Color _stateColor(String state) {
+    switch (state) {
+      case 'RUNNING':
+        return CyberColors.emerald;
+      case 'STARTING':
+        return CyberColors.cyan;
+      case 'PAUSED':
+      case 'BACKGROUND':
+      case 'LOBBY':
+      case 'KEY NEEDED':
+      case 'FROZEN':
+      case 'WAITING':
+        return CyberColors.amber;
+      case 'CRASHED':
+      case 'DISCONNECTED':
+      case 'LOGGED OUT':
+        return CyberColors.crimson;
+      default:
+        return CyberColors.textMuted;
+    }
+  }
+
   Widget _card(RejoinerCloneStatus clone, LiveFeed? feed) {
     final ready = _hasFrame(feed);
     final starting = !ready && feed != null && feed.textureId >= 0;
     final blocked = feed?.blocked == true || feed?.needsUpdate == true;
     final canLaunch = !blocked && !starting && widget.onLaunch != null;
+    final effectiveState = (ready && clone.state == 'STOPPED') ? 'RUNNING' : clone.state;
+    final stateColor = _stateColor(effectiveState);
     final color = ready ? CyberColors.emerald : CyberColors.textSecondary;
     final message = feed != null && feed.message.isNotEmpty
         ? feed.message
         : starting
             ? 'Connecting…'
             : 'Launch';
-    final status = ready && (clone.state == 'STOPPED' || clone.state == 'RUNNING')
-        ? ['Live view', clone.targetGame]
-        : [clone.state, clone.detail];
+    final detailText = clone.detail.isNotEmpty
+        ? clone.detail
+        : (ready ? 'Live view' : 'Not running');
+    final borderColor = (effectiveState == 'LOGGED OUT' || effectiveState == 'CRASHED' || effectiveState == 'DISCONNECTED')
+        ? CyberColors.crimson.withValues(alpha: 0.65)
+        : (effectiveState == 'RUNNING'
+            ? CyberColors.emerald.withValues(alpha: 0.45)
+            : (effectiveState == 'PAUSED' ||
+                    effectiveState == 'BACKGROUND' ||
+                    effectiveState == 'LOBBY' ||
+                    effectiveState == 'KEY NEEDED' ||
+                    effectiveState == 'FROZEN'
+                ? CyberColors.amber.withValues(alpha: 0.55)
+                : CyberColors.border));
     return Material(
       color: CyberColors.surface,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        side: const BorderSide(color: CyberColors.border),
+        side: BorderSide(color: borderColor, width: 1.15),
         borderRadius: BorderRadius.circular(14),
       ),
       child: InkWell(
@@ -738,19 +774,57 @@ class _LiveDashboardState extends State<LiveDashboard> {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.all(10),
-              child: Row(
+              padding: const EdgeInsets.fromLTRB(9, 8, 9, 9),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(Icons.circle, color: color, size: 7),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      status.where((s) => s.isNotEmpty).join(' · '),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 10.5, color: color),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: CyberTag(text: effectiveState, color: stateColor),
+                        ),
+                      ),
+                      if (clone.relaunchCount > 0) ...[
+                        const SizedBox(width: 6),
+                        Text(
+                          '↻ ${clone.relaunchCount}',
+                          style: const TextStyle(
+                            color: CyberColors.textMuted,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            fontFamily: 'monospace',
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    detailText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: stateColor,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
+                  if (clone.targetGame.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      clone.targetGame,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: CyberColors.textMuted,
+                        fontSize: 9.5,
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
