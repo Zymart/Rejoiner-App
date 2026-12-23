@@ -790,7 +790,10 @@ object RejoinerEngine {
             RejoinerOverlayController.refreshGeometry(ctx)
         }
         if (pendingHeartbeatSetup.getAndSet(false)) {
-            runCatching { DeltaHeartbeatManager.ensureScriptInstalled(ctx) }
+            runCatching {
+                val installedPkgs = RobloxInspector.listInstalledClones(ctx).mapNotNull { it["pkg"] as? String }
+                DeltaHeartbeatManager.ensureScriptInstalled(ctx, installedPkgs)
+            }
         }
 
         if (pendingInitialPurge.getAndSet(false) && root && !LiveDashboard.enabled()) {
@@ -1009,7 +1012,7 @@ object RejoinerEngine {
                 // 4) Non-aggressive in-game heartbeat check (NEVER kills a healthy lagging clone!)
                 val nowSec = now / 1000L
                 val launchSec = if (st.lastLaunchMs > 0L) st.lastLaunchMs / 1000L else 0L
-                val hb = if (st.userId > 0L) DeltaHeartbeatManager.readHeartbeat(st.userId) else null
+                val hb = if (st.userId > 0L) DeltaHeartbeatManager.readHeartbeat(st.userId, pkg) else null
                 // Accept recent heartbeats written even before a service restart (3 min tolerance when launchSec == 0)
                 val hbIsRelevant = hb != null && hb.placeId > 0L && (
                     if (launchSec > 0L) hb.tsSec >= launchSec - 15L
@@ -1036,6 +1039,7 @@ object RejoinerEngine {
                             st.pingMs = 0
                             st.freezeStrikes = 0
                             st.lastCpuTicks = -1L
+                            DeltaHeartbeatManager.clearHeartbeat(st.userId, pkg)
                             if (root) RobloxInspector.stopPackage(pkg)
                             Thread.sleep(600L)
                             relaunchClone(ctx, pkg, label, idx, total, cfg, st, "In-game $errLabel")
@@ -1067,7 +1071,30 @@ object RejoinerEngine {
                     }
                 } else {
                     st.pingMs = 0
-                    st.disconnectStrikes = 0
+                    // Live Dashboard visual fallback: catches Roblox "Disconnected (Error 278/277/267)"
+                    // even when Delta wasn't injected or heartbeat hadn't loaded yet!
+                    val visualDisc = hosted && root && !inGrace &&
+                        DeltaHeartbeatManager.detectDisconnectDialogOnLiveDisplay(ctx, pkg)
+                    if (visualDisc) {
+                        st.disconnectStrikes++
+                        st.state = "DISCONNECTED"
+                        st.detail = "Disconnected (${st.disconnectStrikes}/2)"
+                        if (st.disconnectStrikes >= 2 && cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
+                            st.disconnectStrikes = 0
+                            st.sawHeartbeatForLaunch = false
+                            st.pingMs = 0
+                            st.freezeStrikes = 0
+                            st.lastCpuTicks = -1L
+                            DeltaHeartbeatManager.clearHeartbeat(st.userId, pkg)
+                            RobloxInspector.stopPackage(pkg)
+                            Thread.sleep(600L)
+                            relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Disconnected dialog detected")
+                            launchedThisTick = true
+                        }
+                        return@forEachIndexed
+                    } else {
+                        st.disconnectStrikes = 0
+                    }
                     // Only detect Home/Lobby if WE actually launched this clone in this session (`st.lastLaunchMs > 0L`),
                     // it is well past grace (+60s buffer), AND heartbeat stayed completely missing for 4 consecutive checks.
                     val cloneTarget = targetForClone(cfg, pkg)

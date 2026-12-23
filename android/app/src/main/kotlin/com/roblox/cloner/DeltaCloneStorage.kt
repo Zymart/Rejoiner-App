@@ -39,7 +39,10 @@ object DeltaCloneStorage {
         val app = ctx.applicationContext
         cancelLaunchChecks()
         pending = listOf(1L, 4L, 10L, 22L, 45L, 90L).map { seconds ->
-            checks.schedule(Runnable { sync(app, scanLegacy = true) }, seconds, TimeUnit.SECONDS)
+            checks.schedule(Runnable {
+                sync(app, scanLegacy = true)
+                runCatching { DeltaHeartbeatManager.ensureScriptInstalled(app) }
+            }, seconds, TimeUnit.SECONDS)
         }
     }
 
