@@ -1,7 +1,7 @@
 name: delta_cloner
 description: Dedicated Roblox & Delta Cloner with built-in Floating Windows, Obsidian Cyber Deck UI, and on-device APK patching/signing.
 publish_to: "none"
-version: 1.0.89+90
+version: 1.0.90+91
 
 environment:
   sdk: ">=3.3.0 <4.0.0"

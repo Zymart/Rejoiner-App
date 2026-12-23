@@ -27,9 +27,11 @@ object LiveDashboard {
     private const val LIVE_VERSION = 2
     private const val SERVICE = "com.robloxcloner.runtime.LiveSessionService"
     private const val PERMISSION = "com.roblox.cloner.permission.LIVE_SESSION"
-    private const val WIDTH = 960
-    private const val HEIGHT = 540
-    private const val DPI = 213
+    // 1024x576 @ 128dpi => smallestWidth = 576 * 160 / 128 = 720dp (tablet landscape mode!).
+    // Roblox Login, Home, Delta UI, and in-game all render full 16:9 landscape with zero portrait pillarboxing!
+    private const val WIDTH = 1024
+    private const val HEIGHT = 576
+    private const val DPI = 128
     private const val START = 1
     private const val TOUCH = 2
     private const val END = 3
@@ -112,6 +114,26 @@ object LiveDashboard {
                             val pkg = call.argument<String>("pkg")
                             if (pkg != null) sessions[pkg]?.touch(call.arguments as? Map<*, *>)
                         }
+                        result.success(null)
+                    }
+                    "restart" -> {
+                        val pkg = call.argument<String>("pkg").orEmpty()
+                        if (enabled() && pkg.isNotBlank()) restartOne(pkg)
+                        result.success(null)
+                    }
+                    "stop" -> {
+                        val pkg = call.argument<String>("pkg").orEmpty()
+                        if (enabled() && pkg.isNotBlank()) stopOne(pkg)
+                        result.success(null)
+                    }
+                    "restartAll" -> {
+                        val pkgs = call.argument<List<String>>("packages").orEmpty()
+                        if (enabled()) restartMany(pkgs)
+                        result.success(null)
+                    }
+                    "stopAll" -> {
+                        val pkgs = call.argument<List<String>>("packages").orEmpty()
+                        if (enabled()) stopMany(pkgs)
                         result.success(null)
                     }
                     else -> result.notImplemented()
@@ -327,6 +349,99 @@ object LiveDashboard {
             if (version == generation && enabled()) open(pkg, uid, uri, true)
         }
         return true
+    }
+
+    private fun stopOne(pkg: String) {
+        val prev = sessions.remove(pkg)
+        active.remove(pkg)
+        notices.remove(pkg)
+        publish()
+        prev?.close(false)
+        worker.execute {
+            RobloxInspector.stopPackage(pkg)
+        }
+    }
+
+    private fun stopMany(requested: List<String>) {
+        val targets = (requested.ifEmpty { sessions.keys.toList() }).distinct()
+        for (pkg in targets) {
+            val prev = sessions.remove(pkg)
+            active.remove(pkg)
+            notices.remove(pkg)
+            prev?.close(false)
+        }
+        publish()
+        worker.execute {
+            for (pkg in targets) {
+                RobloxInspector.stopPackage(pkg)
+            }
+        }
+    }
+
+    private fun restartOne(pkg: String) {
+        val version = generation
+        val prev = sessions.remove(pkg)
+        val savedUri = prev?.uri.orEmpty()
+        active.remove(pkg)
+        notices[pkg] = "Restarting…"
+        publish()
+        prev?.close(false)
+        worker.execute {
+            RobloxInspector.stopPackage(pkg)
+            runCatching { Thread.sleep(350) }
+            val status = support(app, pkg)
+            val uid = status.uid
+            main.post {
+                if (version != generation || !enabled()) return@post
+                if (uid == null) {
+                    record(pkg, status)
+                    publish()
+                } else {
+                    notices.remove(pkg)
+                    open(pkg, uid, savedUri, true)
+                }
+            }
+        }
+    }
+
+    private fun restartMany(requested: List<String>) {
+        val version = generation
+        val targets = (requested.ifEmpty { sessions.keys.toList() }).distinct()
+        if (targets.isEmpty()) return
+        val savedUris = mutableMapOf<String, String>()
+        for (pkg in targets) {
+            val prev = sessions.remove(pkg)
+            savedUris[pkg] = prev?.uri.orEmpty()
+            active.remove(pkg)
+            notices[pkg] = "Restarting…"
+            prev?.close(false)
+        }
+        publish()
+        worker.execute {
+            for (pkg in targets) {
+                if (version != generation || !enabled()) return@execute
+                RobloxInspector.stopPackage(pkg)
+            }
+            runCatching { Thread.sleep(450) }
+            for ((idx, pkg) in targets.withIndex()) {
+                if (version != generation || !enabled()) return@execute
+                val status = support(app, pkg)
+                val uid = status.uid
+                main.post {
+                    if (version != generation || !enabled()) return@post
+                    if (uid == null) {
+                        record(pkg, status)
+                        publish()
+                    } else {
+                        notices.remove(pkg)
+                        open(pkg, uid, savedUris[pkg].orEmpty(), true)
+                    }
+                }
+                if (idx + 1 < targets.size) {
+                    runCatching { Thread.sleep(600) }
+                }
+            }
+        }
     }
 
     private fun isHeadlessClone(pkg: String): Boolean = pkg.startsWith("com.roblox.live") || runCatching {

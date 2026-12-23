@@ -72,6 +72,26 @@ class LiveBridge extends ValueNotifier<LiveState> {
     }
   }
 
+  Future<void> restart(String pkg) async {
+    if (_closed || !_owner || !value.enabled || pkg.isEmpty) return;
+    await _channel.invokeMethod<void>('restart', {'pkg': pkg});
+  }
+
+  Future<void> stop(String pkg) async {
+    if (_closed || !_owner || !value.enabled || pkg.isEmpty) return;
+    await _channel.invokeMethod<void>('stop', {'pkg': pkg});
+  }
+
+  Future<void> restartAll(List<String> packages) async {
+    if (_closed || !_owner || !value.enabled || packages.isEmpty) return;
+    await _channel.invokeMethod<void>('restartAll', {'packages': packages});
+  }
+
+  Future<void> stopAll(List<String> packages) async {
+    if (_closed || !_owner || !value.enabled || packages.isEmpty) return;
+    await _channel.invokeMethod<void>('stopAll', {'packages': packages});
+  }
+
   @override
   void dispose() {
     _closed = true;

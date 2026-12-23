@@ -193,6 +193,48 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         } : null,
         onLaunchLive: isOwner ? _launchClone : null,
         onLiveTouch: isOwner ? _live.touch : null,
+        onRestartLive: isOwner
+            ? (pkg) async {
+                try {
+                  await _live.restart(pkg);
+                  await _pollRejoinerStatus();
+                } catch (_) {
+                  if (mounted) _snack('Could not restart instance.', error: true);
+                }
+              }
+            : null,
+        onStopLive: isOwner
+            ? (pkg) async {
+                try {
+                  await _live.stop(pkg);
+                  await _pollRejoinerStatus();
+                } catch (_) {
+                  if (mounted) _snack('Could not stop instance.', error: true);
+                }
+              }
+            : null,
+        onRestartAllLive: isOwner
+            ? (pkgs) async {
+                try {
+                  await _live.restartAll(pkgs);
+                  _snack('Restarting ${pkgs.length} live instance(s)...');
+                  await _pollRejoinerStatus();
+                } catch (_) {
+                  if (mounted) _snack('Could not restart instances.', error: true);
+                }
+              }
+            : null,
+        onStopAllLive: isOwner
+            ? (pkgs) async {
+                try {
+                  await _live.stopAll(pkgs);
+                  _snack('Stopped ${pkgs.length} live instance(s).');
+                  await _pollRejoinerStatus();
+                } catch (_) {
+                  if (mounted) _snack('Could not stop instances.', error: true);
+                }
+              }
+            : null,
       );
 
   Future<void> _pollRejoinerStatus() async {

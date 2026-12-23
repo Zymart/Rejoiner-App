@@ -12,14 +12,24 @@ class DashboardModeControl extends StatelessWidget {
     super.key,
     required this.isOwner,
     required this.mode,
+    this.clones = const [],
     this.onChanged,
     this.onUpgrade,
+    this.onRestart,
+    this.onStop,
+    this.onRestartAll,
+    this.onStopAll,
   });
 
   final bool isOwner;
   final LiveState mode;
+  final List<RejoinerCloneStatus> clones;
   final ValueChanged<bool>? onChanged;
   final ValueChanged<List<String>>? onUpgrade;
+  final ValueChanged<String>? onRestart;
+  final ValueChanged<String>? onStop;
+  final ValueChanged<List<String>>? onRestartAll;
+  final ValueChanged<List<String>>? onStopAll;
 
   Future<void> _confirmUpdate(BuildContext context) async {
     final packages = mode.pendingUpdates;
@@ -75,6 +85,200 @@ class DashboardModeControl extends StatelessWidget {
     }
   }
 
+  Future<void> _openInstanceSettings(BuildContext context) async {
+    final runningPkgs = clones
+        .where((c) => c.isRunning || mode.feeds[c.pkg]?.ready == true)
+        .map((c) => c.pkg)
+        .toList();
+    final allPkgs = clones.map((c) => c.pkg).toList();
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      isScrollControlled: true,
+      backgroundColor: CyberColors.surface,
+      builder: (sheet) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(sheet).size.height * 0.78),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Live Instance Controls',
+                  style: TextStyle(color: CyberColors.textPrimary, fontSize: 16, fontWeight: FontWeight.w900),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Restart or stop a specific Roblox instance or all ${allPkgs.length} live instance(s).',
+                  style: const TextStyle(color: CyberColors.textSecondary, fontSize: 12),
+                ),
+                const SizedBox(height: 14),
+                if (allPkgs.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 16),
+                    child: Text(
+                      'No hidden Live instances installed yet.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: CyberColors.textMuted, fontSize: 12.5),
+                    ),
+                  )
+                else ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          onPressed: onRestartAll == null
+                              ? null
+                              : () {
+                                  Navigator.pop(sheet);
+                                  onRestartAll!(allPkgs);
+                                },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: CyberColors.emerald,
+                            foregroundColor: CyberColors.bg,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                          icon: const Icon(Icons.restart_alt_rounded, size: 18),
+                          label: const Text('Restart All', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5)),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: onStopAll == null || runningPkgs.isEmpty
+                              ? null
+                              : () {
+                                  Navigator.pop(sheet);
+                                  onStopAll!(runningPkgs);
+                                },
+                          style: OutlinedButton.styleFrom(
+                            side: BorderSide(color: CyberColors.crimson.withValues(alpha: 0.7)),
+                            foregroundColor: CyberColors.crimson,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                          icon: const Icon(Icons.stop_circle_outlined, size: 18),
+                          label: const Text('Stop All', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5)),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (runningPkgs.isNotEmpty && runningPkgs.length < allPkgs.length && onRestartAll != null) ...[
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(sheet);
+                        onRestartAll!(runningPkgs);
+                      },
+                      style: OutlinedButton.styleFrom(
+                        side: BorderSide(color: CyberColors.amber.withValues(alpha: 0.7)),
+                        foregroundColor: CyberColors.amber,
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      icon: const Icon(Icons.refresh_rounded, size: 17),
+                      label: Text(
+                        'Restart Running Only (${runningPkgs.length})',
+                        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  const Text(
+                    'INDIVIDUAL INSTANCES',
+                    style: TextStyle(
+                      color: CyberColors.textSecondary,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.0,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  for (final c in clones)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: CyberColors.surfaceElevated,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: CyberColors.border),
+                      ),
+                      child: Row(
+                        children: [
+                          Text(
+                            '#${c.slotNumber}',
+                            style: TextStyle(
+                              color: (c.isRunning || mode.feeds[c.pkg]?.ready == true)
+                                  ? CyberColors.emerald
+                                  : CyberColors.textMuted,
+                              fontWeight: FontWeight.w900,
+                              fontSize: 12,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _name(c),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: CyberColors.textPrimary,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 12.5,
+                                  ),
+                                ),
+                                Text(
+                                  c.pkg,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: CyberColors.textMuted,
+                                    fontSize: 10.5,
+                                    fontFamily: 'monospace',
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (onRestart != null)
+                            IconButton(
+                              tooltip: 'Restart ${_name(c)}',
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () {
+                                Navigator.pop(sheet);
+                                onRestart!(c.pkg);
+                              },
+                              icon: const Icon(Icons.restart_alt_rounded, color: CyberColors.emerald, size: 20),
+                            ),
+                          if (onStop != null)
+                            IconButton(
+                              tooltip: 'Stop ${_name(c)}',
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () {
+                                Navigator.pop(sheet);
+                                onStop!(c.pkg);
+                              },
+                              icon: const Icon(Icons.stop_circle_outlined, color: CyberColors.crimson, size: 19),
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final active = isOwner && mode.enabled;
@@ -107,6 +311,13 @@ class DashboardModeControl extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 6),
+                if (active && (onRestartAll != null || onRestart != null || onStop != null))
+                  IconButton(
+                    tooltip: 'Live instance controls',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _openInstanceSettings(context),
+                    icon: const Icon(Icons.tune_rounded, size: 19, color: CyberColors.emerald),
+                  ),
                 TextButton(
                   onPressed: isOwner && onChanged != null ? () => _choose(context) : null,
                   style: TextButton.styleFrom(
@@ -163,12 +374,16 @@ class LiveDashboard extends StatefulWidget {
     required this.feeds,
     this.onLaunch,
     this.onTouch,
+    this.onRestart,
+    this.onStop,
   });
 
   final List<RejoinerCloneStatus> clones;
   final Map<String, LiveFeed> feeds;
   final ValueChanged<String>? onLaunch;
   final LiveTouch? onTouch;
+  final ValueChanged<String>? onRestart;
+  final ValueChanged<String>? onStop;
 
   @override
   State<LiveDashboard> createState() => _LiveDashboardState();
@@ -221,6 +436,12 @@ class _LiveDashboardState extends State<LiveDashboard> {
                       style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
                   ),
+                  if (clone != null && widget.onRestart != null)
+                    IconButton(
+                      tooltip: 'Restart instance',
+                      onPressed: () => widget.onRestart!(clone.pkg),
+                      icon: const Icon(Icons.restart_alt_rounded),
+                    ),
                   IconButton(
                     tooltip: _rotated ? 'Reset view' : 'Rotate view',
                     onPressed: () => setState(() => _rotated = !_rotated),
@@ -333,6 +554,45 @@ class _LiveDashboardState extends State<LiveDashboard> {
                         style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                   ),
                   if (ready) const Icon(Icons.open_in_full_rounded, size: 14, color: CyberColors.textSecondary),
+                  if (widget.onRestart != null || widget.onStop != null)
+                    SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: PopupMenuButton<String>(
+                        padding: EdgeInsets.zero,
+                        iconSize: 16,
+                        icon: const Icon(Icons.more_vert_rounded, color: CyberColors.textSecondary),
+                        color: CyberColors.surfaceElevated,
+                        onSelected: (act) {
+                          if (act == 'restart') widget.onRestart?.call(clone.pkg);
+                          if (act == 'stop') widget.onStop?.call(clone.pkg);
+                        },
+                        itemBuilder: (_) => [
+                          if (widget.onRestart != null)
+                            const PopupMenuItem(
+                              value: 'restart',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.restart_alt_rounded, size: 16, color: CyberColors.emerald),
+                                  SizedBox(width: 8),
+                                  Text('Restart instance', style: TextStyle(fontSize: 12.5)),
+                                ],
+                              ),
+                            ),
+                          if (widget.onStop != null)
+                            const PopupMenuItem(
+                              value: 'stop',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.stop_circle_outlined, size: 16, color: CyberColors.crimson),
+                                  SizedBox(width: 8),
+                                  Text('Stop instance', style: TextStyle(fontSize: 12.5)),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                 ],
               ),
             ),
