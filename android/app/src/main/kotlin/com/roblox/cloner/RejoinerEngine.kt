@@ -990,10 +990,9 @@ object RejoinerEngine {
 
                 // 3) Delta Executor key prompt helper (catches BOTH missing license files AND expired keys!)
                 // Works in BOTH Floating Mode (screen capture + input swipe) and Live Mode (VirtualDisplay snapshot + touch).
-                // Allow checking 25s after launch (Delta Welcome Back appears ~20s after joining); pixel-vision + 5m cooldown prevents blind taps.
-                val pastKeyGrace = st.lastLaunchMs == 0L || elapsedSinceLaunchSec >= 25L
+                // Respects full startupGraceSec (!inGrace); pixel-vision + 5m cooldown prevents blind taps.
                 val shouldProbeKey = (pkg in missingKeys) || (hosted && !st.sawHeartbeatForLaunch)
-                if (root && pastKeyGrace && (hosted || windowIsVisible) && shouldProbeKey) {
+                if (root && !inGrace && (hosted || windowIsVisible) && shouldProbeKey) {
                     val triggered = DeltaKeyHelper.triggerReceiveKeyAndNotify(
                         ctx = ctx,
                         pkg = pkg,
