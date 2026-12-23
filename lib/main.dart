@@ -1441,53 +1441,58 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
                 children: [
                   _buildClonerTab(lic),
                   _rejoinerTab(isOwner),
-                  ConfigureTab(
-                    initialConfig: _rejoinerConfig,
-                    driveSourceUrl: _driveSourceUrl,
-                    clones: _clones,
-                    knownUsernames: {
-                      for (final c in _rejoinerStatus.clones)
-                        if (c.username.isNotEmpty) c.pkg: c.username,
-                    },
-                    onSave: _saveConfigureSettings,
-                    onSetupSave: _saveSetup,
-                    onTestWebhook: (url) async {
-                      final res = await ClonerBridge.testRejoinerWebhook(url);
-                      _snack(
-                        res['message']?.toString() ?? (res['ok'] == true ? 'Webhook sent!' : 'Webhook failed'),
-                        error: res['ok'] != true,
-                      );
-                    },
-                    onApplyGrid: (preset) async {
-                      if (_live.value.enabled) {
-                        _snack('Switch to Floating windows in Rejoiner to arrange windows.');
-                        return;
-                      }
-                      final pkgs = _clones.map((c) => c.pkg).toList();
-                      final count = await ClonerBridge.applyGridPreset(pkgs, preset);
-                      _snack(preset == 'Stack'
-                          ? 'Stacked $count windows.'
-                          : 'Arranged $count clone(s) into $preset grid!');
-                    },
-                    onGrantPermissions: () async {
-                      await ClonerBridge.requestOverlayPermission();
-                      await ClonerBridge.grantRootPermissions();
-                      _refresh(runAutoPipeline: false);
-                      _snack('Updated Root / Overlay / Battery permissions.');
-                    },
-                    onCheckUpdates: () async {
-                      _snack('Checking Drive & server updates...');
-                      final upd = await ClonerBridge.checkUpdates(checkRemote: true);
-                      if (!mounted) return;
-                      setState(() => _updateInfo = upd);
-                      if (upd.driveUpdateAvailable) {
-                        _snack('New Drive update found: ${upd.driveFileName}!');
-                      } else if (upd.localUpdateReady) {
-                        _snack('Local update ready: v${upd.bestLocalVer}!');
-                      } else {
-                        _snack('Already up to date.');
-                      }
-                    },
+                  ValueListenableBuilder<LiveState>(
+                    valueListenable: _live,
+                    builder: (_, liveState, __) => ConfigureTab(
+                      initialConfig: _rejoinerConfig,
+                      driveSourceUrl: _driveSourceUrl,
+                      clones: _clones,
+                      liveModeActive: liveState.enabled,
+                      showModeTabs: isOwner,
+                      knownUsernames: {
+                        for (final c in _rejoinerStatus.clones)
+                          if (c.username.isNotEmpty) c.pkg: c.username,
+                      },
+                      onSave: _saveConfigureSettings,
+                      onSetupSave: _saveSetup,
+                      onTestWebhook: (url) async {
+                        final res = await ClonerBridge.testRejoinerWebhook(url);
+                        _snack(
+                          res['message']?.toString() ?? (res['ok'] == true ? 'Webhook sent!' : 'Webhook failed'),
+                          error: res['ok'] != true,
+                        );
+                      },
+                      onApplyGrid: (preset) async {
+                        if (_live.value.enabled) {
+                          _snack('Switch to Floating windows in Rejoiner to arrange windows.');
+                          return;
+                        }
+                        final pkgs = _clones.map((c) => c.pkg).toList();
+                        final count = await ClonerBridge.applyGridPreset(pkgs, preset);
+                        _snack(preset == 'Stack'
+                            ? 'Stacked $count windows.'
+                            : 'Arranged $count clone(s) into $preset grid!');
+                      },
+                      onGrantPermissions: () async {
+                        await ClonerBridge.requestOverlayPermission();
+                        await ClonerBridge.grantRootPermissions();
+                        _refresh(runAutoPipeline: false);
+                        _snack('Updated Root / Overlay / Battery permissions.');
+                      },
+                      onCheckUpdates: () async {
+                        _snack('Checking Drive & server updates...');
+                        final upd = await ClonerBridge.checkUpdates(checkRemote: true);
+                        if (!mounted) return;
+                        setState(() => _updateInfo = upd);
+                        if (upd.driveUpdateAvailable) {
+                          _snack('New Drive update found: ${upd.driveFileName}!');
+                        } else if (upd.localUpdateReady) {
+                          _snack('Local update ready: v${upd.bestLocalVer}!');
+                        } else {
+                          _snack('Already up to date.');
+                        }
+                      },
+                    ),
                   ),
                   if (isOwner)
                     OwnerTab(

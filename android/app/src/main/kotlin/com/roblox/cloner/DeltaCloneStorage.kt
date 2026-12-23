@@ -141,8 +141,14 @@ object DeltaCloneStorage {
 
             // Reload under the same lock so an older monitor tick cannot undo a more recent save.
             val cfg = RejoinerEngine.loadConfig(ctx)
-            val shared = cfg.sharedScripts
-            fun scriptFor(pkg: String) = if (cfg.scriptMode == "different") cfg.perCloneScripts[pkg] ?: shared else shared
+            val normalProf = cfg.activeProfile(liveMode = false)
+            val liveProf = cfg.activeProfile(liveMode = true)
+            val activeProf = cfg.activeProfile(LiveDashboard.enabled())
+            fun scriptFor(clone: Map<String, Any?>, pkg: String): RejoinerEngine.CloneScript {
+                val isLive = clone["isHeadless"] == true || pkg.startsWith("com.roblox.live")
+                val prof = if (isLive) liveProf else normalProf
+                return if (prof.scriptMode == "different") prof.perCloneScripts[pkg] ?: prof.sharedScripts else prof.sharedScripts
+            }
             val rawClones = (installed ?: RobloxInspector.listInstalledClones(ctx)).toMutableList()
             // Also include uncloned base com.roblox.client if installed so users running base Delta get AutoExecute too.
             if (rawClones.none { it["pkg"] == "com.roblox.client" }) {
@@ -158,6 +164,10 @@ object DeltaCloneStorage {
                 }
             }
             val clones = rawClones
+            // Ensure hidden Live clones bind-mount /sdcard/ReLife/SharedDelta + separate /sdcard/ReLife/Autoexecute/Live1..9
+            runCatching {
+                HiddenDeltaSharedStorage.ensureSharedMounts(ctx, clones.mapNotNull { it["pkg"] as? String })
+            }
             val loaders = mutableMapOf<String, String>()
             val cmd = StringBuilder(ctx.assets.open("sync_clone_storage.sh").bufferedReader().use { it.readText() }
                 .replace("\r\n", "\n")).appendLine()
@@ -173,8 +183,8 @@ object DeltaCloneStorage {
             // Also sync shared non-keyed scripts (e.g. BigFroot / HinaHub) into UGPhone's shared Delta/Autoexecute if it exists.
             // Never place user secret keys (Buang/Nousigi keys) into shared /sdcard storage.
             val sharedPublicFiles = linkedMapOf<String, String>()
-            if (cfg.scriptMode != "different") {
-                for ((id, enabled) in shared.scripts) {
+            if (activeProf.scriptMode != "different") {
+                for ((id, enabled) in activeProf.sharedScripts.scripts) {
                     if (!enabled) continue
                     val hasSecretKey = ScriptLoader.acceptsKey(id) && !scriptKeys?.optString(id).isNullOrBlank()
                     if (hasSecretKey) continue
@@ -193,7 +203,7 @@ object DeltaCloneStorage {
                 val pkg = clone["pkg"] as? String ?: continue
                 if (!packageName.matches(pkg)) continue
                 val eligible = clone["isDelta"] == true || clone["isClonedByUs"] == true
-                val selection = scriptFor(pkg)
+                val selection = scriptFor(clone, pkg)
                 // Each entry has its own key and staged file. Pass only allowlisted IDs and
                 // app-private paths to the shell. Reconcile the whole selection in one pass.
                 val trusted by lazy { clone["isClonedByUs"] == true && isReLifeClone(ctx, pkg) }

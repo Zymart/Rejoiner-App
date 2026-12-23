@@ -118,44 +118,136 @@ class SetupRejoinerSheet extends StatefulWidget {
   final RejoinerConfig initialConfig;
   final List<InstalledClone> clones;
   final Map<String, String> knownUsernames;
+  final bool showModeTabs;
+  final bool initialLiveMode;
 
   const SetupRejoinerSheet({
     super.key,
     required this.initialConfig,
     required this.clones,
     this.knownUsernames = const {},
+    this.showModeTabs = false,
+    this.initialLiveMode = false,
   });
 
   @override
   State<SetupRejoinerSheet> createState() => _SetupRejoinerSheetState();
 }
 
+class _ModeDraft {
+  String gameMode;
+  final TextEditingController samePlaceCtrl;
+  final TextEditingController sameVipCtrl;
+  String sameGameName;
+  final Map<String, TextEditingController> clonePlaceCtrls = {};
+  final Map<String, TextEditingController> cloneVipCtrls = {};
+  final Map<String, String> cloneGameNames = {};
+  String scriptMode;
+  bool hasIndividualChoices;
+  final Map<String, bool> scripts;
+  final Map<String, Map<String, bool>> cloneScripts = {};
+
+  _ModeDraft.fromProfile(RejoinerModeProfile prof, List<InstalledClone> clones)
+      : gameMode = prof.gameMode == 'different' ? 'different' : 'same',
+        samePlaceCtrl = TextEditingController(text: prof.targetPlaceId),
+        sameVipCtrl = TextEditingController(text: prof.privateServerUrl),
+        sameGameName = prof.targetGameName,
+        scriptMode = prof.scriptMode == 'different' ? 'different' : 'same',
+        hasIndividualChoices = prof.scriptMode == 'different',
+        scripts = {...prof.scripts} {
+    for (final c in clones) {
+      final existing = prof.perCloneTargets[c.pkg];
+      clonePlaceCtrls[c.pkg] = TextEditingController(text: existing?.placeId ?? prof.targetPlaceId);
+      cloneVipCtrls[c.pkg] = TextEditingController(text: existing?.privateServerUrl ?? '');
+      cloneGameNames[c.pkg] = existing?.gameName ?? prof.targetGameName;
+      cloneScripts[c.pkg] = Map.of(prof.perCloneScripts[c.pkg]?.scripts ?? scripts);
+    }
+  }
+
+  bool usesKey(String id) => scriptMode == 'same'
+      ? scripts[id] == true
+      : cloneScripts.values.any((s) => s[id] == true);
+
+  RejoinerModeProfile toProfile(List<InstalledClone> clones, Map<String, CloneScriptConfig> prevPerCloneScripts) {
+    final nextTargets = <String, CloneTargetConfig>{};
+    for (final c in clones) {
+      final pid = clonePlaceCtrls[c.pkg]?.text.trim() ?? '';
+      final vip = cloneVipCtrls[c.pkg]?.text.trim() ?? '';
+      final presetMatch = kFamousGames.where((g) => g.placeId.isNotEmpty && g.placeId == pid).firstOrNull;
+      final gName = presetMatch?.name ?? cloneGameNames[c.pkg] ?? '';
+      nextTargets[c.pkg] = CloneTargetConfig(
+        placeId: pid,
+        privateServerUrl: vip,
+        gameName: pid.isEmpty && vip.isEmpty ? '' : gName,
+      );
+    }
+    final samePid = samePlaceCtrl.text.trim();
+    final sameVip = sameVipCtrl.text.trim();
+    final samePreset = kFamousGames.where((g) => g.placeId.isNotEmpty && g.placeId == samePid).firstOrNull;
+    final nextScripts = <String, CloneScriptConfig>{
+      ...prevPerCloneScripts,
+      if (scriptMode == 'different')
+        for (final entry in cloneScripts.entries)
+          entry.key: CloneScriptConfig(scripts: Map.of(entry.value)),
+    };
+    return RejoinerModeProfile(
+      gameMode: gameMode,
+      targetPlaceId: samePid,
+      targetGameName: samePreset?.name ?? (samePid.isEmpty && sameVip.isEmpty ? '' : sameGameName),
+      privateServerUrl: sameVip,
+      perCloneTargets: nextTargets,
+      scriptMode: scriptMode,
+      scripts: Map.of(scripts),
+      perCloneScripts: nextScripts,
+    );
+  }
+
+  void dispose() {
+    samePlaceCtrl.dispose();
+    sameVipCtrl.dispose();
+    for (final ctrl in clonePlaceCtrls.values) {
+      ctrl.dispose();
+    }
+    for (final ctrl in cloneVipCtrls.values) {
+      ctrl.dispose();
+    }
+  }
+}
+
 class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
   int _step = 0; // 0 = mode, 1 = games, 2 = script
-  late String _gameMode;
-
-  // Shared mode state
-  late TextEditingController _samePlaceCtrl;
-  late TextEditingController _sameVipCtrl;
-  String _sameGameName = '';
-
-  // Per-clone mode state
-  late Map<String, TextEditingController> _clonePlaceCtrls;
-  late Map<String, TextEditingController> _cloneVipCtrls;
-  late Map<String, String> _cloneGameNames;
-
-  // Script step state
-  late String _scriptMode; // "same" | "different"
-  late bool _hasIndividualChoices;
-  late Map<String, bool> _scripts;
-  final _cloneScripts = <String, Map<String, bool>>{};
+  late bool _editingLive;
+  late _ModeDraft _normalDraft;
+  late _ModeDraft _liveDraft;
   String _copiedNotice = '';
   final _keyFields = {for (final id in _keyLinks.keys) id: TextEditingController()};
   final _cleared = <String>{};
 
-  bool _usesKey(String id) => _scriptMode == 'same'
-      ? _scripts[id] == true
-      : _cloneScripts.values.any((scripts) => scripts[id] == true);
+  _ModeDraft get _draft => _editingLive ? _liveDraft : _normalDraft;
+  List<InstalledClone> get _activeClones {
+    if (!widget.showModeTabs) return widget.clones;
+    return widget.clones.where((c) => _editingLive ? c.isHeadless : !c.isHeadless).toList();
+  }
+
+  String get _gameMode => _draft.gameMode;
+  set _gameMode(String v) => _draft.gameMode = v;
+  TextEditingController get _samePlaceCtrl => _draft.samePlaceCtrl;
+  TextEditingController get _sameVipCtrl => _draft.sameVipCtrl;
+  String get _sameGameName => _draft.sameGameName;
+  set _sameGameName(String v) => _draft.sameGameName = v;
+  Map<String, TextEditingController> get _clonePlaceCtrls => _draft.clonePlaceCtrls;
+  Map<String, TextEditingController> get _cloneVipCtrls => _draft.cloneVipCtrls;
+  Map<String, String> get _cloneGameNames => _draft.cloneGameNames;
+  String get _scriptMode => _draft.scriptMode;
+  set _scriptMode(String v) => _draft.scriptMode = v;
+  bool get _hasIndividualChoices => _draft.hasIndividualChoices;
+  set _hasIndividualChoices(bool v) => _draft.hasIndividualChoices = v;
+  Map<String, bool> get _scripts => _draft.scripts;
+  Map<String, Map<String, bool>> get _cloneScripts => _draft.cloneScripts;
+
+  bool _usesKey(String id) => _draft.usesKey(id);
+  bool _anyDraftUsesKey(String id) =>
+      _normalDraft.usesKey(id) || (widget.showModeTabs && _liveDraft.usesKey(id));
 
   void _toggleScript(Map<String, bool> scripts, _ScriptChoice choice) {
     setState(() {
@@ -228,25 +320,13 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
   void initState() {
     super.initState();
     final cfg = widget.initialConfig;
-    _gameMode = cfg.gameMode == 'different' ? 'different' : 'same';
-    _samePlaceCtrl = TextEditingController(text: cfg.targetPlaceId);
-    _sameVipCtrl = TextEditingController(text: cfg.privateServerUrl);
-    _sameGameName = cfg.targetGameName;
-
-    _scriptMode = cfg.scriptMode == 'different' ? 'different' : 'same';
-    _hasIndividualChoices = _scriptMode == 'different';
-    _scripts = {...cfg.scripts};
-    _clonePlaceCtrls = {};
-    _cloneVipCtrls = {};
-    _cloneGameNames = {};
-    for (final c in widget.clones) {
-      final existing = cfg.perCloneTargets[c.pkg];
-      _clonePlaceCtrls[c.pkg] = TextEditingController(text: existing?.placeId ?? cfg.targetPlaceId);
-      _cloneVipCtrls[c.pkg] = TextEditingController(text: existing?.privateServerUrl ?? '');
-      _cloneGameNames[c.pkg] = existing?.gameName ?? cfg.targetGameName;
-
-      _cloneScripts[c.pkg] = Map.of(cfg.perCloneScripts[c.pkg]?.scripts ?? _scripts);
-    }
+    _editingLive = widget.showModeTabs && widget.initialLiveMode;
+    final normalClones = widget.showModeTabs
+        ? widget.clones.where((c) => !c.isHeadless).toList()
+        : widget.clones;
+    final liveClones = widget.clones.where((c) => c.isHeadless).toList();
+    _normalDraft = _ModeDraft.fromProfile(cfg.normalProfile(), normalClones);
+    _liveDraft = _ModeDraft.fromProfile(cfg.effectiveLiveProfile(), liveClones);
   }
 
   @override
@@ -254,14 +334,8 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
     for (final ctrl in _keyFields.values) {
       ctrl.dispose();
     }
-    _samePlaceCtrl.dispose();
-    _sameVipCtrl.dispose();
-    for (final ctrl in _clonePlaceCtrls.values) {
-      ctrl.dispose();
-    }
-    for (final ctrl in _cloneVipCtrls.values) {
-      ctrl.dispose();
-    }
+    _normalDraft.dispose();
+    _liveDraft.dispose();
     super.dispose();
   }
 
@@ -277,47 +351,129 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
   }
 
   void _finish() {
-    final nextTargets = <String, CloneTargetConfig>{};
-    for (final c in widget.clones) {
-      final pid = _clonePlaceCtrls[c.pkg]?.text.trim() ?? '';
-      final vip = _cloneVipCtrls[c.pkg]?.text.trim() ?? '';
-      final presetMatch = kFamousGames.where((g) => g.placeId.isNotEmpty && g.placeId == pid).firstOrNull;
-      final gName = presetMatch?.name ?? _cloneGameNames[c.pkg] ?? '';
-      nextTargets[c.pkg] = CloneTargetConfig(
-        placeId: pid,
-        privateServerUrl: vip,
-        gameName: pid.isEmpty && vip.isEmpty ? '' : gName,
-      );
-    }
-
-    final samePid = _samePlaceCtrl.text.trim();
-    final sameVip = _sameVipCtrl.text.trim();
-    final samePreset = kFamousGames.where((g) => g.placeId.isNotEmpty && g.placeId == samePid).firstOrNull;
-    final nextScripts = <String, CloneScriptConfig>{
-      ...widget.initialConfig.perCloneScripts,
-      if (_scriptMode == 'different')
-        for (final entry in _cloneScripts.entries)
-          entry.key: CloneScriptConfig(scripts: Map.of(entry.value)),
-    };
+    final normalClones = widget.showModeTabs
+        ? widget.clones.where((c) => !c.isHeadless).toList()
+        : widget.clones;
+    final liveClones = widget.clones.where((c) => c.isHeadless).toList();
+    final normalProf = _normalDraft.toProfile(normalClones, widget.initialConfig.perCloneScripts);
+    final liveProf = widget.showModeTabs
+        ? _liveDraft.toProfile(liveClones, widget.initialConfig.liveProfile?.perCloneScripts ?? const {})
+        : widget.initialConfig.liveProfile;
 
     final updated = widget.initialConfig.copyWith(
-      gameMode: _gameMode,
-      targetPlaceId: samePid,
-      targetGameName: samePreset?.name ?? (samePid.isEmpty && sameVip.isEmpty ? '' : _sameGameName),
-      privateServerUrl: sameVip,
-      perCloneTargets: nextTargets,
-      scriptMode: _scriptMode,
-      scripts: Map.of(_scripts),
-      perCloneScripts: nextScripts,
+      gameMode: normalProf.gameMode,
+      targetPlaceId: normalProf.targetPlaceId,
+      targetGameName: normalProf.targetGameName,
+      privateServerUrl: normalProf.privateServerUrl,
+      perCloneTargets: normalProf.perCloneTargets,
+      scriptMode: normalProf.scriptMode,
+      scripts: normalProf.scripts,
+      perCloneScripts: normalProf.perCloneScripts,
+      liveProfile: liveProf,
     );
     final edits = <String, String>{
       for (final entry in _keyFields.entries)
         if (_cleared.contains(entry.key))
           entry.key: ''
-        else if (_usesKey(entry.key) && entry.value.text.isNotEmpty)
+        else if (_anyDraftUsesKey(entry.key) && entry.value.text.isNotEmpty)
           entry.key: entry.value.text,
     };
     Navigator.of(context).pop((config: updated, keyEdits: edits));
+  }
+
+  Widget _buildModeProfileTabs() {
+    final normalCount = widget.clones.where((c) => !c.isHeadless).length;
+    final liveCount = widget.clones.where((c) => c.isHeadless).length;
+    Widget pill({
+      required bool selected,
+      required bool isCurrentActive,
+      required IconData icon,
+      required String label,
+      required Color accent,
+      required VoidCallback onTap,
+    }) {
+      return Expanded(
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(11),
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 10),
+            decoration: BoxDecoration(
+              color: selected ? accent.withValues(alpha: 0.16) : CyberColors.bg,
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(
+                color: selected ? accent : CyberColors.border,
+                width: selected ? 1.5 : 1,
+              ),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 15, color: selected ? accent : CyberColors.textSecondary),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: selected ? accent : CyberColors.textSecondary,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                if (isCurrentActive) ...[
+                  const SizedBox(width: 5),
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(color: accent, shape: BoxShape.circle),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              pill(
+                selected: !_editingLive,
+                isCurrentActive: !widget.initialLiveMode,
+                icon: Icons.layers_rounded,
+                label: 'Normal ($normalCount)',
+                accent: CyberColors.cyan,
+                onTap: () => setState(() => _editingLive = false),
+              ),
+              const SizedBox(width: 8),
+              pill(
+                selected: _editingLive,
+                isCurrentActive: widget.initialLiveMode,
+                icon: Icons.grid_view_rounded,
+                label: 'Live ($liveCount)',
+                accent: CyberColors.emerald,
+                onTap: () => setState(() => _editingLive = true),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            _editingLive
+                ? 'Editing Live Dashboard profile • Only the active mode runs when you Start Rejoiner.'
+                : 'Editing Normal Mode profile • Only the active mode runs when you Start Rejoiner.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: CyberColors.textMuted, fontSize: 10.5),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -328,7 +484,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
         : (_step == 1
             ? (_gameMode == 'same'
                 ? '> Select a built-in game or paste a custom Place ID / VIP link.'
-                : '> Assign a game / Place ID for each of your ${widget.clones.length} clone(s).')
+                : '> Assign a game / Place ID for each of your ${_activeClones.length} clone(s).')
             : 'Select one or more scripts. Tap again to remove one. Save to sync existing Autoexecute folders.');
 
     return Container(
@@ -372,6 +528,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
               ),
             ],
           ),
+          if (widget.showModeTabs) _buildModeProfileTabs(),
           if (bottomInset == 0) ...[
             const SizedBox(height: 10),
             Container(
@@ -472,7 +629,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
           icon: Icons.groups_rounded,
           accent: CyberColors.emerald,
           title: 'Same Place / Game for all clones',
-          subtitle: 'Every clone (${widget.clones.length}) will automatically join and rejoin the same game or private server.',
+          subtitle: 'Every clone (${_activeClones.length}) will automatically join and rejoin the same game or private server.',
           onTap: () => setState(() {
             _gameMode = 'same';
             _step = 1;
@@ -484,7 +641,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
           icon: Icons.account_tree_rounded,
           accent: CyberColors.cyan,
           title: 'Different Place / Game for each clone',
-          subtitle: 'Pick a custom game, Place ID, or VIP link individually for each of your ${widget.clones.length} installed clone(s).',
+          subtitle: 'Pick a custom game, Place ID, or VIP link individually for each of your ${_activeClones.length} installed clone(s).',
           onTap: () => setState(() {
             _gameMode = 'different';
             _step = 1;
@@ -605,7 +762,8 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
   }
 
   Widget _buildDifferentGamesStep() {
-    if (widget.clones.isEmpty) {
+    final list = _activeClones;
+    if (list.isEmpty) {
       return Container(
         width: double.infinity,
         padding: const EdgeInsets.all(20),
@@ -614,16 +772,18 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: CyberColors.border),
         ),
-        child: const Text(
-          'No clones installed yet.\nCreate clones in the Cloner tab first, then come back to assign each clone its own game.',
+        child: Text(
+          widget.showModeTabs && _editingLive
+              ? 'No Live In-App (Hidden) clones installed yet.\nCreate hidden clones in the Cloner tab first, then assign each one its own game.'
+              : 'No clones installed yet.\nCreate clones in the Cloner tab first, then come back to assign each clone its own game.',
           textAlign: TextAlign.center,
-          style: TextStyle(color: CyberColors.textSecondary, fontSize: 12.5, height: 1.5),
+          style: const TextStyle(color: CyberColors.textSecondary, fontSize: 12.5, height: 1.5),
         ),
       );
     }
 
     return Column(
-      children: widget.clones.map((c) {
+      children: list.map((c) {
         final palette = CyberColors.slotPalette[(c.slotNumber - 1).clamp(0, CyberColors.slotPalette.length - 1)];
         final user = widget.knownUsernames[c.pkg] ?? '';
         final placeCtrl = _clonePlaceCtrls[c.pkg]!;
@@ -758,7 +918,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
               onSelected: (_) => setState(() {
                 // Start with the current shared selection, not stale overrides from an earlier save.
                 if (mode == 'different' && !_hasIndividualChoices) {
-                  for (final clone in widget.clones) {
+                  for (final clone in _activeClones) {
                     _cloneScripts[clone.pkg] = Map.of(_scripts);
                   }
                   _hasIndividualChoices = true;
@@ -772,7 +932,8 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
   }
 
   Widget _buildPerCloneScripts() {
-    if (widget.clones.isEmpty) {
+    final list = _activeClones;
+    if (list.isEmpty) {
       return Container(
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
@@ -780,16 +941,18 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
           borderRadius: BorderRadius.circular(12),
           border: Border.all(color: CyberColors.border),
         ),
-        child: const Text(
-          'No cloned Roblox apps detected yet.',
-          style: TextStyle(color: CyberColors.textMuted, fontSize: 12),
+        child: Text(
+          widget.showModeTabs && _editingLive
+              ? 'No Live In-App (Hidden) clones detected yet.'
+              : 'No cloned Roblox apps detected yet.',
+          style: const TextStyle(color: CyberColors.textMuted, fontSize: 12),
         ),
       );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        ...widget.clones.map((c) {
+        ...list.map((c) {
           final scripts = _cloneScripts[c.pkg]!;
           final selected = kScriptChoices.where((s) => scripts.containsKey(s.id));
           final accent = selected.firstOrNull?.accent ?? CyberColors.textSecondary;

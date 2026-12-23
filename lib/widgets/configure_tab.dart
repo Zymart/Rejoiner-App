@@ -16,6 +16,8 @@ class ConfigureTab extends StatefulWidget {
   final Future<void> Function(String preset) onApplyGrid;
   final Future<void> Function() onGrantPermissions;
   final Future<void> Function() onCheckUpdates;
+  final bool liveModeActive;
+  final bool showModeTabs;
 
   const ConfigureTab({
     super.key,
@@ -29,6 +31,8 @@ class ConfigureTab extends StatefulWidget {
     required this.onApplyGrid,
     required this.onGrantPermissions,
     required this.onCheckUpdates,
+    this.liveModeActive = false,
+    this.showModeTabs = false,
   });
 
   @override
@@ -61,7 +65,8 @@ class _ConfigureTabState extends State<ConfigureTab> {
         oldWidget.initialConfig.gameMode != widget.initialConfig.gameMode ||
         oldWidget.initialConfig.scriptMode != widget.initialConfig.scriptMode ||
         oldWidget.initialConfig.perCloneScripts != widget.initialConfig.perCloneScripts ||
-        oldWidget.initialConfig.scripts != widget.initialConfig.scripts) {
+        oldWidget.initialConfig.scripts != widget.initialConfig.scripts ||
+        oldWidget.initialConfig.liveProfile != widget.initialConfig.liveProfile) {
       _cfg = widget.initialConfig;
     }
   }
@@ -77,6 +82,8 @@ class _ConfigureTabState extends State<ConfigureTab> {
         ),
         clones: widget.clones,
         knownUsernames: widget.knownUsernames,
+        showModeTabs: widget.showModeTabs,
+        initialLiveMode: widget.liveModeActive,
       ),
     );
     if (result == null || !mounted) return;
@@ -105,17 +112,22 @@ class _ConfigureTabState extends State<ConfigureTab> {
   }
 
   String _setupSummaryText() {
-    final gamePart = _cfg.gameMode == 'different'
-        ? 'Per-clone games (${widget.clones.length})'
-        : (_cfg.targetGameName.isNotEmpty
-            ? _cfg.targetGameName
-            : (_cfg.targetPlaceId.isNotEmpty ? 'Place ${_cfg.targetPlaceId}' : 'Pick game'));
-    final scriptPart = _cfg.scriptMode == 'different'
-        ? ' • Per-clone scripts (${widget.clones.length})'
-        : (_cfg.scripts.isEmpty
+    final prof = widget.liveModeActive ? _cfg.effectiveLiveProfile() : _cfg.normalProfile();
+    final modeClones = widget.showModeTabs
+        ? widget.clones.where((c) => widget.liveModeActive ? c.isHeadless : !c.isHeadless).length
+        : widget.clones.length;
+    final prefix = widget.showModeTabs ? (widget.liveModeActive ? 'Live: ' : 'Normal: ') : '';
+    final gamePart = prof.gameMode == 'different'
+        ? 'Per-clone games ($modeClones)'
+        : (prof.targetGameName.isNotEmpty
+            ? prof.targetGameName
+            : (prof.targetPlaceId.isNotEmpty ? 'Place ${prof.targetPlaceId}' : 'Pick game'));
+    final scriptPart = prof.scriptMode == 'different'
+        ? ' • Per-clone scripts ($modeClones)'
+        : (prof.scripts.isEmpty
             ? ''
-            : ' • ${_cfg.scripts.keys.map((id) => id.toUpperCase()).join(" + ")}');
-    return '$gamePart$scriptPart';
+            : ' • ${prof.scripts.keys.map((id) => id.toUpperCase()).join(" + ")}');
+    return '$prefix$gamePart$scriptPart';
   }
 
   @override

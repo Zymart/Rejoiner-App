@@ -556,6 +556,94 @@ class CloneScriptConfig {
   factory CloneScriptConfig.fromMap(Map<dynamic, dynamic> m) => CloneScriptConfig(scripts: read(m));
 }
 
+class RejoinerModeProfile {
+  final String gameMode; // "same" | "different"
+  final String targetPlaceId;
+  final String targetGameName;
+  final String privateServerUrl;
+  final Map<String, CloneTargetConfig> perCloneTargets;
+  final String scriptMode; // "same" | "different"
+  final Map<String, bool> scripts;
+  final Map<String, CloneScriptConfig> perCloneScripts;
+
+  const RejoinerModeProfile({
+    this.gameMode = 'same',
+    this.targetPlaceId = '',
+    this.targetGameName = '',
+    this.privateServerUrl = '',
+    this.perCloneTargets = const {},
+    this.scriptMode = 'same',
+    this.scripts = const {},
+    this.perCloneScripts = const {},
+  });
+
+  RejoinerModeProfile copyWith({
+    String? gameMode,
+    String? targetPlaceId,
+    String? targetGameName,
+    String? privateServerUrl,
+    Map<String, CloneTargetConfig>? perCloneTargets,
+    String? scriptMode,
+    Map<String, bool>? scripts,
+    Map<String, CloneScriptConfig>? perCloneScripts,
+  }) {
+    return RejoinerModeProfile(
+      gameMode: gameMode ?? this.gameMode,
+      targetPlaceId: targetPlaceId ?? this.targetPlaceId,
+      targetGameName: targetGameName ?? this.targetGameName,
+      privateServerUrl: privateServerUrl ?? this.privateServerUrl,
+      perCloneTargets: perCloneTargets ?? this.perCloneTargets,
+      scriptMode: scriptMode ?? this.scriptMode,
+      scripts: scripts ?? this.scripts,
+      perCloneScripts: perCloneScripts ?? this.perCloneScripts,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'gameMode': gameMode,
+        'targetPlaceId': targetPlaceId,
+        'targetGameName': targetGameName,
+        'privateServerUrl': privateServerUrl,
+        'perCloneTargets': perCloneTargets.map((k, v) => MapEntry(k, v.toMap())),
+        'scriptMode': scriptMode,
+        'scripts': scripts,
+        'perCloneScripts': perCloneScripts.map((k, v) => MapEntry(k, v.toMap())),
+      };
+
+  factory RejoinerModeProfile.fromMap(Map<dynamic, dynamic> m) {
+    final rawTargets = m['perCloneTargets'];
+    final targets = <String, CloneTargetConfig>{};
+    if (rawTargets is Map) {
+      rawTargets.forEach((k, v) {
+        final key = k.toString();
+        if (key.isNotEmpty && v is Map) {
+          targets[key] = CloneTargetConfig.fromMap(v);
+        }
+      });
+    }
+    final rawScripts = m['perCloneScripts'];
+    final scripts = <String, CloneScriptConfig>{};
+    if (rawScripts is Map) {
+      rawScripts.forEach((k, v) {
+        final key = k.toString();
+        if (key.isNotEmpty && v is Map) {
+          scripts[key] = CloneScriptConfig.fromMap(v);
+        }
+      });
+    }
+    return RejoinerModeProfile(
+      gameMode: m['gameMode']?.toString() == 'different' ? 'different' : 'same',
+      targetPlaceId: m['targetPlaceId']?.toString() ?? '',
+      targetGameName: m['targetGameName']?.toString() ?? '',
+      privateServerUrl: m['privateServerUrl']?.toString() ?? '',
+      perCloneTargets: targets,
+      scriptMode: m['scriptMode']?.toString() == 'different' ? 'different' : 'same',
+      scripts: CloneScriptConfig.read(m, shared: true),
+      perCloneScripts: scripts,
+    );
+  }
+}
+
 class RejoinerConfig {
   final String gameMode; // "same" | "different"
   final String targetPlaceId;
@@ -565,6 +653,8 @@ class RejoinerConfig {
   final String scriptMode; // "same" | "different"
   final Map<String, bool> scripts;
   final Map<String, CloneScriptConfig> perCloneScripts;
+  // Separate mode profile for Live Dashboard Mode (independent games & scripts; Delta key still shared).
+  final RejoinerModeProfile? liveProfile;
   // Script IDs only. Actual keys are never part of the configuration or its backup.
   final Set<String> savedScriptKeys;
   final bool autoStartOnBoot;
@@ -589,6 +679,7 @@ class RejoinerConfig {
     this.scriptMode = 'same',
     this.scripts = const {},
     this.perCloneScripts = const {},
+    this.liveProfile,
     this.savedScriptKeys = const {},
     this.autoStartOnBoot = true,
     this.autoTileOnLaunch = true,
@@ -604,6 +695,19 @@ class RejoinerConfig {
     this.checkIntervalSec = 20,
   });
 
+  RejoinerModeProfile normalProfile() => RejoinerModeProfile(
+        gameMode: gameMode,
+        targetPlaceId: targetPlaceId,
+        targetGameName: targetGameName,
+        privateServerUrl: privateServerUrl,
+        perCloneTargets: perCloneTargets,
+        scriptMode: scriptMode,
+        scripts: scripts,
+        perCloneScripts: perCloneScripts,
+      );
+
+  RejoinerModeProfile effectiveLiveProfile() => liveProfile ?? normalProfile();
+
   RejoinerConfig copyWith({
     String? gameMode,
     String? targetPlaceId,
@@ -613,6 +717,7 @@ class RejoinerConfig {
     String? scriptMode,
     Map<String, bool>? scripts,
     Map<String, CloneScriptConfig>? perCloneScripts,
+    RejoinerModeProfile? liveProfile,
     bool? autoStartOnBoot,
     bool? autoTileOnLaunch,
     bool? antiFreezeEnabled,
@@ -635,6 +740,7 @@ class RejoinerConfig {
       scriptMode: scriptMode ?? this.scriptMode,
       scripts: scripts ?? this.scripts,
       perCloneScripts: perCloneScripts ?? this.perCloneScripts,
+      liveProfile: liveProfile ?? this.liveProfile,
       savedScriptKeys: savedScriptKeys,
       autoStartOnBoot: autoStartOnBoot ?? this.autoStartOnBoot,
       autoTileOnLaunch: autoTileOnLaunch ?? this.autoTileOnLaunch,
@@ -660,6 +766,7 @@ class RejoinerConfig {
         'scriptMode': scriptMode,
         'scripts': scripts,
         'perCloneScripts': perCloneScripts.map((k, v) => MapEntry(k, v.toMap())),
+        if (liveProfile != null) 'liveProfile': liveProfile!.toMap(),
         'autoStartOnBoot': autoStartOnBoot,
         'autoTileOnLaunch': autoTileOnLaunch,
         'antiFreezeEnabled': antiFreezeEnabled,
@@ -695,6 +802,8 @@ class RejoinerConfig {
         }
       });
     }
+    final rawLive = m['liveProfile'];
+    final parsedLive = rawLive is Map ? RejoinerModeProfile.fromMap(rawLive) : null;
     return RejoinerConfig(
       gameMode: m['gameMode']?.toString() == 'different' ? 'different' : 'same',
       targetPlaceId: m['targetPlaceId']?.toString() ?? '',
@@ -704,6 +813,7 @@ class RejoinerConfig {
       scriptMode: m['scriptMode']?.toString() == 'different' ? 'different' : 'same',
       scripts: CloneScriptConfig.read(m, shared: true),
       perCloneScripts: scripts,
+      liveProfile: parsedLive,
       savedScriptKeys: (m['savedScriptKeys'] as List?)?.whereType<String>().toSet() ?? const {},
       autoStartOnBoot: m['autoStartOnBoot'] != false,
       autoTileOnLaunch: m['autoTileOnLaunch'] != false,

@@ -91,7 +91,7 @@ object RejoinerEngine {
         }
     }
 
-    data class Config(
+    data class ModeProfile(
         val gameMode: String = "same", // "same" | "different"
         val targetPlaceId: String = "",
         val targetGameName: String = "",
@@ -99,19 +99,7 @@ object RejoinerEngine {
         val perCloneTargets: Map<String, CloneTarget> = emptyMap(),
         val scriptMode: String = "same", // "same" | "different"
         val sharedScripts: CloneScript = CloneScript(),
-        val perCloneScripts: Map<String, CloneScript> = emptyMap(),
-        val autoStartOnBoot: Boolean = true,
-        val autoTileOnLaunch: Boolean = true,
-        val antiFreezeEnabled: Boolean = true,
-        val autoRelaunchCrashed: Boolean = true,
-        val autoUpdateClones: Boolean = false,
-        val keepAwake: Boolean = true,
-        val fpsOptimization: Boolean = true,
-        val webhookEnabled: Boolean = false,
-        val webhookUrl: String = "",
-        val staggerDelaySec: Int = 15,
-        val startupGraceSec: Int = 180,
-        val checkIntervalSec: Int = 20
+        val perCloneScripts: Map<String, CloneScript> = emptyMap()
     ) {
         fun toJson(): JSONObject = JSONObject().apply {
             put("gameMode", if (gameMode == "different") "different" else "same")
@@ -126,6 +114,146 @@ object RejoinerEngine {
             val scriptsObj = JSONObject()
             perCloneScripts.forEach { (k, v) -> scriptsObj.put(k, v.toJson()) }
             put("perCloneScripts", scriptsObj)
+        }
+
+        fun toMap(): Map<String, Any?> = mapOf(
+            "gameMode" to (if (gameMode == "different") "different" else "same"),
+            "targetPlaceId" to targetPlaceId,
+            "targetGameName" to targetGameName,
+            "privateServerUrl" to privateServerUrl,
+            "perCloneTargets" to perCloneTargets.mapValues { it.value.toMap() },
+            "scriptMode" to (if (scriptMode == "different") "different" else "same"),
+            "scripts" to sharedScripts.scripts,
+            "perCloneScripts" to perCloneScripts.mapValues { it.value.toMap() }
+        )
+
+        companion object {
+            fun fromJson(obj: JSONObject): ModeProfile {
+                val targetsMap = mutableMapOf<String, CloneTarget>()
+                val tObj = obj.optJSONObject("perCloneTargets")
+                if (tObj != null) {
+                    val keys = tObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = tObj.optJSONObject(k) ?: continue
+                        targetsMap[k] = CloneTarget.fromJson(v)
+                    }
+                }
+                val scriptsMap = mutableMapOf<String, CloneScript>()
+                val sObj = obj.optJSONObject("perCloneScripts")
+                if (sObj != null) {
+                    val keys = sObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = sObj.optJSONObject(k) ?: continue
+                        scriptsMap[k] = CloneScript.fromJson(v)
+                    }
+                }
+                return ModeProfile(
+                    gameMode = if (obj.optString("gameMode", "same") == "different") "different" else "same",
+                    targetPlaceId = obj.optString("targetPlaceId", "").trim(),
+                    targetGameName = obj.optString("targetGameName", "").trim(),
+                    privateServerUrl = obj.optString("privateServerUrl", "").trim(),
+                    perCloneTargets = targetsMap,
+                    scriptMode = if (obj.optString("scriptMode", "same") == "different") "different" else "same",
+                    sharedScripts = CloneScript.fromJson(obj, shared = true),
+                    perCloneScripts = scriptsMap
+                )
+            }
+
+            fun fromMap(map: Map<*, *>, fallback: ModeProfile = ModeProfile()): ModeProfile {
+                val rawTargets = map["perCloneTargets"] as? Map<*, *>
+                val nextTargets = if (rawTargets != null) {
+                    val built = mutableMapOf<String, CloneTarget>()
+                    rawTargets.forEach { (k, v) ->
+                        val pkgKey = k?.toString()?.trim().orEmpty()
+                        if (pkgKey.isNotEmpty() && v is Map<*, *>) {
+                            built[pkgKey] = CloneTarget.fromMap(v)
+                        }
+                    }
+                    built
+                } else fallback.perCloneTargets
+
+                val rawScripts = map["perCloneScripts"] as? Map<*, *>
+                val nextScripts = if (rawScripts != null) {
+                    val built = mutableMapOf<String, CloneScript>()
+                    rawScripts.forEach { (k, v) ->
+                        val pkgKey = k?.toString()?.trim().orEmpty()
+                        if (pkgKey.isNotEmpty() && v is Map<*, *>) {
+                            built[pkgKey] = CloneScript.fromMap(v)
+                        }
+                    }
+                    built
+                } else fallback.perCloneScripts
+
+                val rawMode = map["gameMode"]?.toString()?.trim()
+                val rawScriptMode = map["scriptMode"]?.toString()?.trim()
+                return ModeProfile(
+                    gameMode = if (rawMode == "different") "different" else if (rawMode == "same") "same" else fallback.gameMode,
+                    targetPlaceId = map["targetPlaceId"]?.toString()?.trim() ?: fallback.targetPlaceId,
+                    targetGameName = map["targetGameName"]?.toString()?.trim() ?: fallback.targetGameName,
+                    privateServerUrl = map["privateServerUrl"]?.toString()?.trim() ?: fallback.privateServerUrl,
+                    perCloneTargets = nextTargets,
+                    scriptMode = if (rawScriptMode == "different") "different" else if (rawScriptMode == "same") "same" else fallback.scriptMode,
+                    sharedScripts = if (map["scripts"] is Map<*, *> || map.containsKey("selectedScript"))
+                        CloneScript.fromMap(map, shared = true) else fallback.sharedScripts,
+                    perCloneScripts = nextScripts
+                )
+            }
+        }
+    }
+
+    data class Config(
+        val gameMode: String = "same", // "same" | "different"
+        val targetPlaceId: String = "",
+        val targetGameName: String = "",
+        val privateServerUrl: String = "",
+        val perCloneTargets: Map<String, CloneTarget> = emptyMap(),
+        val scriptMode: String = "same", // "same" | "different"
+        val sharedScripts: CloneScript = CloneScript(),
+        val perCloneScripts: Map<String, CloneScript> = emptyMap(),
+        val liveProfile: ModeProfile? = null,
+        val autoStartOnBoot: Boolean = true,
+        val autoTileOnLaunch: Boolean = true,
+        val antiFreezeEnabled: Boolean = true,
+        val autoRelaunchCrashed: Boolean = true,
+        val autoUpdateClones: Boolean = false,
+        val keepAwake: Boolean = true,
+        val fpsOptimization: Boolean = true,
+        val webhookEnabled: Boolean = false,
+        val webhookUrl: String = "",
+        val staggerDelaySec: Int = 15,
+        val startupGraceSec: Int = 180,
+        val checkIntervalSec: Int = 20
+    ) {
+        fun normalProfile(): ModeProfile = ModeProfile(
+            gameMode = gameMode,
+            targetPlaceId = targetPlaceId,
+            targetGameName = targetGameName,
+            privateServerUrl = privateServerUrl,
+            perCloneTargets = perCloneTargets,
+            scriptMode = scriptMode,
+            sharedScripts = sharedScripts,
+            perCloneScripts = perCloneScripts
+        )
+
+        fun activeProfile(liveMode: Boolean): ModeProfile =
+            if (liveMode) (liveProfile ?: normalProfile()) else normalProfile()
+
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("gameMode", if (gameMode == "different") "different" else "same")
+            put("targetPlaceId", targetPlaceId)
+            put("targetGameName", targetGameName)
+            put("privateServerUrl", privateServerUrl)
+            val targetsObj = JSONObject()
+            perCloneTargets.forEach { (k, v) -> targetsObj.put(k, v.toJson()) }
+            put("perCloneTargets", targetsObj)
+            put("scriptMode", if (scriptMode == "different") "different" else "same")
+            put("scripts", JSONObject(sharedScripts.scripts))
+            val scriptsObj = JSONObject()
+            perCloneScripts.forEach { (k, v) -> scriptsObj.put(k, v.toJson()) }
+            put("perCloneScripts", scriptsObj)
+            if (liveProfile != null) put("liveProfile", liveProfile.toJson())
             put("autoStartOnBoot", autoStartOnBoot)
             put("autoTileOnLaunch", autoTileOnLaunch)
             put("antiFreezeEnabled", antiFreezeEnabled)
@@ -140,28 +268,29 @@ object RejoinerEngine {
             put("checkIntervalSec", checkIntervalSec.coerceIn(10, 60))
         }
 
-        fun toMap(): Map<String, Any?> = mapOf(
-            "gameMode" to (if (gameMode == "different") "different" else "same"),
-            "targetPlaceId" to targetPlaceId,
-            "targetGameName" to targetGameName,
-            "privateServerUrl" to privateServerUrl,
-            "perCloneTargets" to perCloneTargets.mapValues { it.value.toMap() },
-            "scriptMode" to (if (scriptMode == "different") "different" else "same"),
-            "scripts" to sharedScripts.scripts,
-            "perCloneScripts" to perCloneScripts.mapValues { it.value.toMap() },
-            "autoStartOnBoot" to autoStartOnBoot,
-            "autoTileOnLaunch" to autoTileOnLaunch,
-            "antiFreezeEnabled" to antiFreezeEnabled,
-            "autoRelaunchCrashed" to autoRelaunchCrashed,
-            "autoUpdateClones" to autoUpdateClones,
-            "keepAwake" to keepAwake,
-            "fpsOptimization" to fpsOptimization,
-            "webhookEnabled" to webhookEnabled,
-            "webhookUrl" to webhookUrl,
-            "staggerDelaySec" to staggerDelaySec,
-            "startupGraceSec" to startupGraceSec,
-            "checkIntervalSec" to checkIntervalSec
-        )
+        fun toMap(): Map<String, Any?> = buildMap {
+            put("gameMode", if (gameMode == "different") "different" else "same")
+            put("targetPlaceId", targetPlaceId)
+            put("targetGameName", targetGameName)
+            put("privateServerUrl", privateServerUrl)
+            put("perCloneTargets", perCloneTargets.mapValues { it.value.toMap() })
+            put("scriptMode", if (scriptMode == "different") "different" else "same")
+            put("scripts", sharedScripts.scripts)
+            put("perCloneScripts", perCloneScripts.mapValues { it.value.toMap() })
+            if (liveProfile != null) put("liveProfile", liveProfile.toMap())
+            put("autoStartOnBoot", autoStartOnBoot)
+            put("autoTileOnLaunch", autoTileOnLaunch)
+            put("antiFreezeEnabled", antiFreezeEnabled)
+            put("autoRelaunchCrashed", autoRelaunchCrashed)
+            put("autoUpdateClones", autoUpdateClones)
+            put("keepAwake", keepAwake)
+            put("fpsOptimization", fpsOptimization)
+            put("webhookEnabled", webhookEnabled)
+            put("webhookUrl", webhookUrl)
+            put("staggerDelaySec", staggerDelaySec)
+            put("startupGraceSec", startupGraceSec)
+            put("checkIntervalSec", checkIntervalSec)
+        }
 
         companion object {
             fun fromJson(obj: JSONObject): Config {
@@ -185,6 +314,7 @@ object RejoinerEngine {
                         scriptsMap[k] = CloneScript.fromJson(v)
                     }
                 }
+                val liveObj = obj.optJSONObject("liveProfile")
                 return Config(
                     gameMode = if (obj.optString("gameMode", "same") == "different") "different" else "same",
                     targetPlaceId = obj.optString("targetPlaceId", "").trim(),
@@ -194,6 +324,7 @@ object RejoinerEngine {
                     scriptMode = if (obj.optString("scriptMode", "same") == "different") "different" else "same",
                     sharedScripts = CloneScript.fromJson(obj, shared = true),
                     perCloneScripts = scriptsMap,
+                    liveProfile = liveObj?.let { ModeProfile.fromJson(it) },
                     autoStartOnBoot = obj.optBoolean("autoStartOnBoot", true),
                     autoTileOnLaunch = obj.optBoolean("autoTileOnLaunch", true),
                     antiFreezeEnabled = obj.optBoolean("antiFreezeEnabled", true),
@@ -317,6 +448,12 @@ object RejoinerEngine {
 
         val rawMode = map["gameMode"]?.toString()?.trim()
         val rawScriptMode = map["scriptMode"]?.toString()?.trim()
+        val rawLiveProfile = map["liveProfile"] as? Map<*, *>
+        val nextLiveProfile = if (rawLiveProfile != null) {
+            ModeProfile.fromMap(rawLiveProfile, cur.liveProfile ?: cur.normalProfile())
+        } else {
+            cur.liveProfile
+        }
         val cfg = Config(
             gameMode = if (rawMode == "different") "different" else if (rawMode == "same") "same" else cur.gameMode,
             targetPlaceId = map["targetPlaceId"]?.toString()?.trim() ?: cur.targetPlaceId,
@@ -327,6 +464,7 @@ object RejoinerEngine {
             sharedScripts = if (map["scripts"] is Map<*, *> || map.containsKey("selectedScript"))
                 CloneScript.fromMap(map, shared = true) else cur.sharedScripts,
             perCloneScripts = nextScripts,
+            liveProfile = nextLiveProfile,
             autoStartOnBoot = (map["autoStartOnBoot"] as? Boolean) ?: cur.autoStartOnBoot,
             autoTileOnLaunch = (map["autoTileOnLaunch"] as? Boolean) ?: cur.autoTileOnLaunch,
             antiFreezeEnabled = (map["antiFreezeEnabled"] as? Boolean) ?: cur.antiFreezeEnabled,
@@ -695,8 +833,9 @@ object RejoinerEngine {
             val headless = c["isHeadless"] == true || c["pkg"].toString().startsWith("com.roblox.live")
             if (liveMode) headless else !headless
         }
-        // New clones create storage only after their first game launch.
-        val storage = if (root) DeltaCloneStorage.sync(ctx, installed = clones) else DeltaCloneStorage.Result()
+        // Sync Delta key across ALL clones (Floating + Live share the same device/IP/HWID key),
+        // while keeping each mode's scripts independent per its own profile!
+        val storage = if (root) DeltaCloneStorage.sync(ctx, installed = allClones) else DeltaCloneStorage.Result()
         val missingKeys = storage.missingKeys
         val pkgList = clones.map { it["pkg"].toString() }
         // Single lightweight batched root call reads PID + VmRSS + CPU ticks for ALL clones at once!
@@ -1163,15 +1302,17 @@ object RejoinerEngine {
     }
 
     private fun targetForClone(cfg: Config, pkg: String): CloneTarget {
-        if (cfg.gameMode == "different") {
-            cfg.perCloneTargets[pkg]?.let { t ->
+        val isLive = LiveDashboard.enabled() || pkg.startsWith("com.roblox.live")
+        val prof = cfg.activeProfile(isLive)
+        if (prof.gameMode == "different") {
+            prof.perCloneTargets[pkg]?.let { t ->
                 if (t.placeId.isNotBlank() || t.privateServerUrl.isNotBlank()) return t
             }
         }
         return CloneTarget(
-            placeId = cfg.targetPlaceId,
-            privateServerUrl = cfg.privateServerUrl,
-            gameName = cfg.targetGameName
+            placeId = prof.targetPlaceId,
+            privateServerUrl = prof.privateServerUrl,
+            gameName = prof.targetGameName
         )
     }
 

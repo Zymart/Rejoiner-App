@@ -698,6 +698,7 @@ object LiveDashboard {
             if (shouldLaunch && displayId > 0) {
                 val link = uri
                 worker.execute {
+                    runCatching { HiddenDeltaSharedStorage.ensureSharedMounts(app, listOf(pkg)) }
                     val comp = resolveEntryComponent(pkg, link).replace("'", "")
                     val safePkg = pkg.replace("'", "")
                     val safeUri = link.replace("'", "")
