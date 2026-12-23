@@ -43,6 +43,8 @@ public final class RootDisplayDaemon {
     static final int CMD_SET_SURFACE = 4;
     static final int CMD_STOP_ALL = 5;
     static final int CMD_RESIZE = 6;
+    static final int CMD_TEXT = 7;
+    static final int CMD_KEY = 8;
 
     static final int EV_READY = 10;
     static final int EV_ERROR = 11;
@@ -329,6 +331,12 @@ public final class RootDisplayDaemon {
                 break;
             case CMD_RESIZE:
                 resizeDisplay(pkg, b);
+                break;
+            case CMD_TEXT:
+                handleText(pkg, b);
+                break;
+            case CMD_KEY:
+                handleKey(pkg, b);
                 break;
             case CMD_CLOSE:
                 closeDisplay(pkg, b.getBoolean("killApp", true));
@@ -700,6 +708,73 @@ public final class RootDisplayDaemon {
             System.err.println(TAG + " injectInputEvent failed: " + c.getClass().getSimpleName() + ": " + c.getMessage());
         } finally {
             ev.recycle();
+        }
+    }
+
+    private void handleText(String pkg, Bundle b) {
+        Entry e = entries.get(pkg);
+        if (e == null || inputManager == null || injectMethod == null) return;
+        String text = b.getString("text", "");
+        boolean enter = b.getBoolean("enter", false);
+        if (!text.isEmpty()) {
+            try {
+                android.view.KeyCharacterMap kcm = android.view.KeyCharacterMap.load(
+                        android.view.KeyCharacterMap.VIRTUAL_KEYBOARD);
+                android.view.KeyEvent[] events = kcm.getEvents(text.toCharArray());
+                if (events != null) {
+                    for (android.view.KeyEvent kev : events) {
+                        injectKeyEvent(e.displayId, kev);
+                    }
+                }
+            } catch (Throwable t) {
+                System.err.println(TAG + " handleText failed: " + t);
+            }
+        }
+        if (enter) {
+            injectKeyPair(e.displayId, android.view.KeyEvent.KEYCODE_ENTER, 0);
+        }
+    }
+
+    private void handleKey(String pkg, Bundle b) {
+        Entry e = entries.get(pkg);
+        if (e == null || inputManager == null || injectMethod == null) return;
+        int keyCode = b.getInt("keyCode", 0);
+        int meta = b.getInt("metaState", 0);
+        int action = b.getInt("action", -1);
+        if (keyCode <= 0) return;
+        if (action == android.view.KeyEvent.ACTION_DOWN || action == android.view.KeyEvent.ACTION_UP) {
+            long now = SystemClock.uptimeMillis();
+            android.view.KeyEvent kev = new android.view.KeyEvent(
+                    now, now, action, keyCode, 0, meta,
+                    android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0,
+                    InputDevice.SOURCE_KEYBOARD);
+            injectKeyEvent(e.displayId, kev);
+        } else {
+            injectKeyPair(e.displayId, keyCode, meta);
+        }
+    }
+
+    private void injectKeyPair(int displayId, int keyCode, int meta) {
+        long now = SystemClock.uptimeMillis();
+        injectKeyEvent(displayId, new android.view.KeyEvent(
+                now, now, android.view.KeyEvent.ACTION_DOWN, keyCode, 0, meta,
+                android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0,
+                InputDevice.SOURCE_KEYBOARD));
+        injectKeyEvent(displayId, new android.view.KeyEvent(
+                now, SystemClock.uptimeMillis(), android.view.KeyEvent.ACTION_UP, keyCode, 0, meta,
+                android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0,
+                InputDevice.SOURCE_KEYBOARD));
+    }
+
+    private void injectKeyEvent(int displayId, android.view.KeyEvent kev) {
+        try {
+            if (setDisplayIdMethod != null) {
+                setDisplayIdMethod.invoke(kev, displayId);
+            }
+            injectMethod.invoke(inputManager, kev, 0 /* INJECT_INPUT_EVENT_MODE_ASYNC */);
+        } catch (Throwable t) {
+            Throwable c = t.getCause() != null ? t.getCause() : t;
+            System.err.println(TAG + " injectKeyEvent failed: " + c.getClass().getSimpleName() + ": " + c.getMessage());
         }
     }
 

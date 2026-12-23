@@ -113,6 +113,17 @@ class LiveBridge extends ValueNotifier<LiveState> {
     });
   }
 
+  Future<void> setFocus(String? pkg) async {
+    if (_closed || !_owner) return;
+    try {
+      await _channel.invokeMethod<void>('focus', {'pkg': pkg ?? ''});
+    } on PlatformException {
+      // Ignore if engine is detaching.
+    } on MissingPluginException {
+      // Ignore if engine is detaching.
+    }
+  }
+
   @override
   void dispose() {
     _closed = true;

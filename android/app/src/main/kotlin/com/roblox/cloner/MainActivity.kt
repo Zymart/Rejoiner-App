@@ -76,6 +76,11 @@ class MainActivity : FlutterActivity() {
         return super.popSystemNavigator()
     }
 
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (LiveDashboard.dispatchHardwareKey(event)) return true
+        return super.dispatchKeyEvent(event)
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (LiveDashboard.enabled() || RejoinerEngine.isRunning()) {

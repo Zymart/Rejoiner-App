@@ -201,6 +201,33 @@ object RootDisplayClient {
         runCatching { target.send(msg) }
     }
 
+    fun sendText(pkg: String, text: String, enter: Boolean = false) {
+        val target = daemon ?: return
+        if (!displayIds.containsKey(pkg)) return
+        val msg = Message.obtain(null, RootDisplayDaemon.CMD_TEXT).apply {
+            data = Bundle().apply {
+                putString("pkg", pkg)
+                putString("text", text)
+                putBoolean("enter", enter)
+            }
+        }
+        runCatching { target.send(msg) }
+    }
+
+    fun sendKey(pkg: String, keyCode: Int, metaState: Int = 0, action: Int = -1) {
+        val target = daemon ?: return
+        if (!displayIds.containsKey(pkg)) return
+        val msg = Message.obtain(null, RootDisplayDaemon.CMD_KEY).apply {
+            data = Bundle().apply {
+                putString("pkg", pkg)
+                putInt("keyCode", keyCode)
+                putInt("metaState", metaState)
+                putInt("action", action)
+            }
+        }
+        runCatching { target.send(msg) }
+    }
+
     fun close(pkg: String, killApp: Boolean) {
         displayIds.remove(pkg)
         val target = daemon ?: return

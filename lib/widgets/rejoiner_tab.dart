@@ -26,6 +26,7 @@ class RejoinerTab extends StatelessWidget {
   final LiveResize? onResizeLive;
   final LiveSendText? onSendTextLive;
   final LiveSendKey? onSendKeyLive;
+  final ValueChanged<String?>? onFocusLive;
 
   const RejoinerTab({
     super.key,
@@ -47,6 +48,7 @@ class RejoinerTab extends StatelessWidget {
     this.onResizeLive,
     this.onSendTextLive,
     this.onSendKeyLive,
+    this.onFocusLive,
   });
 
   @override
@@ -193,6 +195,7 @@ class RejoinerTab extends StatelessWidget {
             onResize: onResizeLive,
             onSendText: onSendTextLive,
             onSendKey: onSendKeyLive,
+            onFocusChanged: onFocusLive,
           )
         else
           _buildAccountGrid(clones),

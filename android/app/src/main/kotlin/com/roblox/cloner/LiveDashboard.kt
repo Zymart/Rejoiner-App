@@ -27,13 +27,14 @@ object LiveDashboard {
     private const val LIVE_VERSION = 2
     private const val SERVICE = "com.robloxcloner.runtime.LiveSessionService"
     private const val PERMISSION = "com.roblox.cloner.permission.LIVE_SESSION"
-    // Landscape (720dp tablet scale: 576*160/128) vs Portrait (594dp zoomed-out clean scale: 576*160/155)
-    private const val LAND_WIDTH = 1024
-    private const val LAND_HEIGHT = 576
-    private const val LAND_DPI = 128
-    private const val PORT_WIDTH = 576
-    private const val PORT_HEIGHT = 1024
-    private const val PORT_DPI = 155
+    // Portrait: 720x1280 @ 240dpi (standard HDPI -> 480x853dp normal phone scale, crisp & never zoomed in!)
+    // Landscape: 1280x720 @ 160dpi (standard MDPI -> 1280x720dp full 720dp tablet landscape!)
+    private const val LAND_WIDTH = 1280
+    private const val LAND_HEIGHT = 720
+    private const val LAND_DPI = 160
+    private const val PORT_WIDTH = 720
+    private const val PORT_HEIGHT = 1280
+    private const val PORT_DPI = 240
     private const val START = 1
     private const val TOUCH = 2
     private const val END = 3
@@ -58,6 +59,8 @@ object LiveDashboard {
     private val active = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var selected = false
     @Volatile private var generation = 0L
+    @Volatile var focusedPkg: String? = null
+        private set
     private var message = ""
     private val cloneCert by lazy { app.assets.open("cloner_cert.der").use { it.readBytes() } }
     private val rootListener = object : RootDisplayClient.Listener {
@@ -159,6 +162,11 @@ object LiveDashboard {
                         val pkg = call.argument<String>("pkg").orEmpty()
                         val code = (call.argument<Number>("keyCode"))?.toInt() ?: 0
                         if (enabled() && pkg.isNotBlank() && code > 0) sendKeyToDisplay(pkg, code)
+                        result.success(null)
+                    }
+                    "focus" -> {
+                        val pkg = call.argument<String>("pkg").orEmpty()
+                        focusedPkg = if (enabled() && pkg.isNotBlank()) pkg else null
                         result.success(null)
                     }
                     else -> result.notImplemented()
@@ -335,6 +343,7 @@ object LiveDashboard {
         generation++
         val wasLive = selected
         selected = false
+        focusedPkg = null
         if (restore) {
             app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE).edit().putBoolean(KEY_LIVE_ENABLED, false).apply()
         }
@@ -376,29 +385,43 @@ object LiveDashboard {
         return true
     }
 
-    private fun sendTextToDisplay(pkg: String, text: String, pressEnter: Boolean) {
-        val dId = RootDisplayClient.displayIds[pkg] ?: return
-        if (dId <= 0) return
-        worker.execute {
-            if (text.isNotEmpty()) {
-                // Escape for Android `input text` shell command (spaces -> %s, single-quoted safe)
-                val safe = text
-                    .replace("'", "'\\''")
-                    .replace(" ", "%s")
-                RobloxInspector.execRoot("input -d $dId text '$safe' >/dev/null 2>&1", timeoutSec = 6L)
+    fun dispatchHardwareKey(event: android.view.KeyEvent): Boolean {
+        val pkg = focusedPkg ?: return false
+        if (!enabled() || !RootDisplayClient.displayIds.containsKey(pkg)) return false
+        val code = event.keyCode
+        // Never swallow Android system navigation/volume/power keys
+        if (code == android.view.KeyEvent.KEYCODE_BACK ||
+            code == android.view.KeyEvent.KEYCODE_HOME ||
+            code == android.view.KeyEvent.KEYCODE_APP_SWITCH ||
+            code == android.view.KeyEvent.KEYCODE_VOLUME_UP ||
+            code == android.view.KeyEvent.KEYCODE_VOLUME_DOWN ||
+            code == android.view.KeyEvent.KEYCODE_VOLUME_MUTE ||
+            code == android.view.KeyEvent.KEYCODE_POWER
+        ) return false
+        if (event.action == android.view.KeyEvent.ACTION_MULTIPLE) {
+            val chars = event.characters
+            if (!chars.isNullOrEmpty()) {
+                RootDisplayClient.sendText(pkg, chars, false)
+                return true
             }
-            if (pressEnter) {
-                RobloxInspector.execRoot("input -d $dId keyevent 66 >/dev/null 2>&1", timeoutSec = 4L)
-            }
+            return false
         }
+        if (event.action == android.view.KeyEvent.ACTION_DOWN || event.action == android.view.KeyEvent.ACTION_UP) {
+            RootDisplayClient.sendKey(pkg, code, event.metaState, event.action)
+            return true
+        }
+        return false
+    }
+
+    private fun sendTextToDisplay(pkg: String, text: String, pressEnter: Boolean) {
+        if (!RootDisplayClient.displayIds.containsKey(pkg)) return
+        // Inject directly via IInputManager KeyEvents (works across Android 9-15, zero shell lag!)
+        RootDisplayClient.sendText(pkg, text, pressEnter)
     }
 
     private fun sendKeyToDisplay(pkg: String, keyCode: Int) {
-        val dId = RootDisplayClient.displayIds[pkg] ?: return
-        if (dId <= 0) return
-        worker.execute {
-            RobloxInspector.execRoot("input -d $dId keyevent $keyCode >/dev/null 2>&1", timeoutSec = 4L)
-        }
+        if (!RootDisplayClient.displayIds.containsKey(pkg)) return
+        RootDisplayClient.sendKey(pkg, keyCode, 0, -1)
     }
 
     private fun stopOne(pkg: String) {
@@ -687,7 +710,8 @@ object LiveDashboard {
                             "am start --display $displayId -p '$safePkg' -a android.intent.action.MAIN -f 0x10000000 2>&1"
                         }
                     }
-                    val wmPrefix = "wm set-ignore-orientation-request -d $displayId true >/dev/null 2>&1; " +
+                    val wmPrefix = "wm density $dpi -d $displayId >/dev/null 2>&1; " +
+                        "wm set-ignore-orientation-request -d $displayId true >/dev/null 2>&1; " +
                         "wm fixed-to-user-rotation -d $displayId enabled >/dev/null 2>&1; "
                     var out = RobloxInspector.execRoot(wmPrefix + cmd, timeoutSec = 15L)
                     // After a ReLife reinstall/update, the old VirtualDisplay was destroyed so Android may print
@@ -723,6 +747,12 @@ object LiveDashboard {
             dpi = newDpi
             runCatching { texture.setSize(w, h) }
             RootDisplayClient.resize(pkg, w, h, newDpi)
+            val dId = RootDisplayClient.displayIds[pkg]
+            if (dId != null && dId > 0) {
+                worker.execute {
+                    RobloxInspector.execRoot("wm density $newDpi -d $dId >/dev/null 2>&1", timeoutSec = 4L)
+                }
+            }
             publish()
         }
 

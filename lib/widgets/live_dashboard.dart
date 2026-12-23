@@ -382,6 +382,7 @@ class LiveDashboard extends StatefulWidget {
     this.onResize,
     this.onSendText,
     this.onSendKey,
+    this.onFocusChanged,
   });
 
   final List<RejoinerCloneStatus> clones;
@@ -393,93 +394,83 @@ class LiveDashboard extends StatefulWidget {
   final LiveResize? onResize;
   final LiveSendText? onSendText;
   final LiveSendKey? onSendKey;
+  final ValueChanged<String?>? onFocusChanged;
 
   @override
   State<LiveDashboard> createState() => _LiveDashboardState();
 }
 
 class _LiveDashboardState extends State<LiveDashboard> {
+  static const _sentinel = '\u200B';
   final _portal = OverlayPortalController();
+  final _kbFocus = FocusNode();
+  final _kbCtrl = TextEditingController(text: _sentinel);
   String? _expanded;
   bool _rotated = false;
+  bool _kbOpen = false;
+  bool _updatingKb = false;
+
+  @override
+  void dispose() {
+    if (_expanded != null) widget.onFocusChanged?.call(null);
+    _kbFocus.dispose();
+    _kbCtrl.dispose();
+    super.dispose();
+  }
+
+  void _resetKbSentinel() {
+    _updatingKb = true;
+    _kbCtrl.value = const TextEditingValue(
+      text: _sentinel,
+      selection: TextSelection.collapsed(offset: 1),
+    );
+    _updatingKb = false;
+  }
+
+  void _toggleSystemKeyboard() {
+    if (_kbOpen) {
+      _kbFocus.unfocus();
+      setState(() => _kbOpen = false);
+    } else {
+      _resetKbSentinel();
+      setState(() => _kbOpen = true);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _kbOpen) _kbFocus.requestFocus();
+      });
+    }
+  }
+
+  void _onKbChanged(String pkg, String value) {
+    if (_updatingKb) return;
+    if (value.isEmpty) {
+      widget.onSendKey?.call(pkg, 67); // KEYCODE_DEL
+    } else {
+      final added = value.replaceAll(_sentinel, '');
+      if (added.isNotEmpty) {
+        widget.onSendText?.call(pkg, added, enter: false);
+      }
+    }
+    _resetKbSentinel();
+  }
 
   void _expand(String pkg) {
     setState(() {
       _expanded = pkg;
       _rotated = false;
+      _kbOpen = false;
     });
+    widget.onFocusChanged?.call(pkg);
     _portal.show();
   }
 
   void _collapse() {
+    _kbFocus.unfocus();
     _portal.hide();
-    setState(() => _expanded = null);
-  }
-
-  Future<void> _openKeyboardInput(BuildContext context, String pkg) async {
-    final ctrl = TextEditingController();
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: CyberColors.surface,
-      builder: (sheet) => Padding(
-        padding: EdgeInsets.fromLTRB(16, 14, 16, 16 + MediaQuery.of(sheet).viewInsets.bottom),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text(
-              'Type / Paste into Live Display',
-              style: TextStyle(color: CyberColors.textPrimary, fontWeight: FontWeight.w800, fontSize: 14),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: ctrl,
-              autofocus: true,
-              style: const TextStyle(color: CyberColors.textPrimary, fontSize: 13.5),
-              decoration: const InputDecoration(
-                hintText: 'Username, password, or text to send...',
-              ),
-              onSubmitted: (val) {
-                widget.onSendText?.call(pkg, val, enter: true);
-                Navigator.pop(sheet);
-              },
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                if (widget.onSendKey != null) ...[
-                  OutlinedButton(
-                    onPressed: () => widget.onSendKey!(pkg, 67), // KEYCODE_DEL
-                    child: const Text('⌫', style: TextStyle(fontSize: 15)),
-                  ),
-                  const SizedBox(width: 6),
-                  OutlinedButton(
-                    onPressed: () => widget.onSendKey!(pkg, 4), // KEYCODE_BACK
-                    child: const Text('Back', style: TextStyle(fontSize: 12)),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: () {
-                      widget.onSendText?.call(pkg, ctrl.text, enter: false);
-                      Navigator.pop(sheet);
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: CyberColors.emerald,
-                      foregroundColor: CyberColors.bg,
-                    ),
-                    child: const Text('Send Text', style: TextStyle(fontWeight: FontWeight.w900)),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-    ctrl.dispose();
+    widget.onFocusChanged?.call(null);
+    setState(() {
+      _expanded = null;
+      _kbOpen = false;
+    });
   }
 
   Widget _fullView(BuildContext context) {
@@ -493,7 +484,8 @@ class _LiveDashboardState extends State<LiveDashboard> {
       child: Material(
         color: Colors.black,
         child: Padding(
-          padding: EdgeInsets.fromViewPadding(view.padding, view.devicePixelRatio),
+          padding: EdgeInsets.fromViewPadding(view.padding, view.devicePixelRatio) +
+              EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
           child: Column(
             children: [
               Row(
@@ -513,9 +505,12 @@ class _LiveDashboardState extends State<LiveDashboard> {
                   ),
                   if (clone != null && widget.onSendText != null)
                     IconButton(
-                      tooltip: 'Type text',
-                      onPressed: () => _openKeyboardInput(context, clone.pkg),
-                      icon: const Icon(Icons.keyboard_rounded),
+                      tooltip: _kbOpen ? 'Hide keyboard' : 'Show keyboard',
+                      onPressed: _toggleSystemKeyboard,
+                      icon: Icon(
+                        _kbOpen ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded,
+                        color: _kbOpen ? CyberColors.emerald : null,
+                      ),
                     ),
                   if (clone != null && widget.onRestart != null)
                     IconButton(
@@ -530,9 +525,9 @@ class _LiveDashboardState extends State<LiveDashboard> {
                         final toPortrait = feed.width > feed.height;
                         widget.onResize!(
                           clone.pkg,
-                          toPortrait ? 576 : 1024,
-                          toPortrait ? 1024 : 576,
-                          toPortrait ? 155 : 128,
+                          toPortrait ? 720 : 1280,
+                          toPortrait ? 1280 : 720,
+                          toPortrait ? 240 : 160,
                         );
                       },
                       icon: Icon(
@@ -574,6 +569,26 @@ class _LiveDashboardState extends State<LiveDashboard> {
                         ),
                 ),
               ),
+              if (clone != null && widget.onSendText != null)
+                SizedBox(
+                  height: 1,
+                  width: 1,
+                  child: Opacity(
+                    opacity: 0,
+                    child: TextField(
+                      focusNode: _kbFocus,
+                      controller: _kbCtrl,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      onChanged: (v) => _onKbChanged(clone.pkg, v),
+                      onSubmitted: (_) {
+                        widget.onSendKey?.call(clone.pkg, 66); // KEYCODE_ENTER
+                        _resetKbSentinel();
+                        if (_kbOpen) _kbFocus.requestFocus();
+                      },
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
