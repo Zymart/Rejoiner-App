@@ -24,6 +24,8 @@ class RejoinerTab extends StatelessWidget {
   final ValueChanged<List<String>>? onRestartAllLive;
   final ValueChanged<List<String>>? onStopAllLive;
   final LiveResize? onResizeLive;
+  final LiveSendText? onSendTextLive;
+  final LiveSendKey? onSendKeyLive;
 
   const RejoinerTab({
     super.key,
@@ -43,6 +45,8 @@ class RejoinerTab extends StatelessWidget {
     this.onRestartAllLive,
     this.onStopAllLive,
     this.onResizeLive,
+    this.onSendTextLive,
+    this.onSendKeyLive,
   });
 
   @override
@@ -187,6 +191,8 @@ class RejoinerTab extends StatelessWidget {
             onRestart: busy ? null : onRestartLive,
             onStop: busy ? null : onStopLive,
             onResize: onResizeLive,
+            onSendText: onSendTextLive,
+            onSendKey: onSendKeyLive,
           )
         else
           _buildAccountGrid(clones),

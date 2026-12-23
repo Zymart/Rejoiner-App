@@ -49,9 +49,10 @@ public final class RootDisplayDaemon {
     static final int EV_CLOSED = 12;
 
     private static final int FLAG_PUBLIC = 1;
-    private static final int FLAG_PRESENTATION = 1 << 1;
     private static final int FLAG_OWN_CONTENT_ONLY = 1 << 3;
     private static final int FLAG_SUPPORTS_TOUCH = 1 << 6;
+    private static final int FLAG_ROTATES_WITH_CONTENT = 1 << 7;
+    private static final int FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 << 8;
     private static final int FLAG_TRUSTED = 1 << 10;
 
     private static final class Entry {
@@ -133,24 +134,49 @@ public final class RootDisplayDaemon {
     }
 
     private void initInputInjection() {
+        // Path 1: Direct IInputManager binder via ServiceManager (works across Android 9-15 with UID 1000/2000!)
         try {
-            Class<?> imClass = Class.forName("android.hardware.input.InputManager");
-            inputManager = imClass.getDeclaredMethod("getInstance").invoke(null);
-            injectMethod = imClass.getMethod("injectInputEvent", InputEvent.class, int.class);
+            Class<?> smClass = Class.forName("android.os.ServiceManager");
+            IBinder binder = (IBinder) smClass.getMethod("getService", String.class).invoke(null, "input");
+            if (binder != null) {
+                Class<?> stubClass = Class.forName("android.hardware.input.IInputManager$Stub");
+                Object iim = stubClass.getMethod("asInterface", IBinder.class).invoke(null, binder);
+                if (iim != null) {
+                    inputManager = iim;
+                    injectMethod = iim.getClass().getMethod("injectInputEvent", InputEvent.class, int.class);
+                    System.err.println(TAG + " Input injection ready via IInputManager");
+                }
+            }
         } catch (Throwable t) {
+            System.err.println(TAG + " IInputManager lookup failed: " + t);
+        }
+        // Path 2: InputManagerGlobal (Android 14+)
+        if (inputManager == null || injectMethod == null) {
             try {
                 Class<?> imgClass = Class.forName("android.hardware.input.InputManagerGlobal");
                 inputManager = imgClass.getDeclaredMethod("getInstance").invoke(null);
                 injectMethod = imgClass.getMethod("injectInputEvent", InputEvent.class, int.class);
+                System.err.println(TAG + " Input injection ready via InputManagerGlobal");
             } catch (Throwable t2) {
-                Log.w(TAG, "InputManager unavailable: " + t2.getMessage());
+                System.err.println(TAG + " InputManagerGlobal failed: " + t2);
+            }
+        }
+        // Path 3: Legacy InputManager.getInstance()
+        if (inputManager == null || injectMethod == null) {
+            try {
+                Class<?> imClass = Class.forName("android.hardware.input.InputManager");
+                inputManager = imClass.getDeclaredMethod("getInstance").invoke(null);
+                injectMethod = imClass.getMethod("injectInputEvent", InputEvent.class, int.class);
+                System.err.println(TAG + " Input injection ready via InputManager");
+            } catch (Throwable t3) {
+                System.err.println(TAG + " InputManager failed: " + t3);
             }
         }
         try {
-            setDisplayIdMethod = MotionEvent.class.getMethod("setDisplayId", int.class);
+            setDisplayIdMethod = InputEvent.class.getMethod("setDisplayId", int.class);
         } catch (Throwable ignored) {
             try {
-                setDisplayIdMethod = InputEvent.class.getMethod("setDisplayId", int.class);
+                setDisplayIdMethod = MotionEvent.class.getMethod("setDisplayId", int.class);
             } catch (Throwable ignored2) {
             }
         }
@@ -423,11 +449,12 @@ public final class RootDisplayDaemon {
 
     private VirtualDisplay createTrustedVirtualDisplay(String name, int width, int height, int dpi, Surface surface) {
         lastVdError = "";
+        // Do NOT set FLAG_PRESENTATION — presentation displays block touch & IME focus on Android 10-14!
         int[] flagSets = new int[]{
-                FLAG_PUBLIC | FLAG_PRESENTATION | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_TRUSTED,
-                FLAG_PUBLIC | FLAG_PRESENTATION | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH,
-                FLAG_PUBLIC | FLAG_PRESENTATION | FLAG_OWN_CONTENT_ONLY,
-                FLAG_OWN_CONTENT_ONLY | FLAG_PRESENTATION
+                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_ROTATES_WITH_CONTENT | FLAG_DESTROY_CONTENT_ON_REMOVAL | FLAG_TRUSTED,
+                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_TRUSTED,
+                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH,
+                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY
         };
 
         int myUid = android.os.Process.myUid();
@@ -654,18 +681,23 @@ public final class RootDisplayDaemon {
             props[i] = p.props;
             coords[i++] = p.coords;
         }
+        long now = Math.max(e.downTime, SystemClock.uptimeMillis());
         MotionEvent ev = MotionEvent.obtain(
-                e.downTime, SystemClock.uptimeMillis(), action,
-                count, props, coords, 0, 0, 1f, 1f, 0, 0,
+                e.downTime, now, action,
+                count, props, coords, 0, 0, 1f, 1f, -1, 0,
                 InputDevice.SOURCE_TOUCHSCREEN, 0
         );
         try {
             if (setDisplayIdMethod != null) {
                 setDisplayIdMethod.invoke(ev, e.displayId);
             }
-            injectMethod.invoke(inputManager, ev, 0 /* INJECT_INPUT_EVENT_MODE_ASYNC */);
+            Object ok = injectMethod.invoke(inputManager, ev, 0 /* INJECT_INPUT_EVENT_MODE_ASYNC */);
+            if (Boolean.FALSE.equals(ok)) {
+                System.err.println(TAG + " injectInputEvent returned false for display=" + e.displayId);
+            }
         } catch (Throwable t) {
-            Log.w(TAG, "injectInputEvent failed: " + t.getMessage());
+            Throwable c = t.getCause() != null ? t.getCause() : t;
+            System.err.println(TAG + " injectInputEvent failed: " + c.getClass().getSimpleName() + ": " + c.getMessage());
         } finally {
             ev.recycle();
         }

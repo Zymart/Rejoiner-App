@@ -148,6 +148,19 @@ object LiveDashboard {
                         }
                         result.success(null)
                     }
+                    "sendText" -> {
+                        val pkg = call.argument<String>("pkg").orEmpty()
+                        val text = call.argument<String>("text").orEmpty()
+                        val enter = call.argument<Boolean>("enter") == true
+                        if (enabled() && pkg.isNotBlank()) sendTextToDisplay(pkg, text, enter)
+                        result.success(null)
+                    }
+                    "sendKey" -> {
+                        val pkg = call.argument<String>("pkg").orEmpty()
+                        val code = (call.argument<Number>("keyCode"))?.toInt() ?: 0
+                        if (enabled() && pkg.isNotBlank() && code > 0) sendKeyToDisplay(pkg, code)
+                        result.success(null)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -361,6 +374,31 @@ object LiveDashboard {
             if (version == generation && enabled()) open(pkg, uid, uri, true)
         }
         return true
+    }
+
+    private fun sendTextToDisplay(pkg: String, text: String, pressEnter: Boolean) {
+        val dId = RootDisplayClient.displayIds[pkg] ?: return
+        if (dId <= 0) return
+        worker.execute {
+            if (text.isNotEmpty()) {
+                // Escape for Android `input text` shell command (spaces -> %s, single-quoted safe)
+                val safe = text
+                    .replace("'", "'\\''")
+                    .replace(" ", "%s")
+                RobloxInspector.execRoot("input -d $dId text '$safe' >/dev/null 2>&1", timeoutSec = 6L)
+            }
+            if (pressEnter) {
+                RobloxInspector.execRoot("input -d $dId keyevent 66 >/dev/null 2>&1", timeoutSec = 4L)
+            }
+        }
+    }
+
+    private fun sendKeyToDisplay(pkg: String, keyCode: Int) {
+        val dId = RootDisplayClient.displayIds[pkg] ?: return
+        if (dId <= 0) return
+        worker.execute {
+            RobloxInspector.execRoot("input -d $dId keyevent $keyCode >/dev/null 2>&1", timeoutSec = 4L)
+        }
     }
 
     private fun stopOne(pkg: String) {

@@ -236,6 +236,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
               }
             : null,
         onResizeLive: isOwner ? _live.resize : null,
+        onSendTextLive: isOwner ? _live.sendText : null,
+        onSendKeyLive: isOwner ? _live.sendKey : null,
       );
 
   Future<void> _pollRejoinerStatus() async {

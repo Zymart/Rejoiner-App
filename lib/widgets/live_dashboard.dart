@@ -7,6 +7,8 @@ import '../theme/cyber_theme.dart';
 
 typedef LiveTouch = void Function(String pkg, String action, int pointer, double x, double y);
 typedef LiveResize = void Function(String pkg, int width, int height, int dpi);
+typedef LiveSendText = void Function(String pkg, String text, {bool enter});
+typedef LiveSendKey = void Function(String pkg, int keyCode);
 
 class DashboardModeControl extends StatelessWidget {
   const DashboardModeControl({
@@ -378,6 +380,8 @@ class LiveDashboard extends StatefulWidget {
     this.onRestart,
     this.onStop,
     this.onResize,
+    this.onSendText,
+    this.onSendKey,
   });
 
   final List<RejoinerCloneStatus> clones;
@@ -387,6 +391,8 @@ class LiveDashboard extends StatefulWidget {
   final ValueChanged<String>? onRestart;
   final ValueChanged<String>? onStop;
   final LiveResize? onResize;
+  final LiveSendText? onSendText;
+  final LiveSendKey? onSendKey;
 
   @override
   State<LiveDashboard> createState() => _LiveDashboardState();
@@ -408,6 +414,72 @@ class _LiveDashboardState extends State<LiveDashboard> {
   void _collapse() {
     _portal.hide();
     setState(() => _expanded = null);
+  }
+
+  Future<void> _openKeyboardInput(BuildContext context, String pkg) async {
+    final ctrl = TextEditingController();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: CyberColors.surface,
+      builder: (sheet) => Padding(
+        padding: EdgeInsets.fromLTRB(16, 14, 16, 16 + MediaQuery.of(sheet).viewInsets.bottom),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Type / Paste into Live Display',
+              style: TextStyle(color: CyberColors.textPrimary, fontWeight: FontWeight.w800, fontSize: 14),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              style: const TextStyle(color: CyberColors.textPrimary, fontSize: 13.5),
+              decoration: const InputDecoration(
+                hintText: 'Username, password, or text to send...',
+              ),
+              onSubmitted: (val) {
+                widget.onSendText?.call(pkg, val, enter: true);
+                Navigator.pop(sheet);
+              },
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                if (widget.onSendKey != null) ...[
+                  OutlinedButton(
+                    onPressed: () => widget.onSendKey!(pkg, 67), // KEYCODE_DEL
+                    child: const Text('⌫', style: TextStyle(fontSize: 15)),
+                  ),
+                  const SizedBox(width: 6),
+                  OutlinedButton(
+                    onPressed: () => widget.onSendKey!(pkg, 4), // KEYCODE_BACK
+                    child: const Text('Back', style: TextStyle(fontSize: 12)),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: () {
+                      widget.onSendText?.call(pkg, ctrl.text, enter: false);
+                      Navigator.pop(sheet);
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: CyberColors.emerald,
+                      foregroundColor: CyberColors.bg,
+                    ),
+                    child: const Text('Send Text', style: TextStyle(fontWeight: FontWeight.w900)),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+    ctrl.dispose();
   }
 
   Widget _fullView(BuildContext context) {
@@ -439,6 +511,12 @@ class _LiveDashboardState extends State<LiveDashboard> {
                       style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
                   ),
+                  if (clone != null && widget.onSendText != null)
+                    IconButton(
+                      tooltip: 'Type text',
+                      onPressed: () => _openKeyboardInput(context, clone.pkg),
+                      icon: const Icon(Icons.keyboard_rounded),
+                    ),
                   if (clone != null && widget.onRestart != null)
                     IconButton(
                       tooltip: 'Restart instance',
