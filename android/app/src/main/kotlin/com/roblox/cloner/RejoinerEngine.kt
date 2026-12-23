@@ -575,6 +575,8 @@ object RejoinerEngine {
     @Synchronized
     fun start(ctx: Context, skipPurge: Boolean = false, restoreFromSaved: Boolean = false): Boolean {
         val appCtx = ctx.applicationContext
+        LiveDashboard.ensureInitializedForService(appCtx)
+        val liveMode = LiveDashboard.enabled() || LiveDashboard.isPersistedEnabled(appCtx)
         val cfg = loadConfig(appCtx)
         val saved = if (restoreFromSaved) readPersistedRuntimeState(appCtx) else null
         val restoredPaused = saved?.optBoolean("paused", false) ?: false
@@ -592,7 +594,7 @@ object RejoinerEngine {
                 0
             }
             lastGlobalLaunchMs = 0L
-            if (!skipPurge && !restoreFromSaved && !LiveDashboard.enabled()) {
+            if (!skipPurge && !restoreFromSaved && !liveMode) {
                 DeltaCrashWatcher.markBaseline()
                 pendingInitialPurge.set(true)
                 slotStates.values.forEach {
@@ -611,13 +613,13 @@ object RejoinerEngine {
         }
         persistRuntimeState(appCtx)
         pendingHeartbeatSetup.set(true)
-        if (LiveDashboard.enabled()) {
+        if (liveMode) {
             RejoinerOverlayController.hide()
         } else {
             RejoinerOverlayController.showOrUpdate(appCtx, paused.get())
         }
         // Keep display changes off the service main thread.
-        pendingDisplaySetup.set(!LiveDashboard.enabled())
+        pendingDisplaySetup.set(!liveMode)
         restartSchedulerLoop(appCtx, cfg)
         if (!restoreFromSaved) {
             sendWebhookAsync(cfg, "🟢 **ReLife Auto-Rejoiner Started** — Monitoring clones every ${cfg.checkIntervalSec}s (stagger ${cfg.staggerDelaySec}s).")
@@ -831,7 +833,8 @@ object RejoinerEngine {
         }
 
         val allClones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx, includeBounds = false, forceMemRefresh = false)
-        val liveMode = LiveDashboard.enabled()
+        LiveDashboard.ensureInitializedForService(ctx)
+        val liveMode = LiveDashboard.enabled() || LiveDashboard.isPersistedEnabled(ctx)
         val clones = allClones.filter { c ->
             val headless = c["isHeadless"] == true || c["pkg"].toString().startsWith("com.roblox.live")
             if (liveMode) headless else !headless
@@ -1304,14 +1307,18 @@ object RejoinerEngine {
     ) {
         val now = System.currentTimeMillis()
         val deepLink = resolveLaunchUri(targetForClone(cfg, pkg))
-        // Only null delegates to floating mode. A clone awaiting setup must stay off display zero.
+        // Only null delegates to floating mode. If Live Mode is persisted, NEVER fall back to floating windows!
         val ok = LiveDashboard.launch(ctx, pkg, deepLink) ?: run {
-            if (cfg.autoTileOnLaunch && RobloxInspector.isRootAvailable()) {
-                val m = RobloxInspector.getRealScreenMetrics(ctx)
-                val rect = RobloxInspector.computeSlotBounds(m, idx, total)
-                RobloxInspector.writeCloneFloatingBounds(pkg, rect, m.width, m.height, idx, total)
+            if (LiveDashboard.isPersistedEnabled(ctx) || pkg.startsWith("com.roblox.live")) {
+                false
+            } else {
+                if (cfg.autoTileOnLaunch && RobloxInspector.isRootAvailable()) {
+                    val m = RobloxInspector.getRealScreenMetrics(ctx)
+                    val rect = RobloxInspector.computeSlotBounds(m, idx, total)
+                    RobloxInspector.writeCloneFloatingBounds(pkg, rect, m.width, m.height, idx, total)
+                }
+                launchFloating(ctx, pkg, deepLink, retryExisting = !LiveDashboard.enabled())
             }
-            launchFloating(ctx, pkg, deepLink, retryExisting = !LiveDashboard.enabled())
         }
         st.lastLaunchMs = now
         lastGlobalLaunchMs = now
@@ -1447,7 +1454,7 @@ object RejoinerEngine {
             includeBounds = false,
             forceMemRefresh = false
         )
-        val liveMode = LiveDashboard.enabled()
+        val liveMode = LiveDashboard.enabled() || LiveDashboard.isPersistedEnabled(ctx)
         val clones = allClones.filter { c ->
             val headless = c["isHeadless"] == true || c["pkg"].toString().startsWith("com.roblox.live")
             if (liveMode) headless else !headless

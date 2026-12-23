@@ -126,7 +126,22 @@ public final class RootDisplayDaemon {
             System.err.println(TAG + " starting uid=" + android.os.Process.myUid() + " sdk=" + Build.VERSION.SDK_INT);
             Looper.prepareMainLooper();
             RootDisplayDaemon daemon = new RootDisplayDaemon();
-            daemon.registerWithHost();
+            Exception lastRegErr = null;
+            boolean registered = false;
+            for (int attempt = 1; attempt <= 5; attempt++) {
+                try {
+                    daemon.registerWithHost();
+                    registered = true;
+                    break;
+                } catch (Exception ex) {
+                    lastRegErr = ex;
+                    System.err.println(TAG + " register attempt " + attempt + " failed: " + ex.getMessage());
+                    try { Thread.sleep(500L); } catch (InterruptedException ignored) {}
+                }
+            }
+            if (!registered && lastRegErr != null) {
+                throw lastRegErr;
+            }
             Looper.loop();
         } catch (Throwable t) {
             Throwable cause = t.getCause() != null ? t.getCause() : t;
@@ -396,9 +411,8 @@ public final class RootDisplayDaemon {
         String uri = b.getString("uri", "");
         boolean launch = b.getBoolean("launch", true);
 
-        if (surface == null || !surface.isValid()) {
-            sendEvent(reply, EV_ERROR, pkg, -1, "Invalid output surface");
-            return;
+        if (surface != null && !surface.isValid()) {
+            surface = null;
         }
 
         Entry existing = entries.get(pkg);
@@ -417,7 +431,7 @@ public final class RootDisplayDaemon {
 
         VirtualDisplay vd = createTrustedVirtualDisplay("ReLife-" + pkg, width, height, dpi, surface);
         if (vd == null) {
-            surface.release();
+            if (surface != null) surface.release();
             String errDetail = (lastVdError != null && !lastVdError.isEmpty())
                     ? ("VD failed: " + lastVdError)
                     : "Could not create root VirtualDisplay";
@@ -428,7 +442,7 @@ public final class RootDisplayDaemon {
         int displayId = disp != null ? disp.getDisplayId() : -1;
         if (displayId <= 0) {
             vd.release();
-            surface.release();
+            if (surface != null) surface.release();
             sendEvent(reply, EV_ERROR, pkg, -1, "Invalid VirtualDisplay id");
             return;
         }
@@ -639,11 +653,14 @@ public final class RootDisplayDaemon {
     @SuppressWarnings("deprecation")
     private void updateSurface(String pkg, Bundle b) {
         Entry e = entries.get(pkg);
+        if (e == null || e.vd == null) return;
         Surface s = b.getParcelable("surface");
-        if (e == null || s == null || !s.isValid()) return;
+        if (s != null && !s.isValid()) s = null;
         try {
             e.vd.setSurface(s);
-            if (e.surface != null && e.surface != s) e.surface.release();
+            if (e.surface != null && e.surface != s) {
+                try { e.surface.release(); } catch (Throwable ignored) {}
+            }
             e.surface = s;
         } catch (Throwable ignored) {
         }
@@ -877,8 +894,8 @@ public final class RootDisplayDaemon {
                 finished[0] = true;
                 e.capturing = false;
                 try {
-                    if (entries.get(pkg) == e && e.vd != null && e.surface != null && e.surface.isValid()) {
-                        e.vd.setSurface(e.surface);
+                    if (entries.get(pkg) == e && e.vd != null) {
+                        e.vd.setSurface(e.surface != null && e.surface.isValid() ? e.surface : null);
                     }
                 } catch (Throwable ignored) {}
                 try { reader.close(); } catch (Throwable ignored) {}
@@ -900,8 +917,8 @@ public final class RootDisplayDaemon {
                 e.capturing = false;
                 // Restore live Flutter surface immediately so streaming never pauses
                 try {
-                    if (entries.get(pkg) == e && e.vd != null && e.surface != null && e.surface.isValid()) {
-                        e.vd.setSurface(e.surface);
+                    if (entries.get(pkg) == e && e.vd != null) {
+                        e.vd.setSurface(e.surface != null && e.surface.isValid() ? e.surface : null);
                     }
                 } catch (Throwable ignored) {}
                 boolean ok = false;

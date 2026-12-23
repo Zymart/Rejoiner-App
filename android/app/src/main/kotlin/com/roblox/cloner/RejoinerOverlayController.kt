@@ -73,7 +73,7 @@ object RejoinerOverlayController {
     }
 
     private fun canDraw(ctx: Context): Boolean {
-        return !LiveDashboard.enabled() &&
+        return !LiveDashboard.enabled() && !LiveDashboard.isPersistedEnabled(ctx) &&
             (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx))
     }
 

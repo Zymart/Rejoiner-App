@@ -91,13 +91,15 @@ object RootDisplayClient {
             return false
         }
         if (!starting.compareAndSet(false, true)) {
-            runCatching { regLatch?.await(12, TimeUnit.SECONDS) }
+            runCatching { regLatch?.await(25, TimeUnit.SECONDS) }
             return isConnected()
         }
         return try {
             lastError = ""
             runCatching { daemonProcess?.destroyForcibly() }
             daemonProcess = null
+            // Clean up any orphaned RootDisplayDaemon from before an app update or OOM crash
+            runCatching { RobloxInspector.execRoot("pkill -f com.roblox.cloner.RootDisplayDaemon >/dev/null 2>&1 || true", timeoutSec = 4L) }
             val latch = CountDownLatch(1)
             regLatch = latch
             val apkPath = ctx.applicationInfo.sourceDir.replace("'", "")
@@ -130,7 +132,7 @@ object RootDisplayClient {
                 start()
             }
 
-            val ok = latch.await(12, TimeUnit.SECONDS) && isConnected()
+            val ok = latch.await(25, TimeUnit.SECONDS) && isConnected()
             if (!ok) {
                 val captured = synchronized(logBuf) { logBuf.toString().trim() }
                 val exitCode: Int? = try {
@@ -141,9 +143,10 @@ object RootDisplayClient {
                 lastError = when {
                     captured.isNotBlank() -> captured.takeLast(120)
                     exitCode != null -> "Daemon exited (code=$exitCode) with no output."
-                    else -> "Daemon alive (no output) — did not register in 12s."
+                    else -> "Daemon timed out (25s) — retrying automatically."
                 }
-                if (exitCode != null) daemonProcess = null
+                runCatching { proc.destroyForcibly() }
+                daemonProcess = null
             }
             ok
         } catch (t: Throwable) {
@@ -159,7 +162,7 @@ object RootDisplayClient {
         pkg: String,
         component: String,
         uri: String,
-        surface: Surface,
+        surface: Surface?,
         width: Int,
         height: Int,
         dpi: Int,
@@ -173,7 +176,7 @@ object RootDisplayClient {
                 putString("pkg", pkg)
                 putString("component", component)
                 putString("uri", uri)
-                putParcelable("surface", surface)
+                if (surface != null) putParcelable("surface", surface)
                 putInt("width", width)
                 putInt("height", height)
                 putInt("dpi", dpi)
@@ -187,6 +190,18 @@ object RootDisplayClient {
             daemon = null
             false
         }
+    }
+
+    fun setSurface(pkg: String, surface: Surface?) {
+        val target = daemon ?: return
+        if (!displayIds.containsKey(pkg)) return
+        val msg = Message.obtain(null, RootDisplayDaemon.CMD_SET_SURFACE).apply {
+            data = Bundle().apply {
+                putString("pkg", pkg)
+                if (surface != null) putParcelable("surface", surface)
+            }
+        }
+        runCatching { target.send(msg) }
     }
 
     fun touch(pkg: String, action: String, pointer: Int, x: Float, y: Float) {
