@@ -244,42 +244,40 @@ for cache in "$data_root"/*/files/gloop/external/Internals/Cache; do
 done
 echo 'Nine slots passed, 8 files filled on first pass and 0 rewritten on second pass.'
 
-# Explicit Buang file import is independent from Delta and fills only eligible slots.
-data_root="$fixture/buang-test/Android/data"
-buang_only=1
+# Run the production loader builder with synthetic keys. No shared Delta directory.
+javac -d "$fixture" android/app/src/main/java/com/roblox/cloner/ScriptLoader.java test/ScriptLoaderTest.java
+java -cp "$fixture" ScriptLoaderTest "$fixture"
+data_root="$fixture/keyed/Android/data"
 license_only=0
+scan_legacy=1
 replace_all=0
-buang_source="$fixture/imported.json"
-buang_targets="|$one|$two|"
-printf '%s' 'synthetic-test-content' > "$buang_source"
-w1="$data_root/$one/files/gloop/external/Workspace/Buang"
-w2="$data_root/$two/files/gloop/gloop/external/workspace/Buang"
-w3="$data_root/$three/files/gloop/external/Workspace/Buang"
-name=10611639_key.json
-mkdir -p "$w1" "$w3" "$data_root/$two/files/gloop/gloop/external/Internals/Cache"
-echo original > "$w1/$name"
-sync_clone "$one" '' '' buang > "$fixture/import-log"
-sync_clone "$two" '' '' buang >> "$fixture/import-log"
-sync_clone "$three" '' '' buang >> "$fixture/import-log"
-grep -Fxq original "$w1/$name"
-test ! -e "$w2"
-test ! -e "$w3/$name"
-mkdir -p "$w2"
-sync_clone "$two" '' '' nousigi >> "$fixture/import-log"
-test ! -e "$w2/$name"
-sync_clone "$two" '' '' buang >> "$fixture/import-log"
-cmp "$buang_source" "$w2/$name"
-grep -Fxq "buang_added:$two" "$fixture/import-log"
-test ! -e "$data_root/$two/files/gloop/gloop/external/Internals/Cache/license"
-# The ordinary monitor also finds later workspaces. No import means no copy.
-buang_only=0
-w4="$data_root/$two/files/gloop/external/Workspace/Buang"
-mkdir -p "$w4"
-buang_source='' sync_family '' "$one" "$buang" buang "$two" "$buang" buang >> "$fixture/import-log"
-test ! -e "$w4/$name"
-sync_family '' "$one" "$buang" buang "$two" "$buang" buang >> "$fixture/import-log"
-cmp "$buang_source" "$w4/$name"
-grep -Fxq original "$w1/$name"
-if grep -q 'synthetic-test-content' "$fixture/import-log"; then exit 1; fi
-echo 'Buang import checks passed.'
+v="$data_root/$one/files/gloop/external"
+w="$data_root/$two/files/gloop/external"
+ww="$data_root/$two/files/gloop/gloop/external"
+mkdir -p "$v/Autoexecute" "$v/Internals/Cache"
+printf '%s' 'test-delta' > "$v/Internals/Cache/license"
+bk="$fixture/buang-keyed"
+nk="$fixture/nousigi-keyed"
+sync_family '' "$one" "$bk" buang "$two" "$bk" buang > "$fixture/keylog"
+test ! -e "$data_root/$two"
+cmp "$bk" "$v/Autoexecute/$buang_name"
+mkdir -p "$w/Autoexecute" "$ww/Autoexecute" "$ww/Internals/Cache"
+sync_family '' "$one" "$bk" buang "$two" "$bk" buang >> "$fixture/keylog"
+cmp "$v/Internals/Cache/license" "$ww/Internals/Cache/license"
+for dir in "$w" "$ww"; do cmp "$bk" "$dir/Autoexecute/$buang_name"; done
+touch -t 200101010101 "$v/Autoexecute/$buang_name"
+before=$(stat -c %Y "$v/Autoexecute/$buang_name")
+sync_family '' "$one" "$bk" buang "$two" "$nk" nousigi >> "$fixture/keylog"
+for dir in "$w" "$ww"; do
+    cmp "$nk" "$dir/Autoexecute/$nousigi_name"
+    test ! -e "$dir/Autoexecute/$buang_name"
+    test ! -e "$dir/Workspace"
+done
+test "$before" = "$(stat -c %Y "$v/Autoexecute/$buang_name")"
+cmp "$bk" "$v/Autoexecute/$buang_name"
+sync_family '' "$one" "$buang" buang "$two" "$nk" nousigi >> "$fixture/keylog"
+cmp "$buang" "$v/Autoexecute/$buang_name"
+cmp "$nk" "$ww/Autoexecute/$nousigi_name"
+if grep -Eq 'sample-buang|sample-nousigi|test-delta' "$fixture/keylog"; then exit 1; fi
+echo 'Keyed AutoExecute checks passed in both per-clone layouts.'
 echo 'Clone storage checks passed.'

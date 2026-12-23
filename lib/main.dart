@@ -190,10 +190,10 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     }
   }
 
-  Future<void> _saveSetupAndStartRejoiner(RejoinerConfig cfg) async {
+  Future<void> _saveSetupAndStartRejoiner(RejoinerConfig cfg, Map<String, String> keyEdits) async {
     try {
       String? warning;
-      final saved = await ClonerBridge.saveRejoinerConfig(cfg, onWarning: (msg) => warning = msg);
+      final saved = await ClonerBridge.saveRejoinerConfig(cfg, keyEdits: keyEdits, onWarning: (msg) => warning = msg);
       if (!mounted) return;
       setState(() {
         _rejoinerConfig = saved;

@@ -5,29 +5,36 @@ import '../services/cloner_bridge.dart';
 import '../theme/cyber_theme.dart';
 import 'cyber_chrome.dart';
 
-class BuangKeyLink extends StatelessWidget {
-  const BuangKeyLink({super.key});
+typedef SetupResult = ({RejoinerConfig config, Map<String, String> keyEdits});
 
-  static const url = 'https://ads.luarmor.net/get_key?for=Anime_Adventures_Buang_Hub-LiMMKaxChzTK';
+const _keyLinks = {
+  'buang': 'https://ads.luarmor.net/get_key?for=Anime_Adventures_Buang_Hub-LiMMKaxChzTK',
+  'nousigi': 'https://ads.luarmor.net/get_key?for=-dkAHbyOeBCOT',
+};
+
+class _ScriptKeyLink extends StatelessWidget {
+  const _ScriptKeyLink(this.choice);
+  final _ScriptChoice choice;
 
   @override
   Widget build(BuildContext context) {
+    final url = _keyLinks[choice.id]!;
     return OutlinedButton.icon(
       icon: const Icon(Icons.open_in_new_rounded, size: 15),
-      label: const Text('Get Buang Key'),
+      label: Text('Get ${choice.name} Key'),
       style: OutlinedButton.styleFrom(
-        foregroundColor: CyberColors.amber,
+        foregroundColor: choice.accent,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        side: BorderSide(color: CyberColors.amber.withValues(alpha: 0.55)),
+        side: BorderSide(color: choice.accent.withValues(alpha: 0.55)),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
       onPressed: () async {
         final opened = await ClonerBridge.openExternalUrl(url).catchError((_) => false);
         if (!opened && context.mounted) {
-          await Clipboard.setData(const ClipboardData(text: url));
+          await Clipboard.setData(ClipboardData(text: url));
           if (!context.mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Could not open a browser. Buang link copied.')),
+            SnackBar(content: Text('Could not open a browser. ${choice.name} link copied.')),
           );
         }
       },
@@ -61,7 +68,7 @@ const List<_ScriptChoice> kScriptChoices = [
     name: 'Nousigi',
     badge: 'AUTOEXECUTE READY',
     accent: CyberColors.emerald,
-    description: 'Complete the key prompt in Nousigi after launch.',
+    description: 'Use your Nousigi key with AutoExecute.',
     supportsAutoExecute: true,
     loader: 'loadstring(game:HttpGet("https://nousigi.com/loader.lua"))()',
   ),
@@ -70,7 +77,7 @@ const List<_ScriptChoice> kScriptChoices = [
     name: 'Buang',
     badge: 'AUTOEXECUTE READY',
     accent: CyberColors.amber,
-    description: 'After activation, import the saved file in Configure → Buang key.',
+    description: 'Use your Buang key with AutoExecute.',
     supportsAutoExecute: true,
     loader: 'loadstring(game:HttpGet("https://raw.githubusercontent.com/buang5516/buanghub/main/BUANGHUB.lua"))()',
   ),
@@ -145,6 +152,66 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
   late Map<String, String> _cloneScriptIds;
   late Map<String, bool> _cloneScriptAutoExec;
   String _copiedNotice = '';
+  final _keyFields = {for (final id in _keyLinks.keys) id: TextEditingController()};
+  final _cleared = <String>{};
+
+  bool _usesKey(String id) => _scriptMode == 'same'
+      ? _selectedScript == id && _scriptAutoExecute
+      : widget.clones.any((c) => _cloneScriptIds[c.pkg] == id && _cloneScriptAutoExec[c.pkg] == true);
+
+  Widget _keyField(_ScriptChoice choice) {
+    final id = choice.id;
+    final saved = widget.initialConfig.savedScriptKeys.contains(id);
+    final removed = _cleared.contains(id);
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            key: ValueKey('script-key-$id'),
+            controller: _keyFields[id],
+            obscureText: true,
+            enableSuggestions: false,
+            autocorrect: false,
+            enableIMEPersonalizedLearning: false,
+            keyboardType: TextInputType.visiblePassword,
+            inputFormatters: [
+              FilteringTextInputFormatter.allow(RegExp(r'[!-~]')),
+              LengthLimitingTextInputFormatter(256),
+            ],
+            decoration: InputDecoration(
+              prefixIcon: Icon(Icons.key_rounded, color: choice.accent, size: 18),
+              labelText: '${choice.name} key',
+              hintText: 'Paste your ${choice.name} key here',
+              helperText: removed
+                  ? 'Key will be removed when you save.'
+                  : saved
+                      ? 'Saved. Paste a new key to replace it.'
+                      : 'Optional. Leave blank to enter it in the script.',
+              helperMaxLines: 2,
+              suffixIcon: saved ? IconButton(
+                tooltip: removed ? 'Keep saved key' : 'Remove saved key',
+                icon: Icon(removed ? Icons.undo : Icons.delete_outline, size: 18),
+                onPressed: () => setState(() {
+                  _keyFields[id]!.clear();
+                  if (removed) {
+                    _cleared.remove(id);
+                  } else {
+                    _cleared.add(id);
+                  }
+                }),
+              ) : null,
+            ),
+            onChanged: (_) {
+              if (removed) setState(() => _cleared.remove(id));
+            },
+          ),
+          _ScriptKeyLink(choice),
+        ],
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -181,6 +248,9 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
 
   @override
   void dispose() {
+    for (final ctrl in _keyFields.values) {
+      ctrl.dispose();
+    }
     _samePlaceCtrl.dispose();
     _sameVipCtrl.dispose();
     for (final ctrl in _clonePlaceCtrls.values) {
@@ -250,7 +320,14 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
       perCloneScripts: nextScripts,
       autoRelaunchCrashed: true,
     );
-    Navigator.of(context).pop(updated);
+    final edits = <String, String>{
+      for (final entry in _keyFields.entries)
+        if (_cleared.contains(entry.key))
+          entry.key: ''
+        else if (_usesKey(entry.key) && entry.value.text.isNotEmpty)
+          entry.key: entry.value.text,
+    };
+    Navigator.of(context).pop((config: updated, keyEdits: edits));
   }
 
   @override
@@ -825,7 +902,6 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                     spacing: 8,
                     runSpacing: 6,
                     children: [
-                        if (choice.id == 'buang') const BuangKeyLink(),
                         OutlinedButton.icon(
                           onPressed: () {
                             _copyToClipboard(choice.loader, '${c.label} ${choice.name} Loader');
@@ -855,9 +931,17 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildScriptModeToggle(),
-        if (_scriptMode == 'different')
-          _buildPerCloneScripts()
-        else
+        if (_keyLinks.keys.any(_usesKey))
+          const Padding(
+            padding: EdgeInsets.only(bottom: 8),
+            child: Text('Each key is saved in the AutoExecute files of clones using that script.',
+                style: TextStyle(color: CyberColors.textSecondary, fontSize: 12)),
+          ),
+        if (_scriptMode == 'different') ...[
+          for (final choice in kScriptChoices)
+            if (_keyLinks.containsKey(choice.id) && _usesKey(choice.id)) _keyField(choice),
+          _buildPerCloneScripts(),
+        ] else
           ...kScriptChoices.map((s) {
         final selected = _selectedScript == s.id;
         return Container(
@@ -953,12 +1037,12 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                             }),
                           ),
                         ),
+                      if (_keyLinks.containsKey(s.id) && _scriptAutoExecute) _keyField(s),
                       const SizedBox(height: 8),
                       Wrap(
                         spacing: 8,
                         runSpacing: 8,
                         children: [
-                          if (s.id == 'buang') const BuangKeyLink(),
                           if (s.loader.isNotEmpty)
                             OutlinedButton.icon(
                               onPressed: () {

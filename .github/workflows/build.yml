@@ -17,13 +17,13 @@ jobs:
       - name: Test native orientation and legacy settings restore
         run: bash test/rejoiner_rotation_test.sh
 
-      - name: Test clone storage
-        run: bash test/clone_storage_test.sh
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
+
+      - name: Test clone storage
+        run: bash test/clone_storage_test.sh
 
       - name: Test portrait and landscape clone layouts
         run: |

@@ -556,6 +556,8 @@ class RejoinerConfig {
   final String selectedScript; // "none" | "nousigi" | "buang" | "bigfroot" | "hinahub"
   final bool scriptAutoExecute;
   final Map<String, CloneScriptConfig> perCloneScripts;
+  // Script IDs only. Actual keys are never part of the configuration or its backup.
+  final Set<String> savedScriptKeys;
   final bool autoStartOnBoot;
   final bool autoTileOnLaunch;
   final bool antiFreezeEnabled;
@@ -579,6 +581,7 @@ class RejoinerConfig {
     this.selectedScript = 'none',
     this.scriptAutoExecute = false,
     this.perCloneScripts = const {},
+    this.savedScriptKeys = const {},
     this.autoStartOnBoot = true,
     this.autoTileOnLaunch = true,
     this.antiFreezeEnabled = true,
@@ -626,6 +629,7 @@ class RejoinerConfig {
       selectedScript: selectedScript ?? this.selectedScript,
       scriptAutoExecute: scriptAutoExecute ?? this.scriptAutoExecute,
       perCloneScripts: perCloneScripts ?? this.perCloneScripts,
+      savedScriptKeys: savedScriptKeys,
       autoStartOnBoot: autoStartOnBoot ?? this.autoStartOnBoot,
       autoTileOnLaunch: autoTileOnLaunch ?? this.autoTileOnLaunch,
       antiFreezeEnabled: antiFreezeEnabled ?? this.antiFreezeEnabled,
@@ -696,6 +700,7 @@ class RejoinerConfig {
       selectedScript: m['selectedScript']?.toString() ?? 'none',
       scriptAutoExecute: m['scriptAutoExecute'] == true,
       perCloneScripts: scripts,
+      savedScriptKeys: (m['savedScriptKeys'] as List?)?.whereType<String>().toSet() ?? const {},
       autoStartOnBoot: m['autoStartOnBoot'] != false,
       autoTileOnLaunch: m['autoTileOnLaunch'] != false,
       antiFreezeEnabled: m['antiFreezeEnabled'] != false,

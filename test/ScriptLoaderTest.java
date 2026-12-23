@@ -1,0 +1,30 @@
+import com.roblox.cloner.ScriptLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+public class ScriptLoaderTest {
+    static void check(boolean ok) {
+        if (!ok) throw new AssertionError();
+    }
+
+    public static void main(String[] args) throws Exception {
+        String buang = ScriptLoader.build("buang", true, "sample-buang");
+        String nousigi = ScriptLoader.build("nousigi", true, "sample-nousigi");
+        check(buang.startsWith("getgenv().script_key = \"sample-buang\"\nloadstring("));
+        check(buang.contains("/buanghub/main/BUANGHUB.lua"));
+        check(nousigi.startsWith("getgenv().Key = \"sample-nousigi\"\nloadstring("));
+        check(nousigi.contains("https://nousigi.com/loader.lua"));
+        check(ScriptLoader.build("buang", true, "a\"b\\c").startsWith("getgenv().script_key = \"a\\\"b\\\\c\"\n"));
+        for (String id : new String[]{"nousigi", "buang", "bigfroot", "hinahub"}) {
+            check(ScriptLoader.build(id, false, "ignore") == null);
+            check(ScriptLoader.build(id, true, "").startsWith("loadstring("));
+            check(ScriptLoader.build(id, true, "bad\ninput").startsWith("loadstring("));
+        }
+        check(!ScriptLoader.build("bigfroot", true, "ignore").contains("ignore"));
+        check(!ScriptLoader.build("hinahub", true, "ignore").contains("ignore"));
+        check(ScriptLoader.build("none", true, "ignore") == null);
+        Files.writeString(Path.of(args[0], "buang-keyed"), buang);
+        Files.writeString(Path.of(args[0], "nousigi-keyed"), nousigi);
+        System.out.println("Script loader key tests passed.");
+    }
+}

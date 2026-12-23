@@ -13,11 +13,10 @@ replace_if_changed() {
         # storage. Give the clone ownership before restricting its license.
         owner=$(stat -c '%u:%g' "/data/data/$pkg" 2>/dev/null) || owner=""
         if [ -n "$owner" ]; then chown "$owner" "$tmp" 2>/dev/null || :; fi
-        if [ "${dst##*/}" = license ]; then
-            chmod 600 "$tmp" 2>/dev/null || :
-        else
-            chmod 644 "$tmp" 2>/dev/null || :
-        fi
+        case "${dst##*/}" in
+            license|relife_buang.lua|relife_nousigi.lua) chmod 600 "$tmp" 2>/dev/null || : ;;
+            *) chmod 644 "$tmp" 2>/dev/null || : ;;
+        esac
         if mv -f "$tmp" "$dst" && cmp "$src" "$dst" >/dev/null 2>&1; then
             return 0
         fi
@@ -59,29 +58,6 @@ create_private_file() {
     owner=$(stat -c '%u:%g' "/data/data/$pkg" 2>/dev/null) || owner=""
     if [ -n "$owner" ]; then chown "$owner" "$dst" 2>/dev/null || :; fi
     [ -s "$dst" ] && cmp "$keyfile" "$dst" >/dev/null 2>&1
-}
-
-# A user-imported file is used only in existing Buang workspaces.
-sync_buang() {
-    local dir="$1" workspace folder dst
-    [ -n "${buang_source:-}" ] && [ -f "$buang_source" ] && [ ! -L "$buang_source" ] || return 0
-    case "${buang_targets:-}" in *"|$pkg|"*) ;; *) return 0 ;; esac
-    for workspace in "$dir"/[Ww]orkspace; do
-        [ -d "$workspace" ] && [ ! -L "$workspace" ] || continue
-        for folder in "$workspace"/[Bb]uang; do
-            [ -d "$folder" ] && [ ! -L "$folder" ] || continue
-            dst="$folder/10611639_key.json"
-            if [ -L "$dst" ] || { [ -e "$dst" ] && [ ! -f "$dst" ]; }; then
-                echo "buang_error:$pkg"
-            elif [ -f "$dst" ]; then
-                echo "buang_kept:$pkg"
-            elif create_private_file "$dst" "$buang_source"; then
-                echo "buang_added:$pkg"
-            else
-                echo "buang_error:$pkg"
-            fi
-        done
-    done
 }
 
 # The host provides one group of installed, same-signer clones at a time.
@@ -163,10 +139,6 @@ sync_clone() {
         if [ "$layout" = gloop/gloop ] && [ -L "$base/gloop" ]; then continue; fi
         for dir in "$parent"/[Ee]xternal "$parent"/[Ee]xternals "$parent"/[Ii]nternal "$parent"/[Ii]nternals; do
             [ -d "$dir" ] && [ ! -L "$dir" ] || continue
-            if [ "$script_id" = buang ] && [ "${license_only:-0}" != 1 ]; then
-                case "${dir##*/}" in [Ee]xternal*) sync_buang "$dir" ;; esac
-            fi
-            if [ "${buang_only:-0}" = 1 ]; then continue; fi
             # SeaPhone keeps Internals inside external, alongside Autoexecute.
             # The cache may appear before Autoexecute, or vice versa.
             case "${dir##*/}" in
@@ -192,7 +164,7 @@ sync_clone() {
         done
     done
     # Older layouts can have Autoexecute elsewhere under files.
-    if [ "$found" -eq 0 ] && [ "$scan_legacy" = 1 ]; then
+    if [ "${license_only:-0}" != 1 ] && [ "$found" -eq 0 ] && [ "$scan_legacy" = 1 ]; then
         find "$base" -type d -iname autoexecute -print0 2>/dev/null |
         while IFS= read -r -d '' dir; do sync_loader "$dir"; done
     fi

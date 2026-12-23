@@ -19,7 +19,6 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val METHOD_CHANNEL = "com.roblox.cloner/engine"
         private const val PROGRESS_CHANNEL = "com.roblox.cloner/progress"
-        private const val REQ_BUANG_FILE = 4112
         private const val REQ_PICK_APK = 4109
         private const val REQ_DELTA_DOWNLOAD = 4110
         private const val REQ_UPDATE_PERMISSION = 4111
@@ -30,7 +29,6 @@ class MainActivity : FlutterActivity() {
     @Volatile
     private var progressSink: EventChannel.EventSink? = null
     private var pendingUpdate: Pair<java.io.File, MethodChannel.Result>? = null
-    private var pendingBuangFile: MethodChannel.Result? = null
     private var pendingPickResult: MethodChannel.Result? = null
     private var pendingDeltaDownloadResult: MethodChannel.Result? = null
 
@@ -473,60 +471,27 @@ class MainActivity : FlutterActivity() {
                 mainHandler.post { result.success(ok) }
             }
 
-            "buangKeyFile" -> {
-                val action = call.argument<String>("action").orEmpty()
-                if (!LicenseManager.isLicensedInSession()) {
-                    result.success("Verify your ReLife license first.")
-                } else if (action == "import") {
-                    if (pendingBuangFile != null) {
-                        result.success("File picker already open.")
-                        return
-                    }
-                    pendingBuangFile = result
-                    val pick = Intent(Intent.ACTION_GET_CONTENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "*/*"
-                    }
-                    runCatching { startActivityForResult(pick, REQ_BUANG_FILE) }.onFailure {
-                        pendingBuangFile = null
-                        result.success("No file picker available.")
-                    }
-                } else {
-                    ioExec.execute {
-                        val report = DeltaCloneStorage.buangFile(applicationContext, action)
-                        mainHandler.post { result.success(report) }
-                    }
-                }
-            }
-
-            "syncDeltaLicense" -> {
-                val key = call.argument<String>("key").orEmpty().trim()
-                if (!LicenseManager.isLicensedInSession()) {
-                    result.success("Verify your ReLife license first.")
-                    return
-                }
-                if (key.isNotEmpty() && (key.length < 4 || key.any { it.isWhitespace() })) {
-                    result.success("Enter your Delta key without spaces.")
-                    return
-                }
-                ioExec.execute {
-                    val synced = DeltaCloneStorage.sync(applicationContext, dashboardKey = key, licenseOnly = true)
-                    val report = synced.licenseReport.ifEmpty { synced.warning }
-                    mainHandler.post { result.success(report) }
-                }
-            }
-
             "getRejoinerConfig" -> ioExec.execute {
-                val cfg = RejoinerEngine.loadConfig(this).toMap()
+                val cfg = RejoinerEngine.loadConfig(this).toMap() +
+                    ("savedScriptKeys" to DeltaCloneStorage.savedScriptKeys(this))
                 mainHandler.post { result.success(cfg) }
             }
 
             "saveRejoinerConfig" -> {
                 val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
                 ioExec.execute {
-                    val (config, warning) = RejoinerEngine.saveConfig(this, args)
-                    val saved = config.toMap() + ("scriptWarning" to warning)
-                    mainHandler.post { result.success(saved) }
+                    try {
+                        val saved = synchronized(DeltaCloneStorage) {
+                            val edits = args["scriptKeyEdits"] as? Map<*, *>
+                            if (edits != null) DeltaCloneStorage.updateScriptKeys(this, edits)
+                            val (config, warning) = RejoinerEngine.saveConfig(this, args)
+                            config.toMap() + ("scriptWarning" to warning) +
+                                ("savedScriptKeys" to DeltaCloneStorage.savedScriptKeys(this))
+                        }
+                        mainHandler.post { result.success(saved) }
+                    } catch (_: Exception) {
+                        mainHandler.post { result.error("SAVE_FAILED", "Could not save ReLife setup. Please retry.", null) }
+                    }
                 }
             }
 
@@ -575,22 +540,6 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_BUANG_FILE) {
-            val result = pendingBuangFile ?: return
-            pendingBuangFile = null
-            val uri = data?.data
-            if (resultCode != Activity.RESULT_OK || uri == null) {
-                result.success("No file selected.")
-                return
-            }
-            ioExec.execute {
-                val report = if (LicenseManager.isLicensedInSession()) {
-                    DeltaCloneStorage.buangFile(applicationContext, "import", uri)
-                } else "Verify your ReLife license first."
-                mainHandler.post { result.success(report) }
-            }
-            return
-        }
         if (requestCode == REQ_UPDATE_PERMISSION) {
             val (apk, result) = pendingUpdate ?: return
             pendingUpdate = null

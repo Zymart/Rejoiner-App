@@ -9,89 +9,73 @@ import 'package:delta_cloner/widgets/setup_rejoiner_sheet.dart';
 import 'package:delta_cloner/theme/cyber_theme.dart';
 
 void main() {
-  testWidgets('Delta license repairs and verifies without starting Rejoiner', (tester) async {
-    const channel = MethodChannel('com.roblox.cloner/engine');
-    final messenger = tester.binding.defaultBinaryMessenger;
-    final requests = <MethodCall>[];
-    const verified = 'Verified • com.roblox.clienw/files/gloop/external/Internals/Cache/license';
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      requests.add(call);
-      return requests.length == 1 ? 'No matching license source. Enter a Delta key to fill missing files.' : verified;
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    await tester.pumpWidget(MaterialApp(
-      theme: buildCyberTheme(),
-      home: Scaffold(body: ConfigureTab(
-        initialConfig: const RejoinerConfig(),
-        driveSourceUrl: '',
-        clones: const [],
-        onSave: (_, __) async {},
-        onSetupSaveAndStart: (_) async => fail('Should not start Rejoiner'),
-        onTestWebhook: (_) async {},
-        onApplyGrid: (_) async {},
-        onGrantPermissions: () async {},
-        onCheckUpdates: () async {},
-      )),
-    ));
-    await tester.tap(find.text('Delta license'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Apply & verify'));
-    await tester.pumpAndSettle();
-    expect(find.text('No matching license source. Enter a Delta key to fill missing files.'), findsOneWidget);
-    final field = find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField));
-    expect(tester.widget<TextField>(field).obscureText, isTrue);
-    await tester.enterText(field, ' fixture-key ');
-    await tester.tap(find.text('Apply & verify'));
-    await tester.pumpAndSettle();
-    expect(requests.map((call) => call.method), ['syncDeltaLicense', 'syncDeltaLicense']);
-    expect(requests.map((call) => call.arguments['key']), ['', 'fixture-key']);
-    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
-    expect(find.text(verified), findsOneWidget);
-  });
-
-  testWidgets('Buang import and key link stay separate from Delta', (tester) async {
+  testWidgets('Step 3 accepts keys directly without separate dialogs or a file picker', (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 850));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     const channel = MethodChannel('com.roblox.cloner/engine');
     final messenger = tester.binding.defaultBinaryMessenger;
-    final actions = <String>[];
-    String? link;
+    final links = <Uri>[];
     messenger.setMockMethodCallHandler(channel, (call) async {
-      if (call.method == 'openExternalUrl') {
-        link = call.arguments['url'] as String;
-        return true;
-      }
-      expect(call.method, 'buangKeyFile');
-      actions.add(call.arguments['action'] as String);
-      return 'File status';
+      expect(call.method, 'openExternalUrl');
+      links.add(Uri.parse(call.arguments['url'] as String));
+      return true;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    Map<String, String>? edits;
     await tester.pumpWidget(MaterialApp(
       theme: buildCyberTheme(),
       home: Scaffold(body: ConfigureTab(
-        initialConfig: const RejoinerConfig(),
+        initialConfig: const RejoinerConfig(savedScriptKeys: {'nousigi'}),
         driveSourceUrl: '',
         clones: const [],
         onSave: (_, __) async {},
-        onSetupSaveAndStart: (_) async => fail('Should not start Rejoiner'),
+        onSetupSaveAndStart: (cfg, keys) async {
+          edits = keys;
+          expect(cfg.selectedScript, 'buang');
+          expect(cfg.scriptAutoExecute, isTrue);
+          expect(cfg.toMap().toString(), isNot(contains('sample-')));
+        },
         onTestWebhook: (_) async {},
         onApplyGrid: (_) async {},
         onGrantPermissions: () async {},
         onCheckUpdates: () async {},
       )),
     ));
-    for (final label in ['Buang key', 'Get Buang Key', 'Import key file', 'Sync now', 'Forget import']) {
-      await tester.ensureVisible(find.text(label));
+    expect(find.text('Buang key'), findsNothing);
+    expect(find.text('Delta license'), findsNothing);
+    Future<void> tap(String text) async {
+      final button = find.text(text);
+      await tester.ensureVisible(button);
       await tester.pumpAndSettle();
-      await tester.tap(find.text(label));
+      await tester.tap(button);
       await tester.pumpAndSettle();
     }
-    final uri = Uri.parse(link!);
-    expect(uri.scheme, 'https');
-    expect(uri.host, 'ads.luarmor.net');
-    expect(uri.path, '/get_key');
-    expect(uri.queryParameters.keys, ['for']);
-    expect(actions, ['status', 'import', 'sync', 'forget']);
+    for (final label in ['SETUP REJOINER', 'NEXT', 'NEXT', 'Nousigi', 'Get Nousigi Key']) {
+      await tap(label);
+    }
+    expect(find.text('Saved. Paste a new key to replace it.'), findsOneWidget);
+    final nousigi = find.byKey(const ValueKey('script-key-nousigi'));
+    expect(tester.widget<TextField>(nousigi).obscureText, isTrue);
+    await tester.enterText(nousigi, 'sample-nousigi');
+    await tap('BigFroot');
+    expect(nousigi, findsNothing);
+    await tap('Hina Hub');
+    expect(find.text('Get Nousigi Key'), findsNothing);
+    await tap('Buang');
+    await tap('Get Buang Key');
+    final buang = find.byKey(const ValueKey('script-key-buang'));
+    expect(tester.widget<TextField>(buang).obscureText, isTrue);
+    expect(find.text('Import key file'), findsNothing);
+    await tester.enterText(buang, ' sample-buang ');
+    await tap('SAVE & START REJOIN');
+    expect(edits, {'buang': 'sample-buang'});
+    expect(links.length, 2);
+    for (final uri in links) {
+      expect(uri.scheme, 'https');
+      expect(uri.host, 'ads.luarmor.net');
+      expect(uri.path, '/get_key');
+      expect(uri.queryParameters.keys, ['for']);
+    }
   });
 
   test('Every script loader supports AutoExecute without a prefilled key', () {
@@ -108,11 +92,12 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(640, 1100));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     RejoinerConfig? saved;
+    Map<String, String>? edits;
     await tester.pumpWidget(MaterialApp(
       theme: buildCyberTheme(),
       home: Scaffold(body: Builder(builder: (context) => TextButton(
         onPressed: () async {
-          saved = await showModalBottomSheet<RejoinerConfig>(
+          final result = await showModalBottomSheet<SetupResult>(
             context: context,
             isScrollControlled: true,
             builder: (_) => SetupRejoinerSheet(
@@ -125,6 +110,8 @@ void main() {
               ],
             ),
           );
+          saved = result?.config;
+          edits = result?.keyEdits;
         },
         child: const Text('Open'),
       ))),
@@ -143,15 +130,19 @@ void main() {
       await tester.pumpAndSettle();
     }
     expect(find.text('✓ Buang'), findsNWidgets(2));
-    expect(find.text('Get Buang Key'), findsNWidgets(2));
+    expect(find.text('Get Buang Key'), findsOneWidget);
     final secondNousigi = find.text('Nousigi').last;
     await tester.ensureVisible(secondNousigi);
     await tester.pumpAndSettle();
     await tester.tap(secondNousigi);
     await tester.pumpAndSettle();
     expect(find.text('Get Buang Key'), findsOneWidget);
+    expect(find.text('Get Nousigi Key'), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('script-key-buang')), 'sample-buang');
+    await tester.enterText(find.byKey(const ValueKey('script-key-nousigi')), 'sample-nousigi');
     await tester.tap(find.text('SAVE & START REJOIN'));
     await tester.pumpAndSettle();
+    expect(edits, {'buang': 'sample-buang', 'nousigi': 'sample-nousigi'});
     expect(saved!.scriptMode, 'different');
     expect(saved!.perCloneScripts['com.roblox.clienv']!.scriptId, 'buang');
     expect(saved!.perCloneScripts['com.roblox.clienw']!.scriptId, 'nousigi');

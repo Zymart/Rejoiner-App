@@ -915,7 +915,7 @@ object RejoinerEngine {
 
                 st.state = if (inGrace) "STARTING" else "RUNNING"
                 st.detail = if (pkg in storage.keyConflicts) {
-                    "Different Delta keys • check Configure"
+                    "Different Delta keys • use Put Delta Key"
                 } else if (pkg in storage.keyErrors) {
                     "Delta license write failed • retrying"
                 } else if (pkg in storage.scriptErrors) {

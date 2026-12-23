@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import '../models/clone_models.dart';
-import '../services/cloner_bridge.dart';
 import '../theme/cyber_theme.dart';
 import 'cyber_chrome.dart';
 import 'setup_rejoiner_sheet.dart';
@@ -12,7 +11,7 @@ class ConfigureTab extends StatefulWidget {
   final List<InstalledClone> clones;
   final Map<String, String> knownUsernames;
   final Future<void> Function(RejoinerConfig cfg, String driveUrl) onSave;
-  final Future<void> Function(RejoinerConfig cfg) onSetupSaveAndStart;
+  final Future<void> Function(RejoinerConfig cfg, Map<String, String> keyEdits) onSetupSaveAndStart;
   final Future<void> Function(String url) onTestWebhook;
   final Future<void> Function(String preset) onApplyGrid;
   final Future<void> Function() onGrantPermissions;
@@ -57,7 +56,8 @@ class _ConfigureTabState extends State<ConfigureTab> {
     if (oldWidget.driveSourceUrl != widget.driveSourceUrl && _driveCtrl.text != widget.driveSourceUrl) {
       _driveCtrl.text = widget.driveSourceUrl;
     }
-    if (oldWidget.initialConfig.targetPlaceId != widget.initialConfig.targetPlaceId ||
+    if (oldWidget.initialConfig.savedScriptKeys != widget.initialConfig.savedScriptKeys ||
+        oldWidget.initialConfig.targetPlaceId != widget.initialConfig.targetPlaceId ||
         oldWidget.initialConfig.gameMode != widget.initialConfig.gameMode ||
         oldWidget.initialConfig.scriptMode != widget.initialConfig.scriptMode ||
         oldWidget.initialConfig.perCloneScripts != widget.initialConfig.perCloneScripts ||
@@ -68,7 +68,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
   }
 
   Future<void> _openSetupWizard() async {
-    final result = await showModalBottomSheet<RejoinerConfig>(
+    final result = await showModalBottomSheet<SetupResult>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -81,8 +81,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
       ),
     );
     if (result == null || !mounted) return;
-    setState(() => _cfg = result);
-    await widget.onSetupSaveAndStart(result);
+    await widget.onSetupSaveAndStart(result.config, result.keyEdits);
   }
 
   @override
@@ -104,20 +103,6 @@ class _ConfigureTabState extends State<ConfigureTab> {
     } finally {
       if (mounted) setState(() => _saving = false);
     }
-  }
-
-  Widget _keyButton(String label, Color accent, Widget dialog) {
-    return OutlinedButton.icon(
-      onPressed: () => showDialog<void>(context: context, builder: (_) => dialog),
-      icon: const Icon(Icons.key_rounded, size: 16),
-      label: Text(label),
-      style: OutlinedButton.styleFrom(
-        padding: const EdgeInsets.symmetric(horizontal: 6),
-        foregroundColor: accent,
-        side: const BorderSide(color: CyberColors.border),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      ),
-    );
   }
 
   String _setupSummaryText() {
@@ -206,14 +191,6 @@ class _ConfigureTabState extends State<ConfigureTab> {
               ),
             ),
           ),
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(child: _keyButton('Delta license', CyberColors.cyan, const _DeltaLicenseDialog())),
-            const SizedBox(width: 8),
-            Expanded(child: _keyButton('Buang key', CyberColors.amber, const _BuangKeyDialog())),
-          ],
         ),
         const SizedBox(height: 16),
         _sectionCard(
@@ -531,158 +508,6 @@ class _ConfigureTabState extends State<ConfigureTab> {
           ),
         ],
       ),
-    );
-  }
-}
-
-class _DeltaLicenseDialog extends StatefulWidget {
-  const _DeltaLicenseDialog();
-
-  @override
-  State<_DeltaLicenseDialog> createState() => _DeltaLicenseDialogState();
-}
-
-class _DeltaLicenseDialogState extends State<_DeltaLicenseDialog> {
-  final _key = TextEditingController();
-  bool _busy = false;
-  String _report = '';
-
-  @override
-  void dispose() {
-    _key.dispose();
-    super.dispose();
-  }
-
-  Future<void> _apply() async {
-    if (_busy) return;
-    FocusScope.of(context).unfocus();
-    setState(() {
-      _busy = true;
-      _report = '';
-    });
-    final key = _key.text.trim();
-    _key.clear();
-    String report;
-    try {
-      report = await ClonerBridge.syncDeltaLicense(key);
-    } catch (_) {
-      report = 'Could not check clone folders. Try again.';
-    }
-    if (mounted) {
-      setState(() {
-        _report = report;
-        _busy = false;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      scrollable: true,
-      backgroundColor: CyberColors.surface,
-      title: const Text('Delta license'),
-      content: SizedBox(
-        width: 420,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('Leave blank to fill missing files from matching clones or your saved key. Enter a new key to save it and replace all clone licenses.'),
-            const SizedBox(height: 14),
-            TextField(
-              controller: _key,
-              enabled: !_busy,
-              obscureText: true,
-              enableSuggestions: false,
-              autocorrect: false,
-              enableIMEPersonalizedLearning: false,
-              decoration: const InputDecoration(labelText: 'Delta key (optional)'),
-              onSubmitted: (_) => _apply(),
-            ),
-            if (_report.isNotEmpty) ...[
-              const SizedBox(height: 16),
-              Text(_report, style: const TextStyle(fontSize: 13, height: 1.4)),
-            ],
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close')),
-        FilledButton(
-          onPressed: _busy ? null : _apply,
-          child: Text(_busy ? 'Checking…' : 'Apply & verify'),
-        ),
-      ],
-    );
-  }
-}
-
-class _BuangKeyDialog extends StatefulWidget {
-  const _BuangKeyDialog();
-
-  @override
-  State<_BuangKeyDialog> createState() => _BuangKeyDialogState();
-}
-
-class _BuangKeyDialogState extends State<_BuangKeyDialog> {
-  String _status = '';
-  bool _busy = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _run('status');
-  }
-
-  Future<void> _run(String action) async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    final result = await ClonerBridge.buangKeyFile(action)
-        .catchError((_) => 'Could not check the Buang file.');
-    if (!mounted) return;
-    setState(() {
-      _status = result;
-      _busy = false;
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      scrollable: true,
-      backgroundColor: CyberColors.surface,
-      title: const Text('Buang key'),
-      content: SizedBox(
-        width: 390,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('Use the key in Buang first. Then select the file Buang saved.'),
-            const SizedBox(height: 8),
-            const Text('Workspace/Buang/10611639_key.json',
-                style: TextStyle(color: CyberColors.amber, fontSize: 12)),
-            const SizedBox(height: 12),
-            const Text('ReLife keeps a private copy on this phone and fills missing files for Buang AutoExecute clones. Requires root.'),
-            const SizedBox(height: 12),
-            const BuangKeyLink(),
-            FilledButton.icon(
-              onPressed: _busy ? null : () => _run('import'),
-              icon: const Icon(Icons.file_open_outlined, size: 17),
-              label: const Text('Import key file'),
-            ),
-            const SizedBox(height: 8),
-            if (_busy)
-              const LinearProgressIndicator()
-            else
-              Text(_status, style: const TextStyle(fontSize: 13, height: 1.4)),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(onPressed: _busy ? null : () => _run('forget'), child: const Text('Forget import')),
-        TextButton(onPressed: _busy ? null : () => _run('sync'), child: const Text('Sync now')),
-        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close')),
-      ],
     );
   }
 }

@@ -278,21 +278,16 @@ class ClonerBridge {
   static Future<bool> openExternalUrl(String url) async =>
       (await _method.invokeMethod<bool>('openExternalUrl', {'url': url.trim()})) == true;
 
-  static Future<String> buangKeyFile(String action) async =>
-      await _method.invokeMethod<String>('buangKeyFile', {'action': action}) ??
-      'Could not check the Buang file.';
-
-  static Future<String> syncDeltaLicense(String key) async =>
-      await _method.invokeMethod<String>('syncDeltaLicense', {'key': key.trim()}) ??
-      'Could not confirm license files.';
-
   static Future<RejoinerConfig> getRejoinerConfig() async {
     final res = await _method.invokeMethod<Map<dynamic, dynamic>>('getRejoinerConfig');
     return RejoinerConfig.fromMap(res ?? const {});
   }
 
-  static Future<RejoinerConfig> saveRejoinerConfig(RejoinerConfig cfg, {void Function(String)? onWarning}) async {
-    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('saveRejoinerConfig', cfg.toMap());
+  static Future<RejoinerConfig> saveRejoinerConfig(RejoinerConfig cfg, {Map<String, String> keyEdits = const {}, void Function(String)? onWarning}) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('saveRejoinerConfig', {
+      ...cfg.toMap(),
+      if (keyEdits.isNotEmpty) 'scriptKeyEdits': keyEdits,
+    });
     final warning = res?['scriptWarning'];
     if (warning is String && warning.isNotEmpty) onWarning?.call(warning);
     return RejoinerConfig.fromMap(res ?? cfg.toMap());
