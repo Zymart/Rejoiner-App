@@ -39,7 +39,7 @@ object DeltaCloneStorage {
         val app = ctx.applicationContext
         cancelLaunchChecks()
         pending = listOf(1L, 4L, 10L, 22L, 45L, 90L).map { seconds ->
-            checks.schedule(Runnable { sync(app) }, seconds, TimeUnit.SECONDS)
+            checks.schedule(Runnable { sync(app, scanLegacy = true) }, seconds, TimeUnit.SECONDS)
         }
     }
 
@@ -143,18 +143,34 @@ object DeltaCloneStorage {
             val cfg = RejoinerEngine.loadConfig(ctx)
             val shared = cfg.sharedScripts
             fun scriptFor(pkg: String) = if (cfg.scriptMode == "different") cfg.perCloneScripts[pkg] ?: shared else shared
-            val clones = installed ?: RobloxInspector.listInstalledClones(ctx)
+            val rawClones = (installed ?: RobloxInspector.listInstalledClones(ctx)).toMutableList()
+            // Also include uncloned base com.roblox.client if installed so users running base Delta get AutoExecute too.
+            if (rawClones.none { it["pkg"] == "com.roblox.client" }) {
+                runCatching {
+                    ctx.packageManager.getApplicationInfo("com.roblox.client", 0)
+                    rawClones.add(
+                        mapOf(
+                            "pkg" to "com.roblox.client",
+                            "isDelta" to true,
+                            "isClonedByUs" to false
+                        )
+                    )
+                }
+            }
+            val clones = rawClones
             val loaders = mutableMapOf<String, String>()
             val cmd = StringBuilder(ctx.assets.open("sync_clone_storage.sh").bufferedReader().use { it.readText() }
                 .replace("\r\n", "\n")).appendLine()
-            cmd.appendLine("data_root=/storage/emulated/0/Android/data")
+            // Prefer real ext4/f2fs /data/media/0/Android/data over FUSE-isolated /storage/emulated/0/Android/data
+            // so Android 11-15 UGPhone/Seaphone root shells ALWAYS see every clone's Autoexecute folder!
+            cmd.appendLine("if [ -d /data/media/0/Android/data ]; then data_root=/data/media/0/Android/data; else data_root=/storage/emulated/0/Android/data; fi")
             cmd.appendLine("replace_all=${if (replaceAll) 1 else 0}")
             cmd.appendLine("license_only=0")
             cmd.appendLine("scan_legacy=${if (scanLegacy) 1 else 0}")
             if (scanLegacy) {
-                cmd.appendLine("rm -f '/storage/emulated/0/Delta/Autoexecute/relife_selected_script.lua' || echo legacy_failed")
+                cmd.appendLine("rm -f '/data/media/0/Delta/Autoexecute/relife_selected_script.lua' '/storage/emulated/0/Delta/Autoexecute/relife_selected_script.lua' 2>/dev/null || :")
             }
-            // Also sync shared non-keyed scripts (e.g. BigFroot / HinaHub) into UGPhone's shared /sdcard/Delta/Autoexecute if it exists.
+            // Also sync shared non-keyed scripts (e.g. BigFroot / HinaHub) into UGPhone's shared Delta/Autoexecute if it exists.
             // Never place user secret keys (Buang/Nousigi keys) into shared /sdcard storage.
             val sharedPublicFiles = linkedMapOf<String, String>()
             if (cfg.scriptMode != "different") {
@@ -168,7 +184,7 @@ object DeltaCloneStorage {
             }
             val pubSrc = sharedPublicFiles.values.joinToString(",")
             val pubIds = sharedPublicFiles.keys.joinToString(",")
-            cmd.appendLine("pkg=shared_delta; loader='$pubSrc'; script_id='$pubIds'; for sd in /storage/emulated/0/Delta/[Aa]uto[Ee]xecute; do [ -d \"\$sd\" ] && [ ! -L \"\$sd\" ] && sync_loader \"\$sd\"; done")
+            cmd.appendLine("pkg=shared_delta; loader='$pubSrc'; script_id='$pubIds'; for sd in /data/media/0/[Dd]elta/[Aa]uto[Ee]xecute /storage/emulated/0/[Dd]elta/[Aa]uto[Ee]xecute; do [ -d \"\$sd\" ] && [ ! -L \"\$sd\" ] && sync_loader \"\$sd\"; done")
             val keySkipped = mutableSetOf<String>()
             // Package names alone do not establish that two clones belong to the
             // same installation family. Never transfer a file between signers.
