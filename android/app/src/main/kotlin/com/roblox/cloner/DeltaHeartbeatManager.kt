@@ -142,11 +142,34 @@ end)
         }
     }
 
-    // Pass discovered paths as arguments, never interpolate them into shell code.
+    // Check both known layouts independently. A write to one cannot confirm the other.
     private val syncFunction = """
         sync_clone() {
-            base="/storage/emulated/0/Android/data/${'$'}1"
+            pkg=${'$'}1
+            src=${'$'}2
+            base="/storage/emulated/0/Android/data/${'$'}pkg"
             [ -d "${'$'}base" ] && [ ! -L "${'$'}base" ] || return 0
+            found=0
+            for layout in gloop gloop/gloop; do
+                dir="${'$'}base/files/${'$'}layout/external/Autoexecute"
+                [ -d "${'$'}dir" ] || continue
+                found=1
+                dst="${'$'}dir/$USER_SCRIPT_NAME"
+                if [ -L "${'$'}dir" ] || [ -L "${'$'}dst" ]; then
+                    echo "failed:${'$'}pkg:${'$'}layout"
+                elif [ -z "${'$'}src" ]; then
+                    rm -f "${'$'}dst" || echo "failed:${'$'}pkg:${'$'}layout"
+                elif [ -f "${'$'}dst" ] && cmp -s "${'$'}src" "${'$'}dst"; then
+                    echo "written:${'$'}pkg:${'$'}layout"
+                elif cat "${'$'}src" > "${'$'}dst" && cmp -s "${'$'}src" "${'$'}dst"; then
+                    chmod 644 "${'$'}dst" 2>/dev/null
+                    echo "written:${'$'}pkg:${'$'}layout"
+                else
+                    echo "failed:${'$'}pkg:${'$'}layout"
+                fi
+            done
+            # Other clone versions may use a different directory structure.
+            [ "${'$'}found" -eq 0 ] || return 0
             find "${'$'}base" -type d -iname autoexecute -exec sh -c '
                 pkg=${'$'}1
                 src=${'$'}2
@@ -196,11 +219,21 @@ end)
             cmd.appendLine("echo sync_done")
             val output = RobloxInspector.execRoot(cmd.toString(), timeoutSec = 15L).lines().toSet()
             if ("sync_done" !in output) return "AutoExecute sync did not finish."
-            val skipped = packages.filter { "failed:$it" in output || (it in expected && "written:$it" !in output) }
-            return listOfNotNull(
-                if ("legacy_failed" in output) "Could not remove the old shared loader." else null,
-                if (skipped.isNotEmpty()) "AutoExecute missing or inaccessible for ${skipped.joinToString()}." else null
-            ).joinToString(" ")
+            val warnings = mutableListOf<String>()
+            if ("legacy_failed" in output) warnings.add("Could not remove the old shared loader.")
+            val layouts = listOf("gloop", "gloop/gloop")
+            for (pkg in packages) {
+                val failed = output.any { it == "failed:$pkg" || it.startsWith("failed:$pkg:") }
+                val missing = layouts.filter { "written:$pkg:$it" !in output }
+                when {
+                    pkg !in expected && failed -> warnings.add("$pkg could not remove the previous loader.")
+                    pkg !in expected -> continue
+                    missing.size == 1 -> warnings.add("$pkg skipped files/${missing.single()}/external/Autoexecute.")
+                    failed || (missing.size == 2 && "written:$pkg" !in output) ->
+                        warnings.add("$pkg has no writable Autoexecute folder.")
+                }
+            }
+            return warnings.joinToString(" ")
         } finally {
             staged.values.forEach { it.delete() }
         }
