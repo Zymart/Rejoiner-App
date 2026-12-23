@@ -268,7 +268,7 @@ object RejoinerEngine {
             put("checkIntervalSec", checkIntervalSec.coerceIn(10, 60))
         }
 
-        fun toMap(): Map<String, Any?> = buildMap {
+        fun toMap(): Map<String, Any?> = linkedMapOf<String, Any?>().apply {
             put("gameMode", if (gameMode == "different") "different" else "same")
             put("targetPlaceId", targetPlaceId)
             put("targetGameName", targetGameName)
