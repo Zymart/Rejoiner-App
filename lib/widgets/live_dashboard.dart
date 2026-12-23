@@ -297,7 +297,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
     final ready = _hasFrame(feed);
     final starting = !ready && feed != null && feed.textureId >= 0;
     final blocked = feed?.blocked == true || feed?.needsUpdate == true;
-    final canLaunch = !starting && feed?.needsUpdate != true && widget.onLaunch != null;
+    final canLaunch = !blocked && !starting && widget.onLaunch != null;
     final color = ready ? CyberColors.emerald : CyberColors.textSecondary;
     final message = feed != null && feed.message.isNotEmpty
         ? feed.message

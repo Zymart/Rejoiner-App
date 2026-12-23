@@ -396,9 +396,8 @@ object LiveDashboard {
 
     private fun fallback(pkg: String, uri: String, reason: String) {
         // In Live Dashboard mode, NEVER silently pop a floating window onto the phone screen!
-        // Keep the real error visible on the card so clones stay strictly inside ReLife.
+        // Keep the real error visible on the card, and do NOT mark blocked so the user can tap to retry.
         notices[pkg] = reason.ifBlank { "Live display failed." }
-        blocked.add(pkg)
         publish()
     }
 

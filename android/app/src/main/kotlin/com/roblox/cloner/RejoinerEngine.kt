@@ -1257,11 +1257,16 @@ object RejoinerEngine {
     fun getStatus(ctx: Context): Map<String, Any?> {
         val cfg = loadConfig(ctx)
         // ZERO-LAG UI snapshot: uses cached clone metadata, cached memory, and cached account info (NO extra root/zip/cookie scans!)
-        val clones = RobloxInspector.listInstalledClonesWithLiveTelemetry(
+        val allClones = RobloxInspector.listInstalledClonesWithLiveTelemetry(
             ctx,
             includeBounds = false,
             forceMemRefresh = false
         )
+        val liveMode = LiveDashboard.enabled()
+        val clones = allClones.filter { c ->
+            val headless = c["isHeadless"] == true || c["pkg"].toString().startsWith("com.roblox.live")
+            if (liveMode) headless else !headless
+        }
         val isPaused = running.get() && paused.get()
         val isPurging = purgingNow.get()
         val cloneItems = clones.map { c ->

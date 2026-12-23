@@ -377,7 +377,7 @@ public final class RootDisplayDaemon {
             return pkgName;
         }
 
-        @Override
+        // Hidden AOSP Context method — do NOT annotate @Override
         public String getOpPackageName() {
             return pkgName;
         }

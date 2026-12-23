@@ -50,9 +50,7 @@ class RejoinerTab extends StatelessWidget {
     final running = status.running;
     final paused = status.paused;
     final liveActive = isOwner && mode.enabled;
-    final clones = status.clones
-        .where((c) => liveActive ? c.isHeadless : !c.isHeadless)
-        .toList();
+    final clones = status.clones;
     final onlineCount = clones.where((c) => c.isRunning).length;
 
     return ListView(
