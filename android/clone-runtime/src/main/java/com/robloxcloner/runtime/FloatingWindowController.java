@@ -55,8 +55,8 @@ public final class FloatingWindowController implements Application.ActivityLifec
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final float density;
     private final int headerHeightPx;
-    private final int minWinW;
-    private final int minWinH;
+    private int minWinW;
+    private int minWinH;
     private int statusBarH;
     private int navBarH;
     private int insetLeft;
@@ -125,12 +125,9 @@ public final class FloatingWindowController implements Application.ActivityLifec
     private FloatingWindowController(Application app) {
         this.app = app;
         this.density = app.getResources().getDisplayMetrics().density;
-        this.headerHeightPx = Math.max(26, Math.round(32f * density));
-        this.minWinW = Math.max(180, Math.round(160f * density));
-        this.minWinH = Math.max(110, Math.round(105f * density));
+        this.headerHeightPx = CloneGrid.header(density);
         this.wm = (WindowManager) app.getSystemService(Context.WINDOW_SERVICE);
         this.statusBarH = readStatusBarHeight();
-        this.navBarH = readNavBarHeight(true);
 
         refreshLiveScreenSize();
         this.lastIsLandscape = this.screenW >= this.screenH;
@@ -203,6 +200,11 @@ public final class FloatingWindowController implements Application.ActivityLifec
         this.insetLeft = Math.max(0, Math.min(left, this.screenW / 8));
         this.insetRight = Math.max(0, Math.min(right, this.screenW / 8));
 
+        // Locked display density can make a five-row portrait grid shorter than the
+        // normal resize minimum. Keep room for all nine supported slots.
+        CloneGrid.Tile smallest = gridTile(0, 9);
+        minWinW = Math.min(smallest.right - smallest.left, Math.max(180, Math.round(160f * density)));
+        minWinH = Math.min(smallest.bottom - smallest.top, Math.max(110, Math.round(105f * density)));
         return (prevW > 0 && prevH > 0) && (prevW != this.screenW || prevH != this.screenH);
     }
 
@@ -352,39 +354,14 @@ public final class FloatingWindowController implements Application.ActivityLifec
         return new Rect(l, t, r, b);
     }
 
+    private CloneGrid.Tile gridTile(int index, int count) {
+        return CloneGrid.tile(screenH > screenW, usableLeft(), usableTop(), usableRight(),
+                usableBottom(), density, index, count);
+    }
+
     private Rect computeDefaultFloatingTile() {
-        int total = Math.max(1, CloneBootstrapProvider.tileTotal);
-        int idx = Math.max(0, CloneBootstrapProvider.tileIndex);
-        int gap = Math.max(6, Math.round(6f * density));
-        int leftEdge = usableLeft();
-        int rightEdge = usableRight();
-        int topEdge = usableTop();
-        int bottomEdge = usableBottom();
-        int availW = Math.max(minWinW, rightEdge - leftEdge);
-        int availH = Math.max(headerHeightPx + minWinH, bottomEdge - topEdge);
-
-        if (total <= 1) {
-            int w = Math.max(minWinW, Math.round(availW * 0.78f));
-            int h = Math.max(minWinH, Math.round((availH - headerHeightPx) * 0.76f));
-            int l = leftEdge + Math.max(0, (availW - w) / 2);
-            int t = topEdge + headerHeightPx + Math.max(0, (availH - headerHeightPx - h) / 2);
-            return clampRect(new Rect(l, t, l + w, t + h));
-        }
-
-        boolean isLandscape = screenW >= screenH;
-        int cols = isLandscape ? (total <= 4 ? 2 : 3) : (total <= 2 ? 1 : 2);
-        int rows = (total + cols - 1) / cols;
-        int cellW = Math.max(minWinW, (availW - gap * (cols - 1)) / cols);
-        int rowTotalH = Math.max(headerHeightPx + minWinH, (availH - gap * (rows - 1)) / rows);
-
-        int row = (idx / cols) % rows;
-        int col = idx % cols;
-        int left = leftEdge + col * (cellW + gap);
-        int cellTop = topEdge + row * (rowTotalH + gap);
-        int contentTop = cellTop + headerHeightPx;
-        int right = Math.min(rightEdge, left + cellW);
-        int bottom = Math.min(bottomEdge, Math.max(contentTop + minWinH, cellTop + rowTotalH));
-        return clampRect(new Rect(left, contentTop, right, bottom));
+        CloneGrid.Tile tile = gridTile(CloneBootstrapProvider.tileIndex, CloneBootstrapProvider.tileTotal);
+        return clampRect(new Rect(tile.left, tile.top, tile.right, tile.bottom));
     }
 
     private Rect clampRect(Rect r) {

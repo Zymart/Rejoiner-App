@@ -27,12 +27,12 @@ class MainActivity : FlutterActivity() {
         private var activeRef: WeakReference<MainActivity>? = null
         private val uiHandler = Handler(Looper.getMainLooper())
 
-        fun syncRejoinerOrientation(forceLandscape: Boolean) {
+        fun syncRejoinerOrientation(running: Boolean) {
             uiHandler.post {
                 val act = activeRef?.get() ?: return@post
                 if (act.isFinishing || act.isDestroyed) return@post
-                val target = if (forceLandscape) {
-                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                val target = if (running) {
+                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 } else {
                     ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 }
@@ -142,18 +142,6 @@ class MainActivity : FlutterActivity() {
                 val deleteStaged = call.argument<Boolean>("deleteStagedOutputs") ?: true
                 ioExec.execute {
                     val ok = ApkClonerEngine.cleanupTempAndSourceApks(this, sourcePath, deleteStaged)
-                    mainHandler.post { result.success(ok) }
-                }
-            }
-
-            "ensureLandscape720Dp" -> {
-                ioExec.execute {
-                    val ok = if (RobloxInspector.isRootAvailable()) {
-                        runCatching { RejoinerEngine.ensureLandscapeAnd720Dp(this, applyAnimZero = false); true }
-                            .getOrDefault(false)
-                    } else {
-                        false
-                    }
                     mainHandler.post { result.success(ok) }
                 }
             }

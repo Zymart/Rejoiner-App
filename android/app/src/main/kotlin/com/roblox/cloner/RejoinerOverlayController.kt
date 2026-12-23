@@ -43,6 +43,22 @@ object RejoinerOverlayController {
         }
     }
 
+    // Startup can change both rotation and density after the initial controls were added.
+    fun refreshGeometry(ctx: Context) {
+        mainHandler.post {
+            if (!RejoinerEngine.isRunning() || !canDraw(ctx)) return@post
+            rootView?.let { view -> runCatching { wm?.removeViewImmediate(view) } }
+            rootView = null
+            attachOverlay(ctx.applicationContext, RejoinerEngine.isPaused())
+        }
+    }
+
+    private fun movePill(view: View, params: WindowManager.LayoutParams, x: Int, y: Int) {
+        val screen = RobloxInspector.getRealScreenMetrics(view.context)
+        params.x = x.coerceIn(0, maxOf(0, screen.width - view.width))
+        params.y = y.coerceIn(screen.statusBarH, maxOf(screen.statusBarH, screen.height - screen.navBarH - view.height))
+    }
+
     fun hide() {
         mainHandler.post {
             val view = rootView
@@ -155,7 +171,7 @@ object RejoinerOverlayController {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.LEFT
-            val m = RobloxInspector.getRealScreenMetrics(ctx, forceLandscape = true)
+            val m = RobloxInspector.getRealScreenMetrics(ctx)
             val estW = dp(118f)
             val estH = dp(60f)
             x = ((m.width - estW) / 2).coerceAtLeast(8)
@@ -185,8 +201,7 @@ object RejoinerOverlayController {
                         val dy = Math.round(ev.rawY - downY)
                         if (!dragged && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) dragged = true
                         if (dragged) {
-                            params.x = (startX + dx).coerceAtLeast(0)
-                            params.y = (startY + dy).coerceAtLeast(0)
+                            movePill(pill, params, startX + dx, startY + dy)
                             runCatching { manager.updateViewLayout(pill, params) }
                         }
                         return true
@@ -237,8 +252,7 @@ object RejoinerOverlayController {
                         val dy = Math.round(ev.rawY - downY)
                         if (!moved && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) moved = true
                         if (moved) {
-                            params.x = (startX + dx).coerceAtLeast(0)
-                            params.y = (startY + dy).coerceAtLeast(0)
+                            movePill(pill, params, startX + dx, startY + dy)
                             runCatching { manager.updateViewLayout(pill, params) }
                         }
                         return true

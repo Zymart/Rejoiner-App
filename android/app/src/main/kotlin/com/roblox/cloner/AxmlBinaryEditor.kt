@@ -198,13 +198,12 @@ object AxmlBinaryEditor {
                         }
                         "activity" -> {
                             if (cfg.floatingEnabled) {
-                                // Rewrite explicit portrait orientation locks (1, 7, 9, 12) to sensorLandscape (6)
-                                // so cloned Roblox activities never yank the screen back to portrait on startup!
+                                // Floating activities follow user rotation instead of forcing landscape.
                                 val orientAttr = ev.attrs.firstOrNull { it.name == "screenOrientation" && it.ns == ANDROID_NS }
                                 if (orientAttr != null && orientAttr.valueType == TYPE_INT_DEC &&
-                                    orientAttr.intData in setOf(1, 7, 9, 12)
+                                    orientAttr.intData in setOf(0, 6, 8, 11)
                                 ) {
-                                    orientAttr.intData = 6
+                                    orientAttr.intData = 2 // SCREEN_ORIENTATION_USER
                                 }
                             }
                             patchedEvents.add(ev)

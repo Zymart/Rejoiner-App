@@ -387,10 +387,16 @@ object DeltaKeyHelper {
         val t = readInt("app_cloner_current_window_top")
         val r = readInt("app_cloner_current_window_right")
         val b = readInt("app_cloner_current_window_bottom")
-        if (l != null && t != null && r != null && b != null && (r - l) >= 150 && (b - t) >= 100) {
+        val m = RobloxInspector.getRealScreenMetrics(ctx)
+        val savedW = readInt("app_cloner_window_screen_w")
+        val savedH = readInt("app_cloner_window_screen_h")
+        if ((savedW == null || savedW == m.width) && (savedH == null || savedH == m.height) &&
+            l != null && t != null && r != null && b != null &&
+            l >= 0 && t >= 0 && r <= m.width && b <= m.height && (r - l) >= 150 && (b - t) >= 100
+        ) {
             return Rect(l, t, r, b)
         }
-        return RobloxInspector.computeSlotBounds(ctx, slotIndex, totalSlots, forceLandscape = true)
+        return RobloxInspector.computeSlotBounds(m, slotIndex, totalSlots)
     }
 
     private fun killBrowsers(ctx: Context) {

@@ -41,7 +41,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
   bool _checkingLicense = false;
   bool _autoUpdateClones = false;
   bool _togglingRejoiner = false;
-  bool _appliedDisplaySetup = false;
+  bool _requestedRoot = false;
   int _autoSelfUpdateTriggeredEpoch = -1;
   String _autoSelfUpdateTriggeredVer = '';
   int _tabIndex = 0;
@@ -247,9 +247,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       }
 
       // Auto-request/verify root permissions once logged in & open.
-      // Landscape + 720dp smallest width are applied ONLY when the Rejoiner starts!
-      if (!_appliedDisplaySetup) {
-        _appliedDisplaySetup = true;
+      if (!_requestedRoot) {
+        _requestedRoot = true;
         unawaited(() async {
           try {
             await ClonerBridge.grantRootPermissions();
@@ -768,7 +767,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
             keepAwake: true,
             badgeColorArgb: color.toARGB32(),
             tileIndex: (slotNum - 1).clamp(0, (_clones.length > 0 ? _clones.length : targetPkgs.length) - 1),
-            tileTotal: (_clones.length > 0 ? _clones.length : targetPkgs.length).clamp(1, 6),
+            tileTotal: (_clones.length > 0 ? _clones.length : targetPkgs.length).clamp(1, 9),
             autoInstall: true,
           ),
         );
@@ -867,7 +866,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
             keepAwake: true,
             badgeColorArgb: color.toARGB32(),
             tileIndex: (slotNum - 1).clamp(0, slotsToBuild.length - 1),
-            tileTotal: slotsToBuild.length.clamp(1, 6),
+            tileTotal: slotsToBuild.length.clamp(1, 9),
             autoInstall: true,
           ),
         );

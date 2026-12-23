@@ -1,5 +1,6 @@
 package com.roblox.cloner
 
+import com.robloxcloner.runtime.CloneGrid
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -465,7 +466,7 @@ object RobloxInspector {
         val navBarH: Int
     )
 
-    fun getRealScreenMetrics(ctx: Context, forceLandscape: Boolean = false): ScreenMetrics {
+    fun getRealScreenMetrics(ctx: Context): ScreenMetrics {
         val dm = ctx.resources.displayMetrics
         val density = dm.density
         var w = dm.widthPixels
@@ -482,12 +483,8 @@ object RobloxInspector {
                 }
             }
         }
-        val rawW = max(360, w)
-        val rawH = max(360, h)
-        // Multi-clone Roblox AFK runs in landscape; forceLandscape prevents stale portrait reads
-        // during Activity/Home transitions from making clone #1 skinny/tall.
-        val liveW = if (forceLandscape) max(rawW, rawH) else rawW
-        val liveH = if (forceLandscape) min(rawW, rawH) else rawH
+        val liveW = max(360, w)
+        val liveH = max(360, h)
         val isLandscape = liveW >= liveH
 
         val statusBarH = runCatching {
@@ -509,52 +506,14 @@ object RobloxInspector {
         return ScreenMetrics(liveW, liveH, density, dm.densityDpi, statusBarH, navBarH)
     }
 
-    fun computeSlotBounds(
-        ctx: Context,
-        slotIndex: Int,
-        totalSlots: Int,
-        forceLandscape: Boolean = true
-    ): Rect {
-        val m = getRealScreenMetrics(ctx, forceLandscape = forceLandscape)
-        val density = m.density
-        val liveW = m.width
-        val liveH = m.height
-        val headerH = max(24, min((liveH * 0.068f).roundToInt(), (30f * density).roundToInt()))
-        val minW = max(180, (160f * density).roundToInt())
-        val minH = max(110, (105f * density).roundToInt())
-
-        val total = totalSlots.coerceAtLeast(1)
-        val idx = slotIndex.coerceAtLeast(0)
-        val gap = max(6, (6f * density).roundToInt())
-        val leftEdge = max(4, (4f * density).roundToInt())
-        val rightEdge = liveW - max(4, (4f * density).roundToInt())
-        val topEdge = m.statusBarH + max(4, (4f * density).roundToInt())
-        val bottomEdge = liveH - m.navBarH - max(4, (6f * density).roundToInt())
-        val availW = max(minW, rightEdge - leftEdge)
-        val availH = max(headerH + minH, bottomEdge - topEdge)
-
-        if (total <= 1) {
-            val w = max(minW, (availW * 0.78f).roundToInt())
-            val h = max(minH, ((availH - headerH) * 0.76f).roundToInt())
-            val l = leftEdge + max(0, (availW - w) / 2)
-            val t = topEdge + headerH + max(0, (availH - headerH - h) / 2)
-            return Rect(l, t, l + w, t + h)
-        }
-
-        val isLandscape = liveW >= liveH
-        val cols = if (isLandscape) (if (total <= 4) 2 else 3) else (if (total <= 2) 1 else 2)
-        val rows = (total + cols - 1) / cols
-        val cellW = max(minW, (availW - gap * (cols - 1)) / cols)
-        val rowTotalH = max(headerH + minH, (availH - gap * (rows - 1)) / rows)
-
-        val r = (idx / cols) % rows
-        val c = idx % cols
-        val l = leftEdge + c * (cellW + gap)
-        val cellTop = topEdge + r * (rowTotalH + gap)
-        val t = cellTop + headerH
-        val right = min(rightEdge, l + cellW)
-        val bot = min(bottomEdge, max(t + minH, cellTop + rowTotalH))
-        return Rect(l, t, right, bot)
+    fun computeSlotBounds(m: ScreenMetrics, slotIndex: Int, totalSlots: Int): Rect {
+        val margin = max(4, (4f * m.density).roundToInt())
+        val tile = CloneGrid.tile(
+            m.height > m.width, margin, m.statusBarH + margin, m.width - margin,
+            m.height - m.navBarH - max(4, (6f * m.density).roundToInt()),
+            m.density, slotIndex, totalSlots
+        )
+        return Rect(tile.left, tile.top, tile.right, tile.bottom)
     }
 
     fun writeCloneFloatingBounds(pkg: String, r: Rect, screenW: Int = 0, screenH: Int = 0) {
@@ -601,7 +560,7 @@ $sizeLines
     fun applyGridPresetAndArrange(ctx: Context, pkgs: List<String>, preset: String): Int {
         if (pkgs.isEmpty()) return 0
         val sorted = pkgs.sorted()
-        val m = getRealScreenMetrics(ctx, forceLandscape = true)
+        val m = getRealScreenMetrics(ctx)
         val total = when (preset) {
             "1x1" -> 1
             "1x2" -> 2
@@ -612,9 +571,9 @@ $sizeLines
         var applied = 0
         sorted.forEachIndexed { idx, pkg ->
             val rect = if (preset == "1x1") {
-                computeSlotBounds(ctx, 0, 1, forceLandscape = true)
+                computeSlotBounds(m, 0, 1)
             } else {
-                computeSlotBounds(ctx, idx, total, forceLandscape = true)
+                computeSlotBounds(m, idx, total)
             }
             if (isRootAvailable()) {
                 execRoot("am force-stop '$pkg' >/dev/null 2>&1")

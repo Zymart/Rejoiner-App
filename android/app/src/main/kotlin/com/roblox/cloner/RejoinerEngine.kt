@@ -1,5 +1,6 @@
 package com.roblox.cloner
 
+import com.robloxcloner.runtime.CloneGrid
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -437,7 +438,6 @@ object RejoinerEngine {
             if (!skipPurge && !restoreFromSaved) {
                 DeltaCrashWatcher.markBaseline()
                 pendingInitialPurge.set(true)
-        pendingDisplaySetup.set(true)
                 slotStates.values.forEach {
                     it.lastLaunchMs = 0L
                     it.lastPid = 0
@@ -450,7 +450,6 @@ object RejoinerEngine {
             } else {
                 DeltaCrashWatcher.markBaseline()
                 pendingInitialPurge.set(false)
-        pendingDisplaySetup.set(false)
             }
         }
         persistRuntimeState(appCtx)
@@ -467,7 +466,10 @@ object RejoinerEngine {
         return true
     }
 
-    fun ensureLandscapeAnd720Dp(ctx: Context, applyAnimZero: Boolean = false) {
+    private val rotationLock = Any()
+
+    private fun preparePortraitDisplay(ctx: Context, applyAnimZero: Boolean): Unit = synchronized(rotationLock) {
+        if (!running.get()) return@synchronized
         val pathPrefix = "export PATH=/system/bin:/system/xbin:/vendor/bin:/product/bin:/sbin:\$PATH; "
         val out = RobloxInspector.execRoot(
             pathPrefix +
@@ -479,8 +481,10 @@ object RejoinerEngine {
         val parts = out.split("---")
         val sizeText = parts.getOrNull(0).orEmpty()
         val densityText = parts.getOrNull(1).orEmpty()
-        val curRot = parts.getOrNull(2)?.trim()?.toIntOrNull() ?: -1
-        val curAccel = parts.getOrNull(3)?.trim()?.toIntOrNull() ?: -1
+        val curRot = parts.getOrNull(2)?.trim()?.toIntOrNull()
+            ?: Settings.System.getInt(ctx.contentResolver, Settings.System.USER_ROTATION, 0)
+        val curAccel = parts.getOrNull(3)?.trim()?.toIntOrNull()
+            ?: Settings.System.getInt(ctx.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1)
 
         // Prefer Override size/density if present, else Physical, else Android DisplayMetrics fallback
         val sizeMatch = Regex("""Override size:\s*(\d+)x(\d+)""").find(sizeText)
@@ -504,26 +508,27 @@ object RejoinerEngine {
             ?: dm.densityDpi
 
         val cmds = mutableListOf<String>()
-        var displayChanged = false
-
-        // 1) Force system LANDSCAPE & tell Android WindowManager to IGNORE Roblox's portrait requests!
-        // (`fixed-to-user-rotation enabled` + `set-ignore-orientation-request true` stops fullscreen
-        // Roblox Activity startup from flipping Seaphone / Redfinger / VSPhone back to portrait!)
-        cmds.add("wm fixed-to-user-rotation enabled >/dev/null 2>&1 || true")
-        cmds.add("cmd window fixed-to-user-rotation enabled >/dev/null 2>&1 || true")
-        cmds.add("cmd window set-ignore-orientation-request true >/dev/null 2>&1 || true")
-        cmds.add("wm set-ignore-orientation-request true >/dev/null 2>&1 || true")
-        cmds.add("settings put system accelerometer_rotation 0 >/dev/null 2>&1 || true")
-        cmds.add("settings put system user_rotation 1 >/dev/null 2>&1 || true")
-        cmds.add("wm set-user-rotation lock 1 >/dev/null 2>&1 || true")
-        cmds.add("cmd window user-rotation lock 1 >/dev/null 2>&1 || true")
-        cmds.add("wm user-rotation lock 1 >/dev/null 2>&1 || true")
-        val livePortrait = (if (realPt.x > 0 && realPt.y > 0) realPt.x < realPt.y else dm.widthPixels < dm.heightPixels)
-        if (livePortrait || curAccel != 0 || (curRot != 1 && curRot != 3)) {
-            displayChanged = true
+        // Older installed clones can still request landscape on launch. Keep them in
+        // portrait for this session without hardcoding a particular device rotation.
+        @Suppress("DEPRECATION")
+        val rotation = wmFallback?.defaultDisplay?.rotation ?: 0
+        val portrait = CloneGrid.portraitRotation(
+            realPt.x.takeIf { it > 0 } ?: dm.widthPixels,
+            realPt.y.takeIf { it > 0 } ?: dm.heightPixels,
+            rotation
+        )
+        val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        if (!prefs.contains("original_rotation") && curRot in 0..3 && curAccel in 0..1) {
+            prefs.edit().putInt("original_rotation", curRot).putInt("original_accel", curAccel).commit()
         }
+        var displayChanged = rotation != portrait
+        cmds.add("settings put system user_rotation $portrait")
+        cmds.add("settings put system accelerometer_rotation 0")
+        cmds.add("wm user-rotation lock $portrait || cmd window user-rotation lock $portrait || wm set-user-rotation lock $portrait")
+        cmds.add("wm fixed-to-user-rotation enabled || cmd window fixed-to-user-rotation enabled")
+        cmds.add("wm set-ignore-orientation-request true || cmd window set-ignore-orientation-request true")
 
-        // 2) Force Developer Options "Smallest width" = 720dp (e.g. 720x1280 -> 160dpi, 1080x1920 -> 240dpi)
+        // Keep Developer Options "Smallest width" = 720dp (e.g. 720x1280 -> 160dpi, 1080x1920 -> 240dpi)
         if (w > 0 && h > 0 && currentDpi > 0) {
             val shortSide = minOf(w, h)
             val currentSw = (shortSide * 160f) / currentDpi
@@ -543,16 +548,38 @@ object RejoinerEngine {
             cmds.add("settings put global animator_duration_scale 0 >/dev/null 2>&1 || true")
         }
 
-        if (cmds.isNotEmpty()) {
+        if (running.get()) {
             RobloxInspector.execRoot(pathPrefix + cmds.joinToString("; "), timeoutSec = 15L)
             if (displayChanged) {
                 val rotDeadline = System.currentTimeMillis() + 1800L
-                while (System.currentTimeMillis() < rotDeadline) {
-                    val curDm = ctx.resources.displayMetrics
-                    if (curDm.widthPixels >= curDm.heightPixels) break
-                    runCatching { Thread.sleep(150L) }
+                while (running.get() && System.currentTimeMillis() < rotDeadline) {
+                    val screen = RobloxInspector.getRealScreenMetrics(ctx)
+                    if (screen.width <= screen.height) break
+                    Thread.sleep(150L)
                 }
             }
+        }
+    }
+
+    private fun restoreRotation(ctx: Context) {
+        val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        if (!prefs.contains("original_rotation")) return
+        val rotation = prefs.getInt("original_rotation", -1)
+        val accel = prefs.getInt("original_accel", -1)
+        val commands = mutableListOf(
+            "wm set-ignore-orientation-request false || cmd window set-ignore-orientation-request false",
+            "wm fixed-to-user-rotation default || cmd window fixed-to-user-rotation default"
+        )
+        if (rotation in 0..3 && accel in 0..1) {
+            val mode = if (accel == 1) "free" else "lock $rotation"
+            commands.add("wm user-rotation $mode || cmd window user-rotation $mode || wm set-user-rotation $mode")
+            commands.add("settings put system user_rotation $rotation")
+            commands.add("settings put system accelerometer_rotation $accel")
+        }
+        commands.add("echo rotation_restored")
+        val result = RobloxInspector.execRoot(commands.joinToString("; "), timeoutSec = 8L)
+        if ("rotation_restored" in result) {
+            prefs.edit().remove("original_rotation").remove("original_accel").apply()
         }
     }
 
@@ -600,15 +627,8 @@ object RejoinerEngine {
         MainActivity.syncRejoinerOrientation(false)
         if (RobloxInspector.isRootAvailable()) {
             Thread {
-                runCatching {
-                    RobloxInspector.execRoot(
-                        "export PATH=/system/bin:/system/xbin:/vendor/bin:/product/bin:/sbin:\$PATH; " +
-                            "wm set-ignore-orientation-request false >/dev/null 2>&1 || true; " +
-                            "cmd window set-ignore-orientation-request false >/dev/null 2>&1 || true; " +
-                            "wm fixed-to-user-rotation default >/dev/null 2>&1 || true; " +
-                            "cmd window fixed-to-user-rotation default >/dev/null 2>&1 || true",
-                        timeoutSec = 8L
-                    )
+                synchronized(rotationLock) {
+                    if (!running.get()) restoreRotation(appCtx)
                 }
             }.apply { isDaemon = true; start() }
         }
@@ -644,7 +664,9 @@ object RejoinerEngine {
         }
         if (pendingDisplaySetup.getAndSet(false) && root) {
             MainActivity.syncRejoinerOrientation(true)
-            runCatching { ensureLandscapeAnd720Dp(ctx, cfg.fpsOptimization) }
+            runCatching { preparePortraitDisplay(ctx, cfg.fpsOptimization) }
+            if (!running.get()) return
+            RejoinerOverlayController.refreshGeometry(ctx)
         }
 
         if (pendingInitialPurge.getAndSet(false) && root) {
@@ -1090,8 +1112,8 @@ object RejoinerEngine {
     ) {
         val now = System.currentTimeMillis()
         if (cfg.autoTileOnLaunch && RobloxInspector.isRootAvailable()) {
-            val m = RobloxInspector.getRealScreenMetrics(ctx, forceLandscape = true)
-            val rect = RobloxInspector.computeSlotBounds(ctx, idx, total, forceLandscape = true)
+            val m = RobloxInspector.getRealScreenMetrics(ctx)
+            val rect = RobloxInspector.computeSlotBounds(m, idx, total)
             RobloxInspector.writeCloneFloatingBounds(pkg, rect, m.width, m.height)
         }
         val ok = launchWithTarget(ctx, pkg, cfg)

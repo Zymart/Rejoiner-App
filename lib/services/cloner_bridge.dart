@@ -94,9 +94,6 @@ class ClonerBridge {
         },
       )) == true;
 
-  static Future<bool> ensureLandscape720Dp() async =>
-      (await _method.invokeMethod<bool>('ensureLandscape720Dp')) == true;
-
   static Future<bool> grantRootPermissions() async =>
       (await _method.invokeMethod<bool>('grantRootPermissions')) == true;
 

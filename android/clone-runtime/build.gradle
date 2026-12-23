@@ -12,6 +12,10 @@ android {
         targetSdk 34
     }
 
+    sourceSets {
+        main.java.srcDirs += "../shared/src/main/java"
+    }
+
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8

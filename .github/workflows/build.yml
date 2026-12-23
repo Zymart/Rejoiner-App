@@ -22,6 +22,11 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Test portrait and landscape clone layouts
+        run: |
+          javac -d build/grid-test android/shared/src/main/java/com/robloxcloner/runtime/CloneGrid.java test/CloneGridTest.java
+          java -cp build/grid-test CloneGridTest
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
