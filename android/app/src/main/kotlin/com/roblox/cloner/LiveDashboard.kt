@@ -27,8 +27,9 @@ object LiveDashboard {
     private const val LIVE_VERSION = 2
     private const val SERVICE = "com.robloxcloner.runtime.LiveSessionService"
     private const val PERMISSION = "com.roblox.cloner.permission.LIVE_SESSION"
-    private const val WIDTH = 640
-    private const val HEIGHT = 360
+    private const val WIDTH = 960
+    private const val HEIGHT = 540
+    private const val DPI = 213
     private const val START = 1
     private const val TOUCH = 2
     private const val END = 3
@@ -468,7 +469,9 @@ object LiveDashboard {
                                     } else {
                                         "am start --display $dId -n '$comp' -f 0x10000000 2>&1"
                                     }
-                                    val out = RobloxInspector.execRoot(cmd, timeoutSec = 15L)
+                                    val wmPrefix = "wm set-ignore-orientation-request -d $displayId true >/dev/null 2>&1; " +
+                        "wm fixed-to-user-rotation -d $displayId enabled >/dev/null 2>&1; "
+                    val out = RobloxInspector.execRoot(wmPrefix + cmd, timeoutSec = 15L)
                                     if (out.contains("Error", true) || out.contains("Exception", true)) {
                                         main.post { failed("Display #$dId launch failed: ${out.take(80)}") }
                                     }
@@ -512,7 +515,9 @@ object LiveDashboard {
                             "am start --display $displayId -p '$safePkg' -a android.intent.action.MAIN -f 0x10000000 2>&1"
                         }
                     }
-                    val out = RobloxInspector.execRoot(cmd, timeoutSec = 15L)
+                    val wmPrefix = "wm set-ignore-orientation-request -d $displayId true >/dev/null 2>&1; " +
+                        "wm fixed-to-user-rotation -d $displayId enabled >/dev/null 2>&1; "
+                    val out = RobloxInspector.execRoot(wmPrefix + cmd, timeoutSec = 15L)
                     if (out.contains("Error:", true) || out.contains("Exception", true) || out.contains("unable to resolve", true)) {
                         main.post { failed("am start #$displayId: ${out.take(90)}") }
                     }
@@ -547,7 +552,7 @@ object LiveDashboard {
             publish()
             worker.execute {
                 val comp = resolveEntryComponent(pkg, link)
-                val ok = RootDisplayClient.open(app, pkg, comp, link, surface, WIDTH, HEIGHT, 160, launch)
+                val ok = RootDisplayClient.open(app, pkg, comp, link, surface, WIDTH, HEIGHT, DPI, launch)
                 if (!ok) {
                     val reason = RootDisplayClient.lastError.ifBlank {
                         "Root display daemon failed to start. Check su & relife_vdisp.log."
