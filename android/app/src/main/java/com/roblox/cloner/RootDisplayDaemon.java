@@ -49,6 +49,7 @@ public final class RootDisplayDaemon {
     static final int EV_READY = 10;
     static final int EV_ERROR = 11;
     static final int EV_CLOSED = 12;
+    static final int EV_RESIZED = 13;
 
     private static final int FLAG_PUBLIC = 1;
     private static final int FLAG_OWN_CONTENT_ONLY = 1 << 3;
@@ -137,6 +138,36 @@ public final class RootDisplayDaemon {
         this.handler = new Handler(Looper.getMainLooper(), this::handleMessage);
         this.messenger = new Messenger(this.handler);
         initInputInjection();
+        this.handler.postDelayed(this::checkRotations, 700L);
+    }
+
+    private void checkRotations() {
+        try {
+            for (Entry e : entries.values()) {
+                if (e.vd == null) continue;
+                Display d = e.vd.getDisplay();
+                if (d == null) continue;
+                int rot = d.getRotation();
+                // If a portrait VirtualDisplay gets rotated 90/270 by Roblox entering a landscape game,
+                // automatically resize it to upright 16:9 landscape (1066x600@133dpi = 720dp) so it's never sideways!
+                if (e.width < e.height && (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270)) {
+                    int newW = 1066;
+                    int newH = 600;
+                    int newDpi = 133;
+                    try {
+                        e.vd.resize(newW, newH, newDpi);
+                        e.width = newW;
+                        e.height = newH;
+                        System.err.println(TAG + " auto-rotated " + e.pkg + " to upright landscape " + newW + "x" + newH);
+                        sendResized(e.replyTo, e.pkg, e.displayId, newW, newH, newDpi);
+                    } catch (Throwable t) {
+                        System.err.println(TAG + " auto-resize failed: " + t);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        this.handler.postDelayed(this::checkRotations, 700L);
     }
 
     private void initInputInjection() {
@@ -813,6 +844,21 @@ public final class RootDisplayDaemon {
             try {
                 Runtime.getRuntime().exec(new String[]{"sh", "-c", "am force-stop '" + pkg.replace("'", "") + "' >/dev/null 2>&1"});
             } catch (Throwable ignored) {}
+        }
+    }
+
+    private void sendResized(Messenger target, String pkg, int displayId, int w, int h, int dpi) {
+        if (target == null) return;
+        Message m = Message.obtain(null, EV_RESIZED);
+        Bundle b = m.getData();
+        b.putString("pkg", pkg);
+        b.putInt("displayId", displayId);
+        b.putInt("width", w);
+        b.putInt("height", h);
+        b.putInt("dpi", dpi);
+        try {
+            target.send(m);
+        } catch (RemoteException ignored) {
         }
     }
 

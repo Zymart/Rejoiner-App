@@ -73,6 +73,9 @@ object LiveDashboard {
         override fun onClosed(pkg: String) {
             sessions[pkg]?.onRootClosed()
         }
+        override fun onResized(pkg: String, displayId: Int, width: Int, height: Int, dpi: Int) {
+            sessions[pkg]?.onRootResized(displayId, width, height, dpi)
+        }
     }
 
     fun enabled() = selected && LicenseManager.isOwnerInSession()
@@ -738,6 +741,20 @@ object LiveDashboard {
         fun onRootClosed() {
             if (sessions[pkg] !== this || released) return
             disconnected()
+        }
+
+        fun onRootResized(displayId: Int, w: Int, h: Int, newDpi: Int) {
+            if (sessions[pkg] !== this || released) return
+            width = w
+            height = h
+            dpi = newDpi
+            runCatching { texture.setSize(w, h) }
+            if (displayId > 0) {
+                worker.execute {
+                    RobloxInspector.execRoot("wm density $newDpi -d $displayId >/dev/null 2>&1", timeoutSec = 4L)
+                }
+            }
+            publish()
         }
 
         fun resizeDisplay(w: Int, h: Int, newDpi: Int) {
