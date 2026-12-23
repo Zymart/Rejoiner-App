@@ -3,6 +3,8 @@ class LiveFeed {
   final int width;
   final int height;
   final bool ready;
+  final bool blocked;
+  final bool needsUpdate;
   final String message;
 
   const LiveFeed({
@@ -10,6 +12,8 @@ class LiveFeed {
     this.width = 640,
     this.height = 360,
     this.ready = false,
+    this.blocked = false,
+    this.needsUpdate = false,
     this.message = '',
   });
 
@@ -18,22 +22,32 @@ class LiveFeed {
         width: (data['width'] as num?)?.toInt() ?? 640,
         height: (data['height'] as num?)?.toInt() ?? 360,
         ready: data['ready'] == true,
+        blocked: data['blocked'] == true || data['needsUpdate'] == true,
+        needsUpdate: data['needsUpdate'] == true,
         message: data['message']?.toString() ?? '',
       );
 }
 
 class LiveState {
   final bool enabled;
+  final bool updating;
+  final bool scanning;
+  List<String> get pendingUpdates => [
+    for (final entry in feeds.entries)
+      if (entry.value.needsUpdate) entry.key,
+  ];
   final String message;
   final Map<String, LiveFeed> feeds;
 
-  const LiveState({this.enabled = false, this.message = '', this.feeds = const {}});
+  const LiveState({this.enabled = false, this.updating = false, this.scanning = false, this.message = '', this.feeds = const {}});
 
   factory LiveState.fromMap(Map data) {
     final incoming = data['feeds'];
     final active = data['enabled'] == true;
     return LiveState(
       enabled: active,
+      scanning: active && data['scanning'] == true,
+      updating: active && data['updating'] == true,
       message: data['message']?.toString() ?? '',
       feeds: {
         if (active && incoming is Map)

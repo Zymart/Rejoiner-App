@@ -72,7 +72,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     WidgetsBinding.instance.addObserver(this);
     _refresh();
     _autoCheckTimer = Timer.periodic(const Duration(minutes: 10), (_) {
-      if (!mounted || _cloning || _downloading || _loading) return;
+      if (!mounted || _cloning || _downloading || _loading || _live.value.updating) return;
       _refresh(runAutoPipeline: true);
     });
     // Lightweight OTA update poll every 30s so updates appear automatically without hitting Refresh
@@ -90,6 +90,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
       _checkOtaUpdateSilently();
+      unawaited(_live.refresh());
       if (_rejoinerStatus.running || _tabIndex == 1) {
         _pollRejoinerStatus();
       }
@@ -182,6 +183,13 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         isOwner: isOwner,
         liveUpdates: _live,
         onModeChanged: isOwner ? _changeDashboard : null,
+        onUpgrade: isOwner && !_cloning && !_downloading ? (packages) async {
+          try {
+            await _live.upgrade(packages);
+          } catch (_) {
+            if (mounted) _snack('Could not start the clone update.', error: true);
+          }
+        } : null,
         onLaunchLive: isOwner ? _launchClone : null,
         onLiveTouch: isOwner ? _live.touch : null,
       );
@@ -859,6 +867,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       okCount > 0 ? 'Updated $okCount clone(s) (accounts preserved)!' : 'Update failed: $lastErr',
       error: okCount == 0,
     );
+    unawaited(_live.refresh());
     _refresh(runAutoPipeline: false);
   }
 

@@ -714,6 +714,14 @@ object RejoinerEngine {
             val hosted = LiveDashboard.hosting(pkg)
             val isRunning = hosted || pid > 0 || ramMb > 0
             val st = slotStates.getOrPut(pkg) { SlotRuntime() }
+            if (LiveDashboard.waiting(pkg)) {
+                st.state = "WAITING"
+                st.detail = "Live setup"
+                st.hiddenWindowStrikes = 0
+                st.freezeStrikes = 0
+                st.lastLaunchMs = 0L
+                return@forEachIndexed
+            }
             val elapsedSinceLaunchSec = if (st.lastLaunchMs > 0L) (now - st.lastLaunchMs) / 1000L else Long.MAX_VALUE
             val inGrace = elapsedSinceLaunchSec < cfg.startupGraceSec
 
@@ -1107,8 +1115,7 @@ object RejoinerEngine {
     ) {
         val now = System.currentTimeMillis()
         val deepLink = resolveLaunchUri(targetForClone(cfg, pkg))
-        // null means the device cannot host this session. Never issue a second launch
-        // on display zero while a live display launch is in progress.
+        // Only null delegates to floating mode. A clone awaiting setup must stay off display zero.
         val ok = LiveDashboard.launch(ctx, pkg, deepLink) ?: run {
             if (cfg.autoTileOnLaunch && RobloxInspector.isRootAvailable()) {
                 val m = RobloxInspector.getRealScreenMetrics(ctx)

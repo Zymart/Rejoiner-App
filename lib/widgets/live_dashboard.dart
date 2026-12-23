@@ -13,11 +13,33 @@ class DashboardModeControl extends StatelessWidget {
     required this.isOwner,
     required this.mode,
     this.onChanged,
+    this.onUpgrade,
   });
 
   final bool isOwner;
   final LiveState mode;
   final ValueChanged<bool>? onChanged;
+  final ValueChanged<List<String>>? onUpgrade;
+
+  Future<void> _confirmUpdate(BuildContext context) async {
+    final packages = mode.pendingUpdates;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Enable live previews?'),
+        content: Text(
+          'Android will close ${packages.length == 1 ? "this game" : "these ${packages.length} games"} during the update. '
+          'Your clones stay installed and keep their data. No new download is needed.\n\n'
+          'Without root, confirm one update at a time in Android.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Update in place')),
+        ],
+      ),
+    );
+    if (confirmed == true && context.mounted) onUpgrade?.call(packages);
+  }
 
   Future<void> _choose(BuildContext context) async {
     final selected = await showModalBottomSheet<bool>(
@@ -96,6 +118,25 @@ class DashboardModeControl extends StatelessWidget {
                 ),
               ],
             ),
+            if (active && (mode.scanning || mode.updating))
+              const Padding(
+                padding: EdgeInsets.only(bottom: 10),
+                child: LinearProgressIndicator(),
+              )
+            else if (active && mode.pendingUpdates.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: onUpgrade == null ? null : () => _confirmUpdate(context),
+                    icon: const Icon(Icons.system_update_alt_rounded, size: 17),
+                    label: Text(mode.pendingUpdates.length == 1
+                        ? 'Update 1 clone for live view'
+                        : 'Update ${mode.pendingUpdates.length} clones for live view'),
+                  ),
+                ),
+              ),
             if (isOwner && mode.message.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
@@ -255,7 +296,8 @@ class _LiveDashboardState extends State<LiveDashboard> {
   Widget _card(RejoinerCloneStatus clone, LiveFeed? feed) {
     final ready = _hasFrame(feed);
     final starting = !ready && feed != null && feed.textureId >= 0;
-    final canLaunch = !starting && widget.onLaunch != null;
+    final blocked = feed?.blocked == true || feed?.needsUpdate == true;
+    final canLaunch = !blocked && !starting && widget.onLaunch != null;
     final color = ready ? CyberColors.emerald : CyberColors.textSecondary;
     final message = feed != null && feed.message.isNotEmpty
         ? feed.message
@@ -311,7 +353,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Icon(starting ? Icons.hourglass_top_rounded : Icons.play_arrow_rounded, size: 20, color: color),
+                              Icon(blocked ? Icons.info_outline_rounded : starting ? Icons.hourglass_top_rounded : Icons.play_arrow_rounded, size: 20, color: color),
                               const SizedBox(width: 4),
                               Flexible(child: Text(message, maxLines: 3, overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(fontSize: 11))),

@@ -24,6 +24,7 @@ Widget _app({
   LiveState live = const LiveState(),
   ValueNotifier<LiveState>? updates,
   ValueChanged<bool>? change,
+  ValueChanged<List<String>>? upgrade,
   ValueChanged<String>? launch,
   LiveTouch? touch,
 }) {
@@ -43,6 +44,7 @@ Widget _app({
         }),
         busy: false,
         onModeChanged: change,
+        onUpgrade: upgrade,
         onLaunchLive: launch,
         onLiveTouch: touch,
         onTogglePause: () => fail('Unexpected pause'),
@@ -87,18 +89,51 @@ void main() {
     }
   });
 
+  testWidgets('Only eligible clones can update, after owner confirmation, without launching a window', (tester) async {
+    await _phone(tester);
+    final updates = <List<String>>[];
+    final mode = LiveState.fromMap({
+      'enabled': true,
+      'feeds': {
+        _one: {'message': 'Needs live update', 'needsUpdate': true},
+        _two: {'message': 'Different clone signature', 'blocked': true},
+      },
+    });
+    await tester.pumpWidget(_app(
+      live: mode,
+      upgrade: updates.add,
+      launch: (_) => fail('Blocked clone should not launch'),
+    ));
+    await tester.tap(find.text('Roblox 1'));
+    await tester.tap(find.text('Roblox 2'));
+    final button = find.text('Update 1 clone for live view');
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(updates, isEmpty);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Update in place'));
+    await tester.pumpAndSettle();
+    expect(updates, [[_one]]);
+    await tester.pumpWidget(_app(owner: false, live: mode, upgrade: updates.add));
+    await tester.pumpAndSettle();
+    expect(button, findsNothing);
+    expect(find.text('Coming soon'), findsOneWidget);
+  });
+
   testWidgets('Inactive tiles launch while stopped and pending displays cannot be started twice', (tester) async {
     await _phone(tester);
     final launched = <String>[];
     await tester.pumpWidget(_app(
       running: false,
       live: const LiveState(enabled: true, feeds: {
-        _one: LiveFeed(message: 'Update clone for live view • floating'),
         _two: LiveFeed(textureId: 8),
       }),
       launch: launched.add,
     ));
-    expect(find.text('Update clone for live view • floating'), findsOneWidget);
+    expect(find.text('Launch'), findsOneWidget);
     expect(find.byType(Texture), findsNothing);
     await tester.tap(find.text('Roblox 1'));
     await tester.tap(find.text('Roblox 2'));

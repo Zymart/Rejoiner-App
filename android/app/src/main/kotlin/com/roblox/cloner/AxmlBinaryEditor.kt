@@ -90,7 +90,6 @@ object AxmlBinaryEditor {
         var insideManifest = false
         var manifestInjectedPerm = false
         var appInjectedMeta = false
-        var hostQueryAdded = false
 
         val origPkg = doc.manifestPackage.ifBlank { cfg.origPkg }
         val patchedEvents = mutableListOf<XmlEvent>()
@@ -133,34 +132,6 @@ object AxmlBinaryEditor {
             if (idx >= 0) tag.attrs[idx] = attr else tag.attrs.add(attr)
         }
 
-        fun makeMetaTag(line: Int, key: String, type: Int, intVal: Int = 0, strVal: String? = null): List<XmlEvent> {
-            val attrs = mutableListOf(
-                AxmlAttr(ANDROID_NS, "name", 0x01010003, key, TYPE_STRING, 0, key),
-                AxmlAttr(
-                    ANDROID_NS,
-                    "value",
-                    0x01010024,
-                    strVal,
-                    type,
-                    intVal,
-                    strVal
-                )
-            )
-            return listOf(
-                XmlEvent.StartTag(line, null, null, "meta-data", attrs),
-                XmlEvent.EndTag(line, null, null, "meta-data")
-            )
-        }
-
-        fun addLiveHostQuery(line: Int) {
-            // Allow package and certificate checks even when Android filters package visibility.
-            val host = "com.roblox.cloner"
-            val name = AxmlAttr(ANDROID_NS, "name", 0x01010003, host, TYPE_STRING, 0, host)
-            patchedEvents.add(XmlEvent.StartTag(line, null, null, "package", mutableListOf(name)))
-            patchedEvents.add(XmlEvent.EndTag(line, null, null, "package"))
-            hostQueryAdded = true
-        }
-
         for (ev in doc.events) {
             when (ev) {
                 is XmlEvent.StartTag -> {
@@ -185,16 +156,7 @@ object AxmlBinaryEditor {
                             }
                             patchedEvents.add(ev)
                         }
-                        "queries" -> {
-                            patchedEvents.add(ev)
-                            if (!hostQueryAdded) addLiveHostQuery(ev.line)
-                        }
                         "application" -> {
-                            if (!hostQueryAdded) {
-                                patchedEvents.add(XmlEvent.StartTag(ev.line, null, null, "queries", mutableListOf()))
-                                addLiveHostQuery(ev.line)
-                                patchedEvents.add(XmlEvent.EndTag(ev.line, null, null, "queries"))
-                            }
                             insideApplication = true
                             // Inject SYSTEM_ALERT_WINDOW right before <application> if absent
                             if (insideManifest && !manifestInjectedPerm) {
@@ -264,19 +226,6 @@ object AxmlBinaryEditor {
                         patchedEvents.add(XmlEvent.StartTag(ev.line, null, null, "provider", provAttrs))
                         patchedEvents.add(XmlEvent.EndTag(ev.line, null, null, "provider"))
 
-                        // A ReLife-signed client can bind to the clone's private display service.
-                        // There is no intent filter. The service also checks the caller on every IPC.
-                        val liveService = "com.robloxcloner.runtime.LiveSessionService"
-                        val livePermission = "com.roblox.cloner.permission.LIVE_SESSION"
-                        val liveAttrs = mutableListOf(
-                            AxmlAttr(ANDROID_NS, "name", 0x01010003, liveService, TYPE_STRING, 0, liveService),
-                            AxmlAttr(ANDROID_NS, "permission", 0x01010006, livePermission, TYPE_STRING, 0, livePermission),
-                            AxmlAttr(ANDROID_NS, "exported", 0x01010010, null, TYPE_INT_BOOLEAN, -1, null)
-                        )
-                        patchedEvents.add(XmlEvent.StartTag(ev.line, null, null, "service", liveAttrs))
-                        patchedEvents.add(XmlEvent.EndTag(ev.line, null, null, "service"))
-                        patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.live_version", TYPE_INT_DEC, intVal = 1))
-
                         patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.orig_pkg", TYPE_STRING, strVal = origPkg))
                         patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.label", TYPE_STRING, strVal = cfg.newLabel))
                         patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.slot_number", TYPE_INT_DEC, intVal = cfg.slotNumber))
@@ -295,6 +244,82 @@ object AxmlBinaryEditor {
             }
         }
 
+        return withLiveSession(doc.copy(events = patchedEvents))
+    }
+
+    private fun makeMetaTag(line: Int, key: String, type: Int, intVal: Int = 0, strVal: String? = null): List<XmlEvent> {
+        val attrs = mutableListOf(
+            AxmlAttr(ANDROID_NS, "name", 0x01010003, key, TYPE_STRING, 0, key),
+            AxmlAttr(
+                ANDROID_NS,
+                "value",
+                0x01010024,
+                strVal,
+                type,
+                intVal,
+                strVal
+            )
+        )
+        return listOf(
+            XmlEvent.StartTag(line, null, null, "meta-data", attrs),
+            XmlEvent.EndTag(line, null, null, "meta-data")
+        )
+    }
+
+
+    // Updating an existing ReLife clone must preserve its original providers, slot and settings.
+    fun upgradeLiveManifest(bytes: ByteArray, pkg: String): ByteArray {
+        val doc = parse(bytes)
+        require(doc.manifestPackage == pkg) { "The installed package changed." }
+        val tags = doc.events.filterIsInstance<XmlEvent.StartTag>()
+        fun named(tag: String, name: String) = tags.count { t ->
+            t.name == tag && t.attrs.any { it.name == "name" && it.ns == ANDROID_NS && it.strData == name }
+        }
+        require(named("provider", "com.robloxcloner.runtime.CloneBootstrapProvider") == 1 &&
+                named("meta-data", "com.robloxcloner.slot_number") == 1 &&
+                named("service", "com.robloxcloner.runtime.LiveSessionService") == 0 &&
+                named("meta-data", "com.robloxcloner.live_version") == 0) { "Use Cloner to refresh this clone." }
+        return withLiveSession(doc)
+    }
+
+    private fun withLiveSession(doc: ParsedDoc): ByteArray {
+        val patchedEvents = mutableListOf<XmlEvent>()
+        var hostQueryAdded = doc.events.any { event ->
+            event is XmlEvent.StartTag && event.name == "package" &&
+                event.attrs.any { it.name == "name" && it.strData == "com.roblox.cloner" }
+        }
+        fun addLiveHostQuery(line: Int) {
+            // Allow package and certificate checks even when Android filters package visibility.
+            val host = "com.roblox.cloner"
+            val name = AxmlAttr(ANDROID_NS, "name", 0x01010003, host, TYPE_STRING, 0, host)
+            patchedEvents.add(XmlEvent.StartTag(line, null, null, "package", mutableListOf(name)))
+            patchedEvents.add(XmlEvent.EndTag(line, null, null, "package"))
+            hostQueryAdded = true
+        }
+
+        for (ev in doc.events) {
+            if (ev is XmlEvent.StartTag && ev.name == "application" && !hostQueryAdded) {
+                patchedEvents.add(XmlEvent.StartTag(ev.line, null, null, "queries", mutableListOf()))
+                addLiveHostQuery(ev.line)
+                patchedEvents.add(XmlEvent.EndTag(ev.line, null, null, "queries"))
+            }
+            if (ev is XmlEvent.EndTag && ev.name == "application") {
+                // A ReLife-signed client can bind to the clone's private display service.
+                // There is no intent filter. The service also checks the caller on every IPC.
+                val liveService = "com.robloxcloner.runtime.LiveSessionService"
+                val livePermission = "com.roblox.cloner.permission.LIVE_SESSION"
+                val liveAttrs = mutableListOf(
+                    AxmlAttr(ANDROID_NS, "name", 0x01010003, liveService, TYPE_STRING, 0, liveService),
+                    AxmlAttr(ANDROID_NS, "permission", 0x01010006, livePermission, TYPE_STRING, 0, livePermission),
+                    AxmlAttr(ANDROID_NS, "exported", 0x01010010, null, TYPE_INT_BOOLEAN, -1, null)
+                )
+                patchedEvents.add(XmlEvent.StartTag(ev.line, null, null, "service", liveAttrs))
+                patchedEvents.add(XmlEvent.EndTag(ev.line, null, null, "service"))
+                patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.live_version", TYPE_INT_DEC, intVal = 1))
+            }
+            patchedEvents.add(ev)
+            if (ev is XmlEvent.StartTag && ev.name == "queries" && !hostQueryAdded) addLiveHostQuery(ev.line)
+        }
         return serialize(doc.copy(events = patchedEvents))
     }
 

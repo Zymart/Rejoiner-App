@@ -379,6 +379,80 @@ object ApkClonerEngine {
         }
     }
 
+    // ReLife always packages its own runtime as the last, separate classesN.dex.
+    // Replace only that entry. Never re-clone a clone or rewrite its user configuration.
+    internal fun buildLiveUpdate(source: File, pkg: String, runtime: ByteArray, unsigned: File) {
+        ZipFile(source).use { zip ->
+            val entries = zip.entries().toList()
+            val dex = entries.filter { it.name.matches(Regex("""classes\d+\.dex""")) }
+                .maxByOrNull { it.name.removePrefix("classes").removeSuffix(".dex").toInt() }
+            require(dex != null && dex.size in 1L..2_097_152L) { "No separate ReLife runtime. Use Cloner." }
+            val old = zip.getInputStream(dex).use { it.readBytes().toString(Charsets.ISO_8859_1) }
+            val prefix = "Lcom/robloxcloner/runtime/"
+            require(old.startsWith("dex\n") &&
+                (prefix + "CloneBootstrapProvider;") in old && (prefix + "FloatingWindowController;") in old &&
+                (prefix + "LiveSessionService;") !in old) { "Unexpected clone runtime. Use Cloner." }
+            require(runtime.toString(Charsets.ISO_8859_1).contains(prefix + "LiveSessionService;"))
+            val manifest = zip.getEntry("AndroidManifest.xml") ?: error("Missing manifest")
+            val patched = AxmlBinaryEditor.upgradeLiveManifest(zip.getInputStream(manifest).use { it.readBytes() }, pkg)
+            val stream = CountingOutputStream(BufferedOutputStream(FileOutputStream(unsigned), 65536))
+            ZipOutputStream(stream).use { out ->
+                out.setLevel(Deflater.BEST_SPEED)
+                val buffer = ByteArray(65536)
+                for (entry in entries) {
+                    val name = entry.name
+                    when {
+                        entry.isDirectory || name.startsWith("META-INF/") -> continue
+                        name == manifest.name -> writeDeflatedEntry(out, name, patched)
+                        name == dex.name -> writeDeflatedEntry(out, name, runtime)
+                        entry.method == ZipEntry.STORED -> streamAlignedStoredEntry(zip, entry, out, stream,
+                            name, if (name.endsWith(".so")) 16384 else 4, buffer)
+                        else -> streamDeflatedEntry(zip, entry, out, name, buffer)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Returns false when Android needs the user's installer confirmation. Never uninstall. */
+    @Suppress("DEPRECATION")
+    fun upgradeLiveClone(ctx: Context, pkg: String, allowed: () -> Boolean): Boolean {
+        val pm = ctx.packageManager
+        val source = pm.getApplicationInfo(pkg, PackageManager.GET_META_DATA)
+        val cert = ctx.assets.open("cloner_cert.der").use { it.readBytes() }
+        check(Build.VERSION.SDK_INT >= 28 && allowed() && LiveDashboard.enabled() &&
+            (source.metaData?.getInt("com.robloxcloner.slot_number") ?: 0) in 1..LicenseManager.getMaxClonesAllowed() &&
+            pm.hasSigningCertificate(pkg, cert, PackageManager.CERT_INPUT_RAW_X509)) { "Unverified clone" }
+        val base = File(source.sourceDir)
+        check(ctx.cacheDir.usableSpace > base.length() * 3) { "Free up storage and retry." }
+        val dir = File(ctx.cacheDir, "live_updates").apply { mkdirs() }
+        val unsigned = File(dir, "unsigned.apk")
+        val signed = File(dir, "update.apk")
+        var pending = false
+        try {
+            val runtime = ctx.assets.open("clone_runtime.dex").use { it.readBytes() }
+            buildLiveUpdate(base, pkg, runtime, unsigned)
+            signApkWithBundledKeystore(ctx, unsigned, signed)
+            check(pm.getPackageArchiveInfo(signed.absolutePath, 0)?.packageName == pkg &&
+                pm.getApplicationInfo(pkg, 0).sourceDir == source.sourceDir && allowed() &&
+                LiveDashboard.enabled()) { "Clone changed. Retry." }
+            if (!RobloxInspector.isRootAvailable()) {
+                pending = launchPackageInstaller(ctx, signed)
+                check(pending) { "Android installer unavailable." }
+                return false
+            }
+            val output = RobloxInspector.execRoot(
+                "pm install -r -S ${signed.length()} < '${signed.absolutePath}' 2>&1", timeoutSec = 180L)
+            check(output.lineSequence().any { it.trim() == "Success" }) {
+                Regex("INSTALL_[A-Z_]+").find(output)?.value ?: "Android did not confirm the update."
+            }
+            return true
+        } finally {
+            unsigned.delete()
+            if (!pending) signed.delete()
+        }
+    }
+
     private fun resolveSourceApks(
         ctx: Context,
         req: CloneRequest,

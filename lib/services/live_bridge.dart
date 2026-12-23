@@ -43,6 +43,22 @@ class LiveBridge extends ValueNotifier<LiveState> {
     if (_owner && !_closed) await _request('mode', enabled);
   }
 
+  Future<void> upgrade(List<String> packages) async {
+    if (_closed || !_owner || !value.enabled || value.updating || packages.isEmpty) return;
+    await _channel.invokeMethod<void>('upgrade', {'packages': packages});
+  }
+
+  Future<void> refresh() async {
+    if (_closed || !_owner || !value.enabled || value.updating || value.scanning) return;
+    try {
+      await _channel.invokeMethod<void>('refresh');
+    } on PlatformException {
+      // Another activity may be replacing the engine.
+    } on MissingPluginException {
+      // The view is detaching.
+    }
+  }
+
   Future<void> touch(String pkg, String action, int pointer, double x, double y) async {
     if (_closed || !_owner || !value.enabled || value.feeds[pkg]?.ready != true) return;
     try {

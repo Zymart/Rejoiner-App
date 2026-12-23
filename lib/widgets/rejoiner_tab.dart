@@ -16,6 +16,7 @@ class RejoinerTab extends StatelessWidget {
   final LiveState live;
   final ValueListenable<LiveState>? liveUpdates;
   final ValueChanged<bool>? onModeChanged;
+  final ValueChanged<List<String>>? onUpgrade;
   final ValueChanged<String>? onLaunchLive;
   final LiveTouch? onLiveTouch;
 
@@ -29,6 +30,7 @@ class RejoinerTab extends StatelessWidget {
     this.live = const LiveState(),
     this.liveUpdates,
     this.onModeChanged,
+    this.onUpgrade,
     this.onLaunchLive,
     this.onLiveTouch,
   });
@@ -119,7 +121,8 @@ class RejoinerTab extends StatelessWidget {
           key: ValueKey(isOwner),
           isOwner: isOwner,
           mode: mode,
-          onChanged: busy ? null : onModeChanged,
+          onChanged: busy || mode.updating ? null : onModeChanged,
+          onUpgrade: busy ? null : onUpgrade,
         ),
         const SizedBox(height: 12),
         if (!running) ...[
@@ -161,7 +164,7 @@ class RejoinerTab extends StatelessWidget {
           LiveDashboard(
             clones: clones,
             feeds: mode.feeds,
-            onLaunch: busy ? null : onLaunchLive,
+            onLaunch: busy || mode.scanning ? null : onLaunchLive,
             onTouch: onLiveTouch,
           )
         else

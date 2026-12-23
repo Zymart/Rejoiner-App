@@ -23,7 +23,6 @@ import java.util.concurrent.Executors
 object LiveDashboard {
     private const val SERVICE = "com.robloxcloner.runtime.LiveSessionService"
     private const val PERMISSION = "com.roblox.cloner.permission.LIVE_SESSION"
-    private const val UPGRADE = "Floating window. Update this clone in Cloner for live view."
     private const val WIDTH = 640
     private const val HEIGHT = 360
     private const val START = 1
@@ -41,6 +40,10 @@ object LiveDashboard {
     private var engine: FlutterEngine? = null
     private var channel: MethodChannel? = null
     private val sessions = mutableMapOf<String, Session>()
+    private val blocked = ConcurrentHashMap.newKeySet<String>()
+    private val legacy = linkedSetOf<String>()
+    @Volatile private var scanning = false
+    private var updating = false
     private val notices = mutableMapOf<String, String>()
     private val active = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var selected = false
@@ -64,6 +67,14 @@ object LiveDashboard {
                 }
                 when (call.method) {
                     "state" -> result.success(snapshot())
+                    "upgrade" -> {
+                        upgrade(call.argument<List<String>>("packages").orEmpty())
+                        result.success(null)
+                    }
+                    "refresh" -> {
+                        if (blocked.isNotEmpty()) scan(generation, moveRunning = false)
+                        result.success(null)
+                    }
                     "mode" -> {
                         if (call.argument<Boolean>("enabled") == true) enable() else disable(true)
                         result.success(snapshot())
@@ -105,24 +116,146 @@ object LiveDashboard {
         message = ""
         selected = true
         RejoinerEngine.liveModeChanged(app, true)
-        // Only move clones already running when Change was pressed. Never start stopped slots.
+        scan(version, moveRunning = true)
+    }
+
+    private data class Support(val uid: Int? = null, val reason: String = "", val legacy: Boolean = false)
+
+    @Suppress("DEPRECATION")
+    private fun support(ctx: Context, pkg: String): Support {
+        if (Build.VERSION.SDK_INT < 28) return Support(reason = "Requires Android 9 or later.")
+        return runCatching {
+            val pm = ctx.packageManager
+            val info = pm.getApplicationInfo(pkg, PackageManager.GET_META_DATA)
+            val meta = info.metaData
+            if (meta == null || !meta.containsKey("com.robloxcloner.slot_number"))
+                return Support(reason = "Not a ReLife clone.")
+            if (meta.getInt("com.robloxcloner.slot_number") !in 1..LicenseManager.getMaxClonesAllowed())
+                return Support(reason = "Outside your clone limit.")
+            if (!pm.hasSigningCertificate(pkg, cloneCert, PackageManager.CERT_INPUT_RAW_X509))
+                return Support(reason = "Different clone signature. Use floating windows.")
+            if (!meta.containsKey("com.robloxcloner.live_version")) {
+                if (!info.splitSourceDirs.isNullOrEmpty()) return Support(reason = "Update split APK via Cloner.")
+                return Support(reason = "Needs live update", legacy = true)
+            }
+            if (meta.getInt("com.robloxcloner.live_version") != 1)
+                return Support(reason = "Unsupported live version.")
+            val service = try {
+                pm.getServiceInfo(ComponentName(pkg, SERVICE), 0)
+            } catch (_: PackageManager.NameNotFoundException) {
+                return Support(reason = "Live service unavailable. Refresh via Cloner.")
+            }
+            if (!service.exported || !service.enabled || service.permission != PERMISSION)
+                return Support(reason = "Live service disabled or incompatible.")
+            Support(uid = info.uid)
+        }.getOrElse { Support(reason = "Could not verify this clone.") }
+    }
+
+    private fun record(pkg: String, status: Support) {
+        if (status.uid == null) {
+            blocked.add(pkg)
+            notices[pkg] = status.reason
+        } else if (blocked.remove(pkg)) {
+            notices.remove(pkg)
+        }
+        if (status.legacy) legacy.add(pkg) else legacy.remove(pkg)
+    }
+
+    private fun scan(version: Long, moveRunning: Boolean) {
+        if (scanning || updating || !enabled()) return
+        scanning = true
+        publish()
         worker.execute {
-            val installed = runCatching {
-                RobloxInspector.listInstalledClonesWithLiveTelemetry(app, forceMemRefresh = true)
-            }.getOrDefault(emptyList())
-            for (clone in installed) {
-                if (version != generation || !enabled()) return@execute
-                val pkg = clone["pkg"] as? String ?: continue
-                val uid = supportedUid(app, pkg)
+            val rows = runCatching {
+                RobloxInspector.listInstalledClonesWithLiveTelemetry(app, forceMemRefresh = moveRunning)
+                    .associate { row ->
+                        val pkg = row["pkg"].toString()
+                        pkg to (support(app, pkg) to (row["isRunning"] == true))
+                    }
+            }
+            main.post {
+                if (version != generation || !enabled()) return@post
+                scanning = false
+                rows.onFailure { message = "Unable to check clones. Reopen Live Dashboard to retry." }
+                rows.onSuccess { installed ->
+                    for (stale in blocked - installed.keys) {
+                        blocked.remove(stale)
+                        notices.remove(stale)
+                        legacy.remove(stale)
+                    }
+                    for ((pkg, pair) in installed) {
+                        if (active.contains(pkg)) continue
+                        val (status, running) = pair
+                        record(pkg, status)
+                        if (moveRunning && running && status.uid != null) open(pkg, status.uid, "", false)
+                    }
+                    if (legacy.isEmpty()) message = ""
+                }
+                publish()
+            }
+        }
+    }
+
+    // Keep old clones off the phone display while the owner is setting up live mode.
+    fun waiting(pkg: String) = enabled() && !active.contains(pkg) && (scanning || blocked.contains(pkg))
+
+    private fun upgrade(requested: List<String>) {
+        if (updating || scanning || !enabled()) return
+        val targets = requested.distinct().filter { it in legacy }
+        if (targets.isEmpty()) return
+        val version = generation
+        updating = true
+        message = "Preparing live updates…"
+        publish()
+        worker.execute {
+            fun current() = enabled() && generation == version
+            var completed = 0
+            var pending = false
+            var failure = ""
+            for ((index, pkg) in targets.withIndex()) {
+                if (!current()) break
                 main.post {
-                    if (version != generation || !enabled() || active.contains(pkg)) return@post
-                    if (uid == null) {
-                        notices[pkg] = UPGRADE
+                    if (current()) {
+                        message = "Updating clone ${index + 1} of ${targets.size}…"
                         publish()
-                    } else if (clone["isRunning"] == true) {
-                        open(pkg, uid, "", false)
                     }
                 }
+                val result = runCatching {
+                    val before = support(app, pkg)
+                    if (before.legacy) {
+                        pending = !ApkClonerEngine.upgradeLiveClone(app, pkg, ::current)
+                    }
+                    if (!pending) {
+                        var status = support(app, pkg)
+                        for (attempt in 1..10) {
+                            if (status.uid != null || !current()) break
+                            Thread.sleep(250)
+                            status = support(app, pkg)
+                        }
+                        check(status.uid != null) { "Recheck the installed clone." }
+                    }
+                }
+                if (pending) break
+                val error = result.exceptionOrNull()
+                if (error == null) completed++ else failure = error.message?.take(100) ?: "Update failed."
+                val status = support(app, pkg)
+                main.post {
+                    if (!current()) return@post
+                    record(pkg, status)
+                    if (error != null && status.legacy) notices[pkg] = "Retry update"
+                    publish()
+                }
+                if (error != null && failure.contains("storage", ignoreCase = true)) break
+            }
+            main.post {
+                if (!current()) return@post
+                updating = false
+                message = when {
+                    pending -> "Confirm the Android update. Return here for the next clone."
+                    failure.isNotBlank() -> "Updated $completed of ${targets.size}. $failure"
+                    else -> "Live update complete. Tap a card to open it."
+                }
+                publish()
             }
         }
     }
@@ -132,6 +265,10 @@ object LiveDashboard {
         val wasLive = selected
         selected = false
         active.clear()
+        blocked.clear()
+        legacy.clear()
+        scanning = false
+        updating = false
         notices.clear()
         message = ""
         val previous = sessions.values.toList()
@@ -141,35 +278,20 @@ object LiveDashboard {
         if (wasLive) RejoinerEngine.liveModeChanged(app, false)
     }
 
-    @Suppress("DEPRECATION")
-    private fun supportedUid(ctx: Context, pkg: String): Int? {
-        if (Build.VERSION.SDK_INT < 28) return null
-        return runCatching {
-            val pm = ctx.packageManager
-            val info = pm.getApplicationInfo(pkg, PackageManager.GET_META_DATA)
-            val meta = info.metaData ?: return null
-            if (meta.getInt("com.robloxcloner.slot_number") !in 1..LicenseManager.getMaxClonesAllowed() ||
-                meta.getInt("com.robloxcloner.live_version") != 1 ||
-                !pm.hasSigningCertificate(pkg, cloneCert, PackageManager.CERT_INPUT_RAW_X509)) return null
-            val service = pm.getServiceInfo(ComponentName(pkg, SERVICE), 0)
-            if (!service.exported || !service.enabled || service.permission != PERMISSION) return null
-            info.uid
-        }.getOrNull()
-    }
-
-    /** null delegates to the existing floating launch. Never send two simultaneous launches. */
+    /** Only delegate to floating launches outside live mode. A missing runtime needs owner action. */
     fun launch(ctx: Context, pkg: String, uri: String): Boolean? {
         val version = generation
         if (!enabled()) return null
-        val uid = supportedUid(ctx, pkg)
+        val status = support(ctx, pkg)
+        val uid = status.uid
         if (uid == null) {
             main.post {
                 if (enabled() && generation == version) {
-                    notices[pkg] = UPGRADE
+                    record(pkg, status)
                     publish()
                 }
             }
-            return null
+            return false
         }
         main.post {
             if (version == generation && enabled()) open(pkg, uid, uri, true)
@@ -194,6 +316,8 @@ object LiveDashboard {
         val session = Session(pkg, uid, texture, uri)
         sessions[pkg] = session
         active.add(pkg)
+        blocked.remove(pkg)
+        legacy.remove(pkg)
         notices.remove(pkg)
         publish()
         session.bind(launch)
@@ -213,12 +337,14 @@ object LiveDashboard {
     private fun snapshot(): Map<String, Any> {
         if (!LicenseManager.isOwnerInSession()) return mapOf("enabled" to false)
         val feeds = mutableMapOf<String, Map<String, Any>>()
-        notices.forEach { (pkg, detail) -> feeds[pkg] = mapOf("message" to detail) }
+        notices.forEach { (pkg, detail) -> feeds[pkg] = mapOf("message" to detail,
+            "blocked" to (pkg in blocked), "needsUpdate" to (pkg in legacy)) }
         sessions.forEach { (pkg, s) ->
             feeds[pkg] = mapOf("textureId" to s.texture.id(), "ready" to s.ready,
                 "width" to WIDTH, "height" to HEIGHT, "message" to s.detail)
         }
-        return mapOf("enabled" to enabled(), "feeds" to feeds, "message" to message)
+        return mapOf("enabled" to enabled(), "feeds" to feeds, "message" to message,
+            "updating" to updating, "scanning" to scanning)
     }
 
     private fun publish() {
@@ -272,7 +398,7 @@ object LiveDashboard {
 
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             if (sessions[pkg] !== this || !enabled()) return
-            if (name.packageName != pkg || supportedUid(app, pkg) != uid) {
+            if (name.packageName != pkg || support(app, pkg).uid != uid) {
                 failed("Clone changed.")
                 return
             }
