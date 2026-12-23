@@ -584,7 +584,7 @@ object DeltaKeyHelper {
         if (host.isEmpty()) return false
         if (host.contains("roblox.com") || host.contains("rbxcdn.com") ||
             host.contains("discord.gg") || host.contains("discord.com") ||
-            host.contains("relife-app.netlify.app") || host.contains("github.com")
+            host.contains("relife-app.netlify.app") || host.contains("relife-app-seven.vercel.app") || host.contains("github.com")
         ) {
             return false
         }

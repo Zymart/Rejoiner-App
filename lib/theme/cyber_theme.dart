@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-/// Unified ReLife OLED Pro design tokens (matching https://relife-app.netlify.app).
+/// Unified ReLife OLED Pro design tokens (matching https://relife-app-seven.vercel.app).
 class CyberColors {
   static const bg = Color(0xFF020408);
   static const surface = Color(0xFF0A0E15);

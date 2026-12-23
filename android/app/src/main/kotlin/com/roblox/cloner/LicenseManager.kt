@@ -26,7 +26,7 @@ object LicenseManager {
     private const val KEY_SERVER_URL = "saved_server_url"
     private const val KEY_SEEN_UPDATE_EPOCH = "seen_update_epoch"
 
-    const val DEFAULT_DASHBOARD_URL = "https://relife-app.netlify.app"
+    const val DEFAULT_DASHBOARD_URL = "https://relife-app-seven.vercel.app"
     private const val VAULT_FILENAME = ".relife_vault.json"
     private const val ROOT_VAULT_PATH = "/data/adb/.relife_vault.json"
 
@@ -90,6 +90,11 @@ object LicenseManager {
                 url = fromVault
                 prefs.edit().putString(KEY_SERVER_URL, url).apply()
             }
+        }
+        if (url.contains("relife-app.netlify.app", ignoreCase = true)) {
+            url = DEFAULT_DASHBOARD_URL
+            prefs.edit().putString(KEY_SERVER_URL, url).apply()
+            writeVaultField("serverUrl", url)
         }
         return url.ifBlank { DEFAULT_DASHBOARD_URL }
     }

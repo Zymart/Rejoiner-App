@@ -75,8 +75,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       if (!mounted || _cloning || _downloading || _loading || _live.value.updating) return;
       _refresh(runAutoPipeline: true);
     });
-    // Lightweight OTA update poll every 30s so updates appear automatically without hitting Refresh
-    _otaPollTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+    // Lightweight OTA update poll every 15m so updates appear automatically without hammering hosting quota
+    _otaPollTimer = Timer.periodic(const Duration(minutes: 15), (_) {
       _checkOtaUpdateSilently();
     });
     _rejoinerPollTimer = Timer.periodic(const Duration(seconds: 5), (_) {
@@ -2363,7 +2363,7 @@ class _LicenseGateViewState extends State<_LicenseGateView> with WidgetsBindingO
     _urlCtrl = TextEditingController(
       text: (widget.initialInfo?.serverUrl.isNotEmpty ?? false)
           ? widget.initialInfo!.serverUrl
-          : 'https://relife-app.netlify.app',
+          : 'https://relife-app-seven.vercel.app',
     );
   }
 
@@ -2456,7 +2456,7 @@ class _LicenseGateViewState extends State<_LicenseGateView> with WidgetsBindingO
 
   String _cleanBaseUrl() {
     final u = _urlCtrl.text.trim();
-    return (u.isEmpty ? 'https://relife-app.netlify.app' : u).replaceAll(RegExp(r'/+$'), '');
+    return (u.isEmpty ? 'https://relife-app-seven.vercel.app' : u).replaceAll(RegExp(r'/+$'), '');
   }
 
   Future<void> _submitEmailPassword() async {
@@ -3158,7 +3158,7 @@ class _LicenseGateViewState extends State<_LicenseGateView> with WidgetsBindingO
                     TextField(
                       controller: _urlCtrl,
                       style: const TextStyle(color: CyberColors.textPrimary, fontSize: 12, fontFamily: 'monospace'),
-                      decoration: _inputDec(label: 'RELIFE SERVER URL', hint: 'https://relife-app.netlify.app'),
+                      decoration: _inputDec(label: 'RELIFE SERVER URL', hint: 'https://relife-app-seven.vercel.app'),
                     ),
                     const SizedBox(height: 10),
                   ],
