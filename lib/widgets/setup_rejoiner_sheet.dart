@@ -1,8 +1,39 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/clone_models.dart';
+import '../services/cloner_bridge.dart';
 import '../theme/cyber_theme.dart';
 import 'cyber_chrome.dart';
+
+class BuangKeyLink extends StatelessWidget {
+  const BuangKeyLink({super.key});
+
+  static const url = 'https://ads.luarmor.net/get_key?for=Anime_Adventures_Buang_Hub-LiMMKaxChzTK';
+
+  @override
+  Widget build(BuildContext context) {
+    return OutlinedButton.icon(
+      icon: const Icon(Icons.open_in_new_rounded, size: 15),
+      label: const Text('Get Buang Key'),
+      style: OutlinedButton.styleFrom(
+        foregroundColor: CyberColors.amber,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        side: BorderSide(color: CyberColors.amber.withValues(alpha: 0.55)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+      onPressed: () async {
+        final opened = await ClonerBridge.openExternalUrl(url).catchError((_) => false);
+        if (!opened && context.mounted) {
+          await Clipboard.setData(const ClipboardData(text: url));
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Could not open a browser. Buang link copied.')),
+          );
+        }
+      },
+    );
+  }
+}
 
 class _ScriptChoice {
   final String id;
@@ -39,7 +70,7 @@ const List<_ScriptChoice> kScriptChoices = [
     name: 'Buang',
     badge: 'AUTOEXECUTE READY',
     accent: CyberColors.amber,
-    description: 'Complete the key prompt in Buang after launch.',
+    description: 'After activation, import the saved file in Configure → Buang key.',
     supportsAutoExecute: true,
     loader: 'loadstring(game:HttpGet("https://raw.githubusercontent.com/buang5516/buanghub/main/BUANGHUB.lua"))()',
   ),
@@ -794,6 +825,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                     spacing: 8,
                     runSpacing: 6,
                     children: [
+                        if (choice.id == 'buang') const BuangKeyLink(),
                         OutlinedButton.icon(
                           onPressed: () {
                             _copyToClipboard(choice.loader, '${c.label} ${choice.name} Loader');
@@ -926,6 +958,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                         spacing: 8,
                         runSpacing: 8,
                         children: [
+                          if (s.id == 'buang') const BuangKeyLink(),
                           if (s.loader.isNotEmpty)
                             OutlinedButton.icon(
                               onPressed: () {

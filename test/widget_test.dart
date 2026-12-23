@@ -49,6 +49,51 @@ void main() {
     expect(find.text(verified), findsOneWidget);
   });
 
+  testWidgets('Buang import and key link stay separate from Delta', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 850));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const channel = MethodChannel('com.roblox.cloner/engine');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final actions = <String>[];
+    String? link;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'openExternalUrl') {
+        link = call.arguments['url'] as String;
+        return true;
+      }
+      expect(call.method, 'buangKeyFile');
+      actions.add(call.arguments['action'] as String);
+      return 'File status';
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(MaterialApp(
+      theme: buildCyberTheme(),
+      home: Scaffold(body: ConfigureTab(
+        initialConfig: const RejoinerConfig(),
+        driveSourceUrl: '',
+        clones: const [],
+        onSave: (_, __) async {},
+        onSetupSaveAndStart: (_) async => fail('Should not start Rejoiner'),
+        onTestWebhook: (_) async {},
+        onApplyGrid: (_) async {},
+        onGrantPermissions: () async {},
+        onCheckUpdates: () async {},
+      )),
+    ));
+    for (final label in ['Buang key', 'Get Buang Key', 'Import key file', 'Sync now', 'Forget import']) {
+      await tester.ensureVisible(find.text(label));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+    final uri = Uri.parse(link!);
+    expect(uri.scheme, 'https');
+    expect(uri.host, 'ads.luarmor.net');
+    expect(uri.path, '/get_key');
+    expect(uri.queryParameters.keys, ['for']);
+    expect(actions, ['status', 'import', 'sync', 'forget']);
+  });
+
   test('Every script loader supports AutoExecute without a prefilled key', () {
     final loaders = kScriptChoices.where((item) => item.loader.isNotEmpty);
     expect(loaders.map((item) => item.id), containsAll(['nousigi', 'buang', 'bigfroot', 'hinahub']));
@@ -98,11 +143,13 @@ void main() {
       await tester.pumpAndSettle();
     }
     expect(find.text('✓ Buang'), findsNWidgets(2));
+    expect(find.text('Get Buang Key'), findsNWidgets(2));
     final secondNousigi = find.text('Nousigi').last;
     await tester.ensureVisible(secondNousigi);
     await tester.pumpAndSettle();
     await tester.tap(secondNousigi);
     await tester.pumpAndSettle();
+    expect(find.text('Get Buang Key'), findsOneWidget);
     await tester.tap(find.text('SAVE & START REJOIN'));
     await tester.pumpAndSettle();
     expect(saved!.scriptMode, 'different');

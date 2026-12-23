@@ -243,4 +243,43 @@ for cache in "$data_root"/*/files/gloop/external/Internals/Cache; do
     grep -Fxq keep "$cache/data"
 done
 echo 'Nine slots passed, 8 files filled on first pass and 0 rewritten on second pass.'
+
+# Explicit Buang file import is independent from Delta and fills only eligible slots.
+data_root="$fixture/buang-test/Android/data"
+buang_only=1
+license_only=0
+replace_all=0
+buang_source="$fixture/imported.json"
+buang_targets="|$one|$two|"
+printf '%s' 'synthetic-test-content' > "$buang_source"
+w1="$data_root/$one/files/gloop/external/Workspace/Buang"
+w2="$data_root/$two/files/gloop/gloop/external/workspace/Buang"
+w3="$data_root/$three/files/gloop/external/Workspace/Buang"
+name=10611639_key.json
+mkdir -p "$w1" "$w3" "$data_root/$two/files/gloop/gloop/external/Internals/Cache"
+echo original > "$w1/$name"
+sync_clone "$one" '' '' buang > "$fixture/import-log"
+sync_clone "$two" '' '' buang >> "$fixture/import-log"
+sync_clone "$three" '' '' buang >> "$fixture/import-log"
+grep -Fxq original "$w1/$name"
+test ! -e "$w2"
+test ! -e "$w3/$name"
+mkdir -p "$w2"
+sync_clone "$two" '' '' nousigi >> "$fixture/import-log"
+test ! -e "$w2/$name"
+sync_clone "$two" '' '' buang >> "$fixture/import-log"
+cmp "$buang_source" "$w2/$name"
+grep -Fxq "buang_added:$two" "$fixture/import-log"
+test ! -e "$data_root/$two/files/gloop/gloop/external/Internals/Cache/license"
+# The ordinary monitor also finds later workspaces. No import means no copy.
+buang_only=0
+w4="$data_root/$two/files/gloop/external/Workspace/Buang"
+mkdir -p "$w4"
+buang_source='' sync_family '' "$one" "$buang" buang "$two" "$buang" buang >> "$fixture/import-log"
+test ! -e "$w4/$name"
+sync_family '' "$one" "$buang" buang "$two" "$buang" buang >> "$fixture/import-log"
+cmp "$buang_source" "$w4/$name"
+grep -Fxq original "$w1/$name"
+if grep -q 'synthetic-test-content' "$fixture/import-log"; then exit 1; fi
+echo 'Buang import checks passed.'
 echo 'Clone storage checks passed.'

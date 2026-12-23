@@ -278,6 +278,10 @@ class ClonerBridge {
   static Future<bool> openExternalUrl(String url) async =>
       (await _method.invokeMethod<bool>('openExternalUrl', {'url': url.trim()})) == true;
 
+  static Future<String> buangKeyFile(String action) async =>
+      await _method.invokeMethod<String>('buangKeyFile', {'action': action}) ??
+      'Could not check the Buang file.';
+
   static Future<String> syncDeltaLicense(String key) async =>
       await _method.invokeMethod<String>('syncDeltaLicense', {'key': key.trim()}) ??
       'Could not confirm license files.';

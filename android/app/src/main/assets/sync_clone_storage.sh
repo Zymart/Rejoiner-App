@@ -51,14 +51,37 @@ sync_loader() {
 }
 
 # Some emulated volumes allow creating a file but reject temp-file renames.
-# Use exclusive creation only for a missing license, never truncate an existing one.
-create_license() {
-    local dst="$1" owner
+# Exclusive creation protects existing files from concurrent writes.
+create_private_file() {
+    local dst="$1" keyfile="$2" owner
     [ -s "$keyfile" ] && [ ! -e "$dst" ] && [ ! -L "$dst" ] || return 1
     (umask 077; set -C; cat "$keyfile" > "$dst") 2>/dev/null || return 1
     owner=$(stat -c '%u:%g' "/data/data/$pkg" 2>/dev/null) || owner=""
     if [ -n "$owner" ]; then chown "$owner" "$dst" 2>/dev/null || :; fi
     [ -s "$dst" ] && cmp "$keyfile" "$dst" >/dev/null 2>&1
+}
+
+# A user-imported file is used only in existing Buang workspaces.
+sync_buang() {
+    local dir="$1" workspace folder dst
+    [ -n "${buang_source:-}" ] && [ -f "$buang_source" ] && [ ! -L "$buang_source" ] || return 0
+    case "${buang_targets:-}" in *"|$pkg|"*) ;; *) return 0 ;; esac
+    for workspace in "$dir"/[Ww]orkspace; do
+        [ -d "$workspace" ] && [ ! -L "$workspace" ] || continue
+        for folder in "$workspace"/[Bb]uang; do
+            [ -d "$folder" ] && [ ! -L "$folder" ] || continue
+            dst="$folder/10611639_key.json"
+            if [ -L "$dst" ] || { [ -e "$dst" ] && [ ! -f "$dst" ]; }; then
+                echo "buang_error:$pkg"
+            elif [ -f "$dst" ]; then
+                echo "buang_kept:$pkg"
+            elif create_private_file "$dst" "$buang_source"; then
+                echo "buang_added:$pkg"
+            else
+                echo "buang_error:$pkg"
+            fi
+        done
+    done
 }
 
 # The host provides one group of installed, same-signer clones at a time.
@@ -120,7 +143,7 @@ sync_cache() {
         echo "missing_file:$pkg:$tag"
         return 0
     elif [ -f "$keyfile" ] && [ ! -L "$keyfile" ] && [ -s "$keyfile" ] &&
-         { replace_if_changed "$keyfile" "$dst" || create_license "$dst"; }; then
+         { replace_if_changed "$keyfile" "$dst" || create_private_file "$dst" "$keyfile"; }; then
         echo "delivered:$pkg:$tag"
         echo "verified_file:$pkg:$tag"
     else
@@ -140,6 +163,10 @@ sync_clone() {
         if [ "$layout" = gloop/gloop ] && [ -L "$base/gloop" ]; then continue; fi
         for dir in "$parent"/[Ee]xternal "$parent"/[Ee]xternals "$parent"/[Ii]nternal "$parent"/[Ii]nternals; do
             [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+            if [ "$script_id" = buang ] && [ "${license_only:-0}" != 1 ]; then
+                case "${dir##*/}" in [Ee]xternal*) sync_buang "$dir" ;; esac
+            fi
+            if [ "${buang_only:-0}" = 1 ]; then continue; fi
             # SeaPhone keeps Internals inside external, alongside Autoexecute.
             # The cache may appear before Autoexecute, or vice versa.
             case "${dir##*/}" in

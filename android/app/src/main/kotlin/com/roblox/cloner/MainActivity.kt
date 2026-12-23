@@ -19,6 +19,7 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val METHOD_CHANNEL = "com.roblox.cloner/engine"
         private const val PROGRESS_CHANNEL = "com.roblox.cloner/progress"
+        private const val REQ_BUANG_FILE = 4112
         private const val REQ_PICK_APK = 4109
         private const val REQ_DELTA_DOWNLOAD = 4110
         private const val REQ_UPDATE_PERMISSION = 4111
@@ -29,6 +30,7 @@ class MainActivity : FlutterActivity() {
     @Volatile
     private var progressSink: EventChannel.EventSink? = null
     private var pendingUpdate: Pair<java.io.File, MethodChannel.Result>? = null
+    private var pendingBuangFile: MethodChannel.Result? = null
     private var pendingPickResult: MethodChannel.Result? = null
     private var pendingDeltaDownloadResult: MethodChannel.Result? = null
 
@@ -187,10 +189,9 @@ class MainActivity : FlutterActivity() {
             "openExternalUrl" -> {
                 val url = call.argument<String>("url").orEmpty().trim()
                 if (url.startsWith("http://") || url.startsWith("https://")) {
-                    runCatching {
+                    result.success(runCatching {
                         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }
-                    result.success(true)
+                    }.isSuccess)
                 } else {
                     result.success(false)
                 }
@@ -472,6 +473,32 @@ class MainActivity : FlutterActivity() {
                 mainHandler.post { result.success(ok) }
             }
 
+            "buangKeyFile" -> {
+                val action = call.argument<String>("action").orEmpty()
+                if (!LicenseManager.isLicensedInSession()) {
+                    result.success("Verify your ReLife license first.")
+                } else if (action == "import") {
+                    if (pendingBuangFile != null) {
+                        result.success("File picker already open.")
+                        return
+                    }
+                    pendingBuangFile = result
+                    val pick = Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                    }
+                    runCatching { startActivityForResult(pick, REQ_BUANG_FILE) }.onFailure {
+                        pendingBuangFile = null
+                        result.success("No file picker available.")
+                    }
+                } else {
+                    ioExec.execute {
+                        val report = DeltaCloneStorage.buangFile(applicationContext, action)
+                        mainHandler.post { result.success(report) }
+                    }
+                }
+            }
+
             "syncDeltaLicense" -> {
                 val key = call.argument<String>("key").orEmpty().trim()
                 if (!LicenseManager.isLicensedInSession()) {
@@ -548,6 +575,22 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_BUANG_FILE) {
+            val result = pendingBuangFile ?: return
+            pendingBuangFile = null
+            val uri = data?.data
+            if (resultCode != Activity.RESULT_OK || uri == null) {
+                result.success("No file selected.")
+                return
+            }
+            ioExec.execute {
+                val report = if (LicenseManager.isLicensedInSession()) {
+                    DeltaCloneStorage.buangFile(applicationContext, "import", uri)
+                } else "Verify your ReLife license first."
+                mainHandler.post { result.success(report) }
+            }
+            return
+        }
         if (requestCode == REQ_UPDATE_PERMISSION) {
             val (apk, result) = pendingUpdate ?: return
             pendingUpdate = null

@@ -18,7 +18,8 @@ object DeltaCloneStorage {
         val keyErrors: Set<String> = emptySet(),
         val scriptErrors: Set<String> = emptySet(),
         val keyApplied: Boolean = false,
-        val licenseReport: String = ""
+        val licenseReport: String = "",
+        val buangReport: String = ""
     )
 
     private val packageName = Regex("[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+")
@@ -47,7 +48,32 @@ object DeltaCloneStorage {
     private fun stateFile(ctx: Context) = AtomicFile(File(ctx.noBackupFilesDir, "delta-delivery.json"))
 
     @Synchronized
-    fun clearKey(ctx: Context) = stateFile(ctx).delete()
+    fun clearKey(ctx: Context) {
+        stateFile(ctx).delete()
+        BuangKeyFile.clear(ctx)
+    }
+
+    @Synchronized
+    fun buangFile(ctx: Context, action: String, uri: android.net.Uri? = null): String {
+        return try {
+            when (action) {
+                "forget" -> {
+                    BuangKeyFile.clear(ctx)
+                    return "Import removed. Existing clone files were kept."
+                }
+                "import" -> BuangKeyFile.importFile(ctx, requireNotNull(uri))?.let { return it }
+                "sync", "status" -> Unit
+                else -> return "Unknown file action."
+            }
+            val active = BuangKeyFile.active(ctx) ?: return "No unexpired Buang file imported."
+            val status = "File expires ${active.second}."
+            if (action == "status") return status
+            val result = sync(ctx, buangOnly = true)
+            "$status\n${result.buangReport.ifBlank { result.warning }}"
+        } catch (_: Exception) {
+            "Could not process the Buang file."
+        }
+    }
 
     private fun save(file: AtomicFile, state: JSONObject) {
         val stream = file.startWrite()
@@ -66,7 +92,8 @@ object DeltaCloneStorage {
         installed: List<Map<String, Any?>>? = null,
         dashboardKey: String = "",
         scanLegacy: Boolean = false,
-        licenseOnly: Boolean = false
+        licenseOnly: Boolean = false,
+        buangOnly: Boolean = false
     ): Result {
         val staged = mutableListOf<File>()
         return try {
@@ -94,12 +121,13 @@ object DeltaCloneStorage {
             }
             if (!RobloxInspector.isRootAvailable()) return Result("Clone file sync requires root access.")
             val key = state.optString("key")
-            val keyPath = if (key.isEmpty()) "" else stage(key)
+            val keyPath = if (buangOnly || key.isEmpty()) "" else stage(key)
             val replaceAll = submitted.isNotEmpty() && submitted == key
 
             // Reload under the same lock so an older monitor tick cannot undo a more recent save.
             val cfg = RejoinerEngine.loadConfig(ctx)
             val shared = RejoinerEngine.CloneScript(cfg.selectedScript, cfg.scriptAutoExecute)
+            fun scriptFor(pkg: String) = if (cfg.scriptMode == "different") cfg.perCloneScripts[pkg] ?: shared else shared
             val clones = installed ?: RobloxInspector.listInstalledClones(ctx)
             val loaders = mutableMapOf<String, String>()
             val cmd = StringBuilder(ctx.assets.open("sync_clone_storage.sh").bufferedReader().use { it.readText() }
@@ -111,6 +139,21 @@ object DeltaCloneStorage {
             if (scanLegacy) {
                 cmd.appendLine("rm -f '/storage/emulated/0/Delta/Autoexecute/relife_selected_script.lua' || echo legacy_failed")
             }
+            val buang = if (licenseOnly) null else BuangKeyFile.active(ctx)
+            val targets = if (buang == null) emptyList() else clones.mapNotNull { clone ->
+                val pkg = clone["pkg"] as? String ?: return@mapNotNull null
+                if (clone["isClonedByUs"] != true || !packageName.matches(pkg)) return@mapNotNull null
+                val choice = scriptFor(pkg)
+                if (choice.autoExecute && choice.scriptId.equals("buang", true) && BuangKeyFile.isReLifeClone(ctx, pkg)) pkg else null
+            }
+            if (buangOnly && targets.isEmpty()) {
+                return Result(buangReport = "Select Buang with AutoExecute for your ReLife clones in Setup.")
+            }
+            cmd.appendLine("buang_only=${if (buangOnly) 1 else 0}")
+            if (buang != null && targets.isNotEmpty()) {
+                cmd.appendLine("buang_source='${buang.first.absolutePath}'")
+                cmd.appendLine("buang_targets='|${targets.joinToString("|")}|'")
+            }
             // Package names alone do not establish that two clones belong to the
             // same installation family. Never transfer a file between signers.
             val families = mutableListOf<MutableMap<String, String>>()
@@ -119,7 +162,11 @@ object DeltaCloneStorage {
                 if (!packageName.matches(pkg)) continue
                 val eligible = clone["isDelta"] == true || clone["isClonedByUs"] == true
                 if (licenseOnly && !eligible) continue
-                val selection = if (cfg.scriptMode == "different") cfg.perCloneScripts[pkg] ?: shared else shared
+                if (buangOnly) {
+                    if (pkg in targets) cmd.appendLine("sync_clone '$pkg' '' '' buang")
+                    continue
+                }
+                val selection = scriptFor(pkg)
                 val scriptId = selection.scriptId.lowercase()
                 val content = if (licenseOnly) null else buildScriptLua(scriptId, selection.autoExecute)
                 val loaderId = if (content == null) "" else scriptId
@@ -144,11 +191,24 @@ object DeltaCloneStorage {
 
             fun values(prefix: String) = lines.filter { it.startsWith(prefix) }
                 .map { it.removePrefix(prefix) }.toSet()
+            val buangErrors = values("buang_error:")
+            if (buangOnly) {
+                val added = values("buang_added:")
+                val kept = values("buang_kept:")
+                val waiting = targets.toSet() - added - kept - buangErrors
+                val report = buildList {
+                    if (added.isNotEmpty()) add("Copied to ${added.size} clone(s).")
+                    if (kept.isNotEmpty()) add("Existing files kept in ${kept.size} clone(s).")
+                    if (waiting.isNotEmpty()) add("Waiting for Workspace/Buang in ${waiting.size} clone(s).")
+                    if (buangErrors.isNotEmpty()) add("Write failed in ${buangErrors.size} clone(s).")
+                }.joinToString("\n")
+                return Result(buangReport = report)
+            }
             val confirmed = values("delivered:").filter { receipt.matches(it) }.toSet()
             val keyConflicts = values("key_conflict:")
             val scriptErrors = values("script_error:")
             val keyErrors = values("key_error:")
-            val errors = scriptErrors + keyErrors
+            val errors = scriptErrors + keyErrors + buangErrors
             val warning = when {
                 errors.isNotEmpty() -> "Could not update ${errors.size} clone(s). Will retry automatically."
                 "legacy_failed" in lines -> "Could not remove the previous shared loader."

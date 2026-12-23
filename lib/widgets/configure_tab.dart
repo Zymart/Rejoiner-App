@@ -106,6 +106,20 @@ class _ConfigureTabState extends State<ConfigureTab> {
     }
   }
 
+  Widget _keyButton(String label, Color accent, Widget dialog) {
+    return OutlinedButton.icon(
+      onPressed: () => showDialog<void>(context: context, builder: (_) => dialog),
+      icon: const Icon(Icons.key_rounded, size: 16),
+      label: Text(label),
+      style: OutlinedButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        foregroundColor: accent,
+        side: const BorderSide(color: CyberColors.border),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+    );
+  }
+
   String _setupSummaryText() {
     final gamePart = _cfg.gameMode == 'different'
         ? 'Per-clone games (${widget.clones.length})'
@@ -194,18 +208,12 @@ class _ConfigureTabState extends State<ConfigureTab> {
           ),
         ),
         const SizedBox(height: 10),
-        OutlinedButton.icon(
-          onPressed: () => showDialog<void>(
-            context: context,
-            builder: (_) => const _DeltaLicenseDialog(),
-          ),
-          icon: const Icon(Icons.key_rounded, size: 18),
-          label: const Text('Delta license'),
-          style: OutlinedButton.styleFrom(
-            foregroundColor: CyberColors.cyan,
-            side: const BorderSide(color: CyberColors.border),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          ),
+        Row(
+          children: [
+            Expanded(child: _keyButton('Delta license', CyberColors.cyan, const _DeltaLicenseDialog())),
+            const SizedBox(width: 8),
+            Expanded(child: _keyButton('Buang key', CyberColors.amber, const _BuangKeyDialog())),
+          ],
         ),
         const SizedBox(height: 16),
         _sectionCard(
@@ -604,6 +612,76 @@ class _DeltaLicenseDialogState extends State<_DeltaLicenseDialog> {
           onPressed: _busy ? null : _apply,
           child: Text(_busy ? 'Checking…' : 'Apply & verify'),
         ),
+      ],
+    );
+  }
+}
+
+class _BuangKeyDialog extends StatefulWidget {
+  const _BuangKeyDialog();
+
+  @override
+  State<_BuangKeyDialog> createState() => _BuangKeyDialogState();
+}
+
+class _BuangKeyDialogState extends State<_BuangKeyDialog> {
+  String _status = '';
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _run('status');
+  }
+
+  Future<void> _run(String action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    final result = await ClonerBridge.buangKeyFile(action)
+        .catchError((_) => 'Could not check the Buang file.');
+    if (!mounted) return;
+    setState(() {
+      _status = result;
+      _busy = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      scrollable: true,
+      backgroundColor: CyberColors.surface,
+      title: const Text('Buang key'),
+      content: SizedBox(
+        width: 390,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Use the key in Buang first. Then select the file Buang saved.'),
+            const SizedBox(height: 8),
+            const Text('Workspace/Buang/10611639_key.json',
+                style: TextStyle(color: CyberColors.amber, fontSize: 12)),
+            const SizedBox(height: 12),
+            const Text('ReLife keeps a private copy on this phone and fills missing files for Buang AutoExecute clones. Requires root.'),
+            const SizedBox(height: 12),
+            const BuangKeyLink(),
+            FilledButton.icon(
+              onPressed: _busy ? null : () => _run('import'),
+              icon: const Icon(Icons.file_open_outlined, size: 17),
+              label: const Text('Import key file'),
+            ),
+            const SizedBox(height: 8),
+            if (_busy)
+              const LinearProgressIndicator()
+            else
+              Text(_status, style: const TextStyle(fontSize: 13, height: 1.4)),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: _busy ? null : () => _run('forget'), child: const Text('Forget import')),
+        TextButton(onPressed: _busy ? null : () => _run('sync'), child: const Text('Sync now')),
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close')),
       ],
     );
   }
