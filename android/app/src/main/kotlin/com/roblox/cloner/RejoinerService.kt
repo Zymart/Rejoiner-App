@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -100,6 +101,13 @@ class RejoinerService : Service() {
                 RejoinerEngine.start(this, skipPurge = true, restoreFromSaved = true)
                 return START_STICKY
             }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            RejoinerEngine.onLandscapeDetected(this)
         }
     }
 

@@ -32,17 +32,12 @@ public class CloneGridTest {
     }
 
     public static void main(String[] args) {
-        check(CloneGrid.portraitRotation(720, 1280, 0) == 0);
-        check(CloneGrid.portraitRotation(1280, 720, 1) == 0);
-        check(CloneGrid.portraitRotation(1280, 720, 3) == 0);
-        check(CloneGrid.portraitRotation(1920, 1080, 0) == 1);
-        check(CloneGrid.portraitRotation(1080, 1920, 3) == 3);
         screen(720, 1280, 1f);
         screen(720, 1280, 2f);
         screen(1080, 1920, 1.5f);
         screen(1080, 2400, 3f);
         screen(540, 960, 1.5f);
         screen(1280, 720, 1f);
-        System.out.println("Rotation and bounds checks passed for 1 to 9 clones.");
+        System.out.println("Window bounds checks passed for 1 to 9 clones.");
     }
 }

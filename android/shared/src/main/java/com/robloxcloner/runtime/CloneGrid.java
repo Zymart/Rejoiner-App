@@ -4,12 +4,6 @@ package com.robloxcloner.runtime;
 public final class CloneGrid {
     private CloneGrid() {}
 
-    public static int portraitRotation(int width, int height, int rotation) {
-        // Rotation zero can be landscape on a tablet. Preserve a live portrait orientation.
-        if (width <= height) return rotation;
-        return (rotation % 2 == 0) ? 1 : 0;
-    }
-
     public static int header(float density) {
         return Math.max(26, Math.round(32f * density));
     }

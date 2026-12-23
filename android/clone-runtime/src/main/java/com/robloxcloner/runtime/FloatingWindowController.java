@@ -5,6 +5,7 @@ import android.app.Application;
 import android.content.ComponentCallbacks;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -1056,6 +1057,14 @@ public final class FloatingWindowController implements Application.ActivityLifec
     public void onActivityResumed(Activity activity) {
         if (!CloneBootstrapProvider.floatingEnabled) return;
         mainHandler.removeCallbacks(hideOverlaysRunnable);
+        // Some games set their own orientation after reading the manifest.
+        try {
+            if (activity.getRequestedOrientation() != ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
+                activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            }
+        } catch (IllegalStateException ignored) {
+            // Some Android versions disallow orientation changes on translucent activities.
+        }
         resumedCount++;
         activeActivity = activity;
         isMinimized = false;

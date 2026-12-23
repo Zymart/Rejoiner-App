@@ -198,12 +198,12 @@ object AxmlBinaryEditor {
                         }
                         "activity" -> {
                             if (cfg.floatingEnabled) {
-                                // Floating activities follow user rotation instead of forcing landscape.
+                                // Keep floating clones in portrait even when the device previously used landscape.
                                 val orientAttr = ev.attrs.firstOrNull { it.name == "screenOrientation" && it.ns == ANDROID_NS }
                                 if (orientAttr != null && orientAttr.valueType == TYPE_INT_DEC &&
-                                    orientAttr.intData in setOf(0, 6, 8, 11)
+                                    orientAttr.intData in setOf(0, 2, 6, 8, 11)
                                 ) {
-                                    orientAttr.intData = 2 // SCREEN_ORIENTATION_USER
+                                    orientAttr.intData = 1 // SCREEN_ORIENTATION_PORTRAIT
                                 }
                             }
                             patchedEvents.add(ev)
