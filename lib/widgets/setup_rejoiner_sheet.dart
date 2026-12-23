@@ -862,13 +862,16 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                   Row(
                     children: [
                       Expanded(
-                        child: SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          dense: true,
-                          activeColor: choice.accent,
-                          title: Text('${choice.name} AutoExecute', style: const TextStyle(fontSize: 12)),
-                          value: scripts[choice.id] == true,
-                          onChanged: (v) => setState(() => scripts[choice.id] = v),
+                        child: Material(
+                          type: MaterialType.transparency,
+                          child: SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            dense: true,
+                            activeColor: choice.accent,
+                            title: Text('${choice.name} AutoExecute', style: const TextStyle(fontSize: 12)),
+                            value: scripts[choice.id] == true,
+                            onChanged: (v) => setState(() => scripts[choice.id] = v),
+                          ),
                         ),
                       ),
                       IconButton(
