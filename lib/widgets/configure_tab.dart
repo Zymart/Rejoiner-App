@@ -477,13 +477,16 @@ class _ConfigureTabState extends State<ConfigureTab> {
     required bool value,
     required ValueChanged<bool> onChanged,
   }) {
-    return SwitchListTile(
-      contentPadding: EdgeInsets.zero,
-      activeColor: CyberColors.cyan,
-      title: Text(title, style: const TextStyle(color: CyberColors.textPrimary, fontSize: 13.5, fontWeight: FontWeight.w700)),
-      subtitle: Text(subtitle, style: const TextStyle(color: CyberColors.textSecondary, fontSize: 11.5)),
-      value: value,
-      onChanged: onChanged,
+    return Material(
+      type: MaterialType.transparency,
+      child: SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        activeColor: CyberColors.cyan,
+        title: Text(title, style: const TextStyle(color: CyberColors.textPrimary, fontSize: 13.5, fontWeight: FontWeight.w700)),
+        subtitle: Text(subtitle, style: const TextStyle(color: CyberColors.textSecondary, fontSize: 11.5)),
+        value: value,
+        onChanged: onChanged,
+      ),
     );
   }
 
