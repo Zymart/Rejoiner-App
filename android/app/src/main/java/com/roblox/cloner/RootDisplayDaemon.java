@@ -64,6 +64,7 @@ public final class RootDisplayDaemon {
         final int displayId;
         int width;
         int height;
+        boolean autoLandscapeRequested = false;
         Surface surface;
         Messenger replyTo;
         long downTime = 0L;
@@ -149,20 +150,12 @@ public final class RootDisplayDaemon {
                 if (d == null) continue;
                 int rot = d.getRotation();
                 // If a portrait VirtualDisplay gets rotated 90/270 by Roblox entering a landscape game,
-                // automatically resize it to upright 16:9 landscape (1066x600@133dpi = 720dp) so it's never sideways!
-                if (e.width < e.height && (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270)) {
-                    int newW = 1066;
-                    int newH = 600;
-                    int newDpi = 133;
-                    try {
-                        e.vd.resize(newW, newH, newDpi);
-                        e.width = newW;
-                        e.height = newH;
-                        System.err.println(TAG + " auto-rotated " + e.pkg + " to upright landscape " + newW + "x" + newH);
-                        sendResized(e.replyTo, e.pkg, e.displayId, newW, newH, newDpi);
-                    } catch (Throwable t) {
-                        System.err.println(TAG + " auto-resize failed: " + t);
-                    }
+                // ask ReLife to resize its Flutter SurfaceProducer first and send back the fresh 1066x600 Surface!
+                if (e.width < e.height && !e.autoLandscapeRequested &&
+                        (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270)) {
+                    e.autoLandscapeRequested = true;
+                    System.err.println(TAG + " requesting upright landscape resize for " + e.pkg);
+                    sendResized(e.replyTo, e.pkg, e.displayId, 1066, 600, 133);
                 }
             }
         } catch (Throwable ignored) {
@@ -650,17 +643,31 @@ public final class RootDisplayDaemon {
         }
     }
 
+    @SuppressWarnings("deprecation")
     private void resizeDisplay(String pkg, Bundle b) {
         Entry e = entries.get(pkg);
         if (e == null || e.vd == null) return;
         int w = Math.max(320, b.getInt("width", e.width));
         int h = Math.max(320, b.getInt("height", e.height));
-        int dpi = Math.max(80, Math.min(480, b.getInt("dpi", 213)));
+        int dpi = Math.max(80, Math.min(480, b.getInt("dpi", 200)));
+        Surface newSurface = b.getParcelable("surface");
         try {
+            // Detach -> resize -> re-attach fresh Surface so BufferQueue matches new (w, h) with ZERO stretching!
+            e.vd.setSurface(null);
             e.vd.resize(w, h, dpi);
             e.width = w;
             e.height = h;
-            System.err.println(TAG + " resized " + pkg + " -> " + w + "x" + h + "@" + dpi);
+            e.autoLandscapeRequested = (w > h);
+            if (newSurface != null && newSurface.isValid()) {
+                e.vd.setSurface(newSurface);
+                if (e.surface != null && e.surface != newSurface) {
+                    try { e.surface.release(); } catch (Throwable ignored) {}
+                }
+                e.surface = newSurface;
+            } else if (e.surface != null && e.surface.isValid()) {
+                e.vd.setSurface(e.surface);
+            }
+            System.err.println(TAG + " resized+reattached " + pkg + " -> " + w + "x" + h + "@" + dpi);
         } catch (Throwable t) {
             System.err.println(TAG + " resize failed: " + t);
         }

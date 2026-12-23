@@ -194,7 +194,7 @@ object RootDisplayClient {
         runCatching { target.send(msg) }
     }
 
-    fun resize(pkg: String, width: Int, height: Int, dpi: Int) {
+    fun resize(pkg: String, width: Int, height: Int, dpi: Int, surface: Surface? = null) {
         val target = daemon ?: return
         if (!displayIds.containsKey(pkg)) return
         val msg = Message.obtain(null, RootDisplayDaemon.CMD_RESIZE).apply {
@@ -203,6 +203,7 @@ object RootDisplayClient {
                 putInt("width", width)
                 putInt("height", height)
                 putInt("dpi", dpi)
+                if (surface != null) putParcelable("surface", surface)
             }
         }
         runCatching { target.send(msg) }

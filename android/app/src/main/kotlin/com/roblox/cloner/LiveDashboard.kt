@@ -745,16 +745,7 @@ object LiveDashboard {
 
         fun onRootResized(displayId: Int, w: Int, h: Int, newDpi: Int) {
             if (sessions[pkg] !== this || released) return
-            width = w
-            height = h
-            dpi = newDpi
-            runCatching { texture.setSize(w, h) }
-            if (displayId > 0) {
-                worker.execute {
-                    RobloxInspector.execRoot("wm density $newDpi -d $displayId >/dev/null 2>&1", timeoutSec = 4L)
-                }
-            }
-            publish()
+            resizeDisplay(w, h, newDpi)
         }
 
         fun resizeDisplay(w: Int, h: Int, newDpi: Int) {
@@ -762,8 +753,11 @@ object LiveDashboard {
             width = w
             height = h
             dpi = newDpi
-            runCatching { texture.setSize(w, h) }
-            RootDisplayClient.resize(pkg, w, h, newDpi)
+            val freshSurface = runCatching {
+                texture.setSize(w, h)
+                texture.surface
+            }.getOrNull()
+            RootDisplayClient.resize(pkg, w, h, newDpi, freshSurface)
             val dId = RootDisplayClient.displayIds[pkg]
             if (dId != null && dId > 0) {
                 worker.execute {
