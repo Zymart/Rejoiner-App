@@ -66,6 +66,16 @@ jobs:
       - name: Build Release APK
         run: flutter build apk --release
 
+      - name: Verify ReLife update compatibility before publication
+        run: |
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          jar=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner.jar | sort -V | tail -1)
+          java -jar "$jar" verify --print-certs-pem "$apk" > build/release.pem
+          openssl x509 -in build/release.pem -outform DER -out build/release.der
+          echo '3be9f30a8efd6fde29e80ba6d3e1897bd454aa22601501d5016af65c42a4da36  build/release.der' | sha256sum -c -
+          javac -cp "$jar" -d build/update-test android/app/src/main/java/com/roblox/cloner/ReLifeApkSigners.java test/ReLifeApkSignersTest.java
+          java -cp "build/update-test:$jar" ReLifeApkSignersTest "$apk" "$apk" build/release.der
+
       - name: Stage Named Release APK
         run: cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/DeltaCloner.apk
 

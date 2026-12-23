@@ -841,8 +841,10 @@ object LicenseManager {
         if (Build.VERSION.SDK_INT >= 28) longVersionCode else versionCode.toLong()
 
     @Suppress("DEPRECATION")
-    private fun android.content.pm.PackageInfo.signers() =
-        (if (Build.VERSION.SDK_INT >= 28) signingInfo?.apkContentsSigners else signatures)?.toSet().orEmpty()
+    private fun android.content.pm.PackageInfo.signers(): Array<ByteArray>? = runCatching {
+        (if (Build.VERSION.SDK_INT >= 28) signingInfo?.apkContentsSigners else signatures)
+            ?.map { it.toByteArray() }?.toTypedArray()
+    }.getOrNull()
 
     // An install request can be cancelled, rejected or interrupted. Confirm the
     // installed build on the replacement broadcast or the next app verification.
@@ -868,7 +870,8 @@ object LicenseManager {
         val sources = listOf(primary, github).filter { it.isNotBlank() }.distinct()
         val pm = ctx.packageManager
         val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
-        val installed = pm.getPackageInfo(ctx.packageName, flags)
+        val installed = runCatching { pm.getPackageInfo(ctx.packageName, flags) }
+            .getOrElse { pm.getPackageInfo(ctx.packageName, 0) }
         val target = activeSession?.latestAppVersion.orEmpty()
         val minVersion = activeSession?.minAppVersion.orEmpty()
         var failure = "ReLife download failed."
@@ -881,6 +884,7 @@ object LicenseManager {
             }
             val apk = File(dl.apkPath)
             val info = runCatching { pm.getPackageArchiveInfo(apk.absolutePath, flags) }.getOrNull()
+                ?: runCatching { pm.getPackageArchiveInfo(apk.absolutePath, 0) }.getOrNull()
             if (info == null) {
                 failure = "Android could not read the downloaded APK. Check the update link."
                 apk.delete()
@@ -891,8 +895,11 @@ object LicenseManager {
                 it.isNotBlank() && DeltaUpdateDetector.compareVersions(candidate, it) < 0
             }
             val problem = ReLifeUpdate.check(ctx.packageName, info.packageName,
-                installed.signers().isNotEmpty() && installed.signers() == info.signers(),
-                installed.buildCode(), info.buildCode(), behind)
+                installed.buildCode(), info.buildCode(), behind).ifEmpty {
+                onProgress(92, "Verifying ReLife signing certificates...")
+                ReLifeApkSigners.check(installed.signers(), File(ctx.applicationInfo.sourceDir),
+                    info.signers(), apk, Build.VERSION.SDK_INT)
+            }
             if (problem.isNotEmpty()) {
                 failure = problem
                 apk.delete()

@@ -16,11 +16,10 @@ public class ReLifeUpdateTest {
         check(ReLifeUpdate.downloadLink("<a id='downloadButton' href='http://mediafire.com/x'>") == null);
         check(ReLifeUpdate.downloadLink("<html>unavailable</html>") == null);
         String pkg = "com.roblox.cloner";
-        check(ReLifeUpdate.check(pkg, pkg, true, 67, 69, false).isEmpty());
-        check(!ReLifeUpdate.check(pkg, "another.app", true, 67, 69, false).isEmpty());
-        check(!ReLifeUpdate.check(pkg, pkg, false, 67, 69, false).isEmpty());
-        check(!ReLifeUpdate.check(pkg, pkg, true, 67, 66, false).isEmpty());
-        check(!ReLifeUpdate.check(pkg, pkg, true, 67, 68, true).isEmpty());
+        check(ReLifeUpdate.check(pkg, pkg, 67, 69, false).isEmpty());
+        check(!ReLifeUpdate.check(pkg, "another.app", 67, 69, false).isEmpty());
+        check(!ReLifeUpdate.check(pkg, pkg, 67, 66, false).isEmpty());
+        check(!ReLifeUpdate.check(pkg, pkg, 67, 68, true).isEmpty());
         System.out.println("MediaFire and ReLife update preflight tests passed.");
     }
 }

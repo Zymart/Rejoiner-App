@@ -36,10 +36,9 @@ public final class ReLifeUpdate {
         return null;
     }
 
-    public static String check(String expected, String actual, boolean sameSigner,
+    public static String check(String expected, String actual,
                                long installed, long candidate, boolean behindTarget) {
         if (!expected.equals(actual)) return "The download is not a ReLife APK.";
-        if (!sameSigner) return "This APK has a different signing certificate. Use an update signed like your installed ReLife.";
         if (candidate < installed) return "The downloaded APK is older than the installed ReLife.";
         if (behindTarget) return "The APK is behind the announced ReLife version. Try again after publication.";
         return "";
