@@ -654,6 +654,9 @@ object RejoinerEngine {
             if (!running.get() || paused.get()) return
         }
 
+        // Lightweight background check for non-forced ReLife updates (shows side pill even when UI is closed)
+        runCatching { UpdateOverlayController.checkInBackgroundIfDue(ctx) }
+
         // Detect newly written Delta crash logs (`/storage/emulated/0/Delta/Crashes/Crash-*.txt`)
         val newCrashes = runCatching { DeltaCrashWatcher.pollNewCrashes() }.getOrDefault(emptyList())
         for (crash in newCrashes) {

@@ -114,9 +114,10 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         unawaited(_live.setOwner(lic.valid && lic.isOwner));
         setState(() => _license = lic);
       }
-      // Begin the update once per release or changed source URL.
+      // Auto-update ONLY when Force Update is enabled on the website!
+      // Non-forced updates show a side notification pill + system notification instead.
       if (lic.valid &&
-          (lic.hasAppUpdate || lic.forceUpdateRequired) &&
+          lic.forceUpdateRequired &&
           !_downloading &&
           !_cloning &&
           (lic.updateEpoch != _autoSelfUpdateTriggeredEpoch ||
@@ -125,7 +126,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         _autoSelfUpdateTriggeredEpoch = lic.updateEpoch;
         _autoSelfUpdateTriggeredVer = lic.latestAppVersion;
         _autoSelfUpdateTriggeredUrl = lic.clonerApkUrl;
-        _snack('Downloading the ReLife update…');
+        _snack('Downloading required ReLife update…');
         unawaited(_runSelfUpdate());
       }
     } catch (_) {
@@ -326,8 +327,9 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         _rejoinerStatus = results[4] as RejoinerStatusInfo;
         _loading = false;
       });
-      // Android may require user confirmation on unrooted devices.
-      if ((lic.hasAppUpdate || lic.forceUpdateRequired) &&
+      // Auto-update ONLY when Force Update is enabled on the website.
+      // Non-forced updates show a side notification pill + in-app update banner instead.
+      if (lic.forceUpdateRequired &&
           !_downloading &&
           !_cloning &&
           (lic.updateEpoch != _autoSelfUpdateTriggeredEpoch ||
@@ -336,7 +338,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         _autoSelfUpdateTriggeredEpoch = lic.updateEpoch;
         _autoSelfUpdateTriggeredVer = lic.latestAppVersion;
         _autoSelfUpdateTriggeredUrl = lic.clonerApkUrl;
-        _snack('Downloading the ReLife update…');
+        _snack('Downloading required ReLife update…');
         unawaited(_runSelfUpdate());
         return;
       }

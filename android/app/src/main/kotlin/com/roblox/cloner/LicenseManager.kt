@@ -766,6 +766,11 @@ object LicenseManager {
             if (isDowngrade && remoteEpoch > seenEpoch) {
                 prefs.edit().putInt(KEY_SEEN_UPDATE_EPOCH, remoteEpoch).apply()
             }
+            if (hasAppUpdate && !forceUpdateRequired) {
+                UpdateOverlayController.show(ctx, latestAppVer, notes, remoteEpoch)
+            } else {
+                UpdateOverlayController.hide(ctx)
+            }
 
             val ownerAppCfg = json.optJSONObject("ownerAppConfig")
             val isOwnerFlag = json.optBoolean("isOwner", false) || tier.equals("owner", ignoreCase = true)
