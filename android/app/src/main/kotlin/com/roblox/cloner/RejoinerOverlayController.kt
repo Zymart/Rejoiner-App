@@ -174,8 +174,9 @@ object RejoinerOverlayController {
             val m = RobloxInspector.getRealScreenMetrics(ctx)
             val estW = dp(118f)
             val estH = dp(60f)
-            x = ((m.width - estW) / 2).coerceAtLeast(8)
-            y = ((m.height - estH) / 2).coerceAtLeast(m.statusBarH + 8)
+            // Keep the center of the game stack clear.
+            x = (m.width - estW - dp(8f)).coerceAtLeast(0)
+            y = (m.height - m.navBarH - estH - dp(8f)).coerceAtLeast(m.statusBarH)
         }
 
         // Allow dragging the mini control pill anywhere over the Roblox grid

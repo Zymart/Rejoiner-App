@@ -506,13 +506,16 @@ object RobloxInspector {
         return ScreenMetrics(liveW, liveH, density, dm.densityDpi, statusBarH, navBarH)
     }
 
-    fun computeSlotBounds(m: ScreenMetrics, slotIndex: Int, totalSlots: Int): Rect {
-        val margin = max(4, (4f * m.density).roundToInt())
-        val tile = CloneGrid.tile(
-            m.height > m.width, margin, m.statusBarH + margin, m.width - margin,
-            m.height - m.navBarH - max(4, (6f * m.density).roundToInt()),
-            m.density, slotIndex, totalSlots
-        )
+    fun computeSlotBounds(m: ScreenMetrics, slotIndex: Int, totalSlots: Int, columns: Int = 0): Rect {
+        val density = CloneGrid.layoutDensity(m.width, m.height, m.density)
+        val margin = max(4, (4f * density).roundToInt())
+        val top = m.statusBarH + margin
+        val bottom = m.height - m.navBarH - max(4, (6f * density).roundToInt())
+        val tile = if (columns > 0) {
+            CloneGrid.arrange(margin, top, m.width - margin, bottom, density, slotIndex, totalSlots, columns)
+        } else {
+            CloneGrid.tile(m.height >= m.width, margin, top, m.width - margin, bottom, density, slotIndex, totalSlots)
+        }
         return Rect(tile.left, tile.top, tile.right, tile.bottom)
     }
 
@@ -559,22 +562,23 @@ $sizeLines
 
     fun applyGridPresetAndArrange(ctx: Context, pkgs: List<String>, preset: String): Int {
         if (pkgs.isEmpty()) return 0
-        val sorted = pkgs.sorted()
+        // Flutter supplies the installed slot order. Package suffixes are not sequential.
+        val sorted = pkgs.distinct()
         val m = getRealScreenMetrics(ctx)
-        val total = when (preset) {
-            "1x1" -> 1
+        val columns = when (preset) {
+            "2x2" -> 2
+            "3x2" -> 3
+            else -> 1
+        }
+        val total = max(sorted.size, when (preset) {
             "1x2" -> 2
             "2x2" -> 4
             "3x2" -> 6
-            else -> sorted.size.coerceAtLeast(1)
-        }
+            else -> 1
+        })
         var applied = 0
         sorted.forEachIndexed { idx, pkg ->
-            val rect = if (preset == "1x1") {
-                computeSlotBounds(m, 0, 1)
-            } else {
-                computeSlotBounds(m, idx, total)
-            }
+            val rect = computeSlotBounds(m, idx, total, columns)
             if (isRootAvailable()) {
                 execRoot("am force-stop '$pkg' >/dev/null 2>&1")
                 writeCloneFloatingBounds(pkg, rect, m.width, m.height)

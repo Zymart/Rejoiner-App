@@ -103,7 +103,7 @@ public final class FloatingWindowController implements Application.ActivityLifec
                 @Override
                 public void run() {
                     if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-                        requestPortrait(activeActivity);
+                        followHostOrientation(activeActivity);
                     }
                     boolean changed = refreshLiveScreenSize();
                     if (changed) {
@@ -128,7 +128,8 @@ public final class FloatingWindowController implements Application.ActivityLifec
 
     private FloatingWindowController(Application app) {
         this.app = app;
-        this.density = app.getResources().getDisplayMetrics().density;
+        android.util.DisplayMetrics real = app.getResources().getDisplayMetrics();
+        this.density = CloneGrid.layoutDensity(real.widthPixels, real.heightPixels, real.density);
         this.headerHeightPx = CloneGrid.header(density);
         this.wm = (WindowManager) app.getSystemService(Context.WINDOW_SERVICE);
         this.statusBarH = readStatusBarHeight();
@@ -204,7 +205,7 @@ public final class FloatingWindowController implements Application.ActivityLifec
         this.insetLeft = Math.max(0, Math.min(left, this.screenW / 8));
         this.insetRight = Math.max(0, Math.min(right, this.screenW / 8));
 
-        // Locked display density can make a five-row portrait grid shorter than the
+        // A nine-window stack can make a game surface shorter than the
         // normal resize minimum. Keep room for all nine supported slots.
         CloneGrid.Tile smallest = gridTile(0, 9);
         minWinW = Math.min(smallest.right - smallest.left, Math.max(180, Math.round(160f * density)));
@@ -278,11 +279,8 @@ public final class FloatingWindowController implements Application.ActivityLifec
             int b = p.getInt("app_cloner_current_window_bottom", screenH - navBarH - 8);
             int w = r - l;
             int h = b - t;
-            // Always reject stale skinny/portrait-shaped tiles on a landscape screen (even if savedW > 0!)
-            int availW = Math.max(minWinW, usableRight() - usableLeft());
-            boolean isBadAspect = (screenW >= screenH && CloneBootstrapProvider.tileTotal >= 2
-                    && (h > w * 1.15f || (CloneBootstrapProvider.tileTotal <= 4 && w < availW * 0.30f)));
-            if (!isBadAspect && w >= minWinW && h >= minWinH) {
+            // Discard old portrait windows saved before the landscape stack.
+            if (w > h && w >= minWinW && h >= minWinH) {
                 currentRect = clampRect(new Rect(l, t, r, b));
             }
         }
@@ -295,7 +293,7 @@ public final class FloatingWindowController implements Application.ActivityLifec
             int t = p.getInt("app_cloner_original_window_top", currentRect.top);
             int r = p.getInt("app_cloner_original_window_right", currentRect.right);
             int b = p.getInt("app_cloner_original_window_bottom", currentRect.bottom);
-            if ((r - l) >= minWinW && (b - t) >= minWinH) {
+            if (r - l > b - t && (r - l) >= minWinW && (b - t) >= minWinH) {
                 originalRect = clampRect(new Rect(l, t, r, b));
             }
         }
@@ -322,14 +320,11 @@ public final class FloatingWindowController implements Application.ActivityLifec
         int b = p.getInt("app_cloner_current_window_bottom", currentRect.bottom);
         int w = r - l;
         int h = b - t;
-        int availW = Math.max(minWinW, usableRight() - usableLeft());
-        boolean isBadAspect = (screenW >= screenH && CloneBootstrapProvider.tileTotal >= 2
-                && (h > w * 1.15f || (CloneBootstrapProvider.tileTotal <= 4 && w < availW * 0.30f)));
-        if (isBadAspect) {
+        if (w <= h || w < minWinW || h < minWinH) {
             currentRect = computeDefaultFloatingTile();
             originalRect = new Rect(currentRect);
             saveBoundsToPrefs(currentRect, originalRect);
-        } else if (w >= minWinW && h >= minWinH) {
+        } else {
             currentRect = clampRect(new Rect(l, t, r, b));
         }
     }
@@ -351,11 +346,10 @@ public final class FloatingWindowController implements Application.ActivityLifec
     }
 
     private Rect computeMaximizedRect() {
-        int l = insetLeft;
-        int r = Math.max(l + minWinW, screenW - insetRight);
-        int t = statusBarH + headerHeightPx;
-        int b = Math.max(t + minWinH, screenH - navBarH);
-        return new Rect(l, t, r, b);
+        CloneGrid.Tile tile = gridTile(0, 1);
+        int top = usableTop() + headerHeightPx;
+        int offset = Math.max(0, (usableBottom() - top - (tile.bottom - tile.top)) / 2);
+        return new Rect(tile.left, tile.top + offset, tile.right, tile.bottom + offset);
     }
 
     private CloneGrid.Tile gridTile(int index, int count) {
@@ -408,55 +402,46 @@ public final class FloatingWindowController implements Application.ActivityLifec
         return Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(app);
     }
 
-    private int initialSysDpi = 0;
-
-    private void applyVirtual720DpIfNeeded(final Activity act) {
-        if (act == null || screenW <= 0 || screenH <= 0) return;
-        try {
-            int shortPx = Math.min(screenW, screenH);
-            if (initialSysDpi <= 0) {
-                initialSysDpi = app.getResources().getDisplayMetrics().densityDpi;
-            }
-            if (initialSysDpi <= 0) return;
-            float curSwDp = (shortPx * 160f) / initialSysDpi;
-            // Only activate when the device locks Smallest Width under 650dp (e.g. Seaphone 411dp)
-            if (curSwDp >= 650f) return;
-
-            int targetDpi = Math.max(120, Math.min(640, Math.round((shortPx * 160f) / 720f)));
-            float targetDensity = targetDpi / 160f;
-            int wDp = Math.max(320, Math.round(screenW / targetDensity));
-            int hDp = Math.max(320, Math.round(screenH / targetDensity));
-
-            // Update BOTH Activity and Application resources (Roblox native UI reads Application DisplayMetrics!)
-            android.content.res.Resources[] targets = new android.content.res.Resources[]{
-                    act.getResources(),
-                    app.getResources()
-            };
-            for (android.content.res.Resources res : targets) {
-                if (res == null) continue;
-                android.util.DisplayMetrics dm = res.getDisplayMetrics();
-                Configuration cfg = res.getConfiguration();
-                if (dm.densityDpi == targetDpi && cfg.smallestScreenWidthDp == 720) continue;
-                float fontScale = cfg.fontScale > 0f ? cfg.fontScale : 1f;
-                dm.density = targetDensity;
-                dm.scaledDensity = targetDensity * fontScale;
-                dm.densityDpi = targetDpi;
-                cfg.densityDpi = targetDpi;
-                cfg.smallestScreenWidthDp = 720;
-                cfg.screenWidthDp = wDp;
-                cfg.screenHeightDp = hDp;
-                res.updateConfiguration(cfg, dm);
-            }
-        } catch (Throwable ignored) {
+    // Only the clone's resources see the wide viewport. WindowManager still supplies
+    // the physical phone dimensions for positioning, dragging and touch coordinates.
+    @SuppressWarnings("deprecation")
+    private void applyGameViewport(Activity activity) {
+        int w = currentRect.width();
+        int h = currentRect.height();
+        if (w <= h || h <= 0) return;
+        int dpi = Math.max(120, Math.min(640, Math.round(160f * density)));
+        float scale = dpi / 160f;
+        int widthDp = Math.max(1, Math.round(w / scale));
+        int heightDp = Math.max(1, Math.round(h / scale));
+        for (android.content.res.Resources res : new android.content.res.Resources[]{
+                activity.getResources(), app.getResources()}) {
+            Configuration old = res.getConfiguration();
+            if (old.orientation == Configuration.ORIENTATION_LANDSCAPE
+                    && old.screenWidthDp == widthDp && old.screenHeightDp == heightDp
+                    && old.densityDpi == dpi) continue;
+            Configuration game = new Configuration(old);
+            game.orientation = Configuration.ORIENTATION_LANDSCAPE;
+            game.screenWidthDp = widthDp;
+            game.screenHeightDp = heightDp;
+            game.smallestScreenWidthDp = heightDp;
+            game.densityDpi = dpi;
+            android.util.DisplayMetrics metrics = new android.util.DisplayMetrics();
+            metrics.setTo(res.getDisplayMetrics());
+            metrics.widthPixels = w;
+            metrics.heightPixels = h;
+            metrics.density = scale;
+            metrics.scaledDensity = scale * game.fontScale;
+            metrics.densityDpi = dpi;
+            res.updateConfiguration(game, metrics);
         }
     }
 
-    private void requestPortrait(Activity activity) {
+    private void followHostOrientation(Activity activity) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
-        // Some games set their own orientation after reading the manifest.
         try {
-            if (activity.getRequestedOrientation() != ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
-                activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            // Do not ask Android to turn the whole phone to match the game surface.
+            if (activity.getRequestedOrientation() != ActivityInfo.SCREEN_ORIENTATION_BEHIND) {
+                activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_BEHIND);
             }
         } catch (IllegalStateException ignored) {
             // Some Android versions disallow orientation changes on translucent activities.
@@ -467,10 +452,15 @@ public final class FloatingWindowController implements Application.ActivityLifec
         if (act == null || !CloneBootstrapProvider.floatingEnabled || isApplyingWindow) return;
         isApplyingWindow = true;
         try {
-            if (act == activeActivity && !isMinimized) requestPortrait(act);
+            if (act == activeActivity && !isMinimized) followHostOrientation(act);
             refreshLiveScreenSize();
-            applyVirtual720DpIfNeeded(act);
             currentRect = clampRect(currentRect);
+            try {
+                applyGameViewport(act);
+            } catch (RuntimeException e) {
+                // Still size the actual surface when a ROM rejects resource overrides.
+                Log.w(TAG, "Could not update game viewport", e);
+            }
 
             final Window win = act.getWindow();
             if (win == null) return;
@@ -628,7 +618,7 @@ public final class FloatingWindowController implements Application.ActivityLifec
         LinearLayout.LayoutParams handleLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
         bar.addView(dragHandle, handleLp);
 
-        int btnSize = Math.max(26, Math.round(headerHeightPx * 0.84f));
+        int btnSize = Math.max(18, Math.round(headerHeightPx * 0.90f));
 
         // Minimize Button [−]
         TextView minBtn = makeBarButton("−", 0xFFCBD5E1, btnSize);
@@ -785,8 +775,13 @@ public final class FloatingWindowController implements Application.ActivityLifec
                         lastDragMs = System.currentTimeMillis();
                         int maxW = Math.max(minWinW, usableRight() - startL);
                         int maxH = Math.max(minWinH, usableBottom() - startT);
-                        int newW = Math.max(minWinW, Math.min(maxW, startW + Math.round(ev.getRawX() - downX)));
-                        int newH = Math.max(minWinH, Math.min(maxH, startH + Math.round(ev.getRawY() - downY)));
+                        int dx = Math.round(ev.getRawX() - downX);
+                        int dy = Math.round(ev.getRawY() - downY);
+                        int requested = Math.abs(dx) >= Math.abs(dy)
+                                ? startW + dx : Math.round((startH + dy) * 16f / 9f);
+                        int limit = Math.min(maxW, Math.round(maxH * 16f / 9f));
+                        int newW = Math.min(limit, Math.max(Math.max(minWinW, Math.round(minWinH * 16f / 9f)), requested));
+                        int newH = Math.round(newW * 9f / 16f);
                         isMaximized = false;
                         currentRect = new Rect(startL, startT, startL + newW, startT + newH);
                         if (activeActivity != null) applyWindowBounds(activeActivity);
@@ -957,7 +952,7 @@ public final class FloatingWindowController implements Application.ActivityLifec
             if (maxBtnView != null) maxBtnView.setText("❐");
         } else {
             isMaximized = false;
-            Rect target = (originalRect != null && originalRect.width() < screenW - insetLeft - insetRight - 40)
+            Rect target = (originalRect != null)
                     ? originalRect
                     : computeDefaultFloatingTile();
             currentRect = clampRect(target);
@@ -1073,7 +1068,7 @@ public final class FloatingWindowController implements Application.ActivityLifec
     public void onActivityResumed(Activity activity) {
         if (!CloneBootstrapProvider.floatingEnabled) return;
         mainHandler.removeCallbacks(hideOverlaysRunnable);
-        requestPortrait(activity);
+        followHostOrientation(activity);
         resumedCount++;
         activeActivity = activity;
         isMinimized = false;
@@ -1173,7 +1168,7 @@ public final class FloatingWindowController implements Application.ActivityLifec
 
         @Override public void onContentChanged() {
             if (base != null) base.onContentChanged();
-            if (activity == activeActivity && !isMinimized) requestPortrait(activity);
+            if (activity == activeActivity && !isMinimized) followHostOrientation(activity);
         }
 
         @Override

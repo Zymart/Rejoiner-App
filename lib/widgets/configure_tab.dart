@@ -218,7 +218,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
             ),
             _switchTile(
               title: 'Pre-Tile Windows on Launch',
-              subtitle: 'Arranges floating windows automatically before relaunching',
+              subtitle: 'Stacks landscape game windows from top to bottom',
               value: _cfg.autoTileOnLaunch,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(autoTileOnLaunch: v)),
             ),
@@ -279,7 +279,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
             Wrap(
               spacing: 8,
               runSpacing: 8,
-              children: ['1x1', '1x2', '2x2', '3x2'].map((preset) {
+              children: ['Stack', '1x1', '1x2', '2x2', '3x2'].map((preset) {
                 return OutlinedButton(
                   onPressed: widget.clones.isEmpty ? null : () => widget.onApplyGrid(preset),
                   style: OutlinedButton.styleFrom(

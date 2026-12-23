@@ -1,11 +1,16 @@
 package com.robloxcloner.runtime;
 
-/** Pixel geometry shared by Rejoiner and the floating window runtime. */
+/** Shared geometry for the host and the floating game windows. */
 public final class CloneGrid {
     private CloneGrid() {}
 
+    // Keep title bars usable on phones where the system won't apply 720dp scaling.
+    public static float layoutDensity(int width, int height, float density) {
+        return Math.min(density, Math.max(0.75f, Math.min(width, height) / 720f));
+    }
+
     public static int header(float density) {
-        return Math.max(26, Math.round(32f * density));
+        return Math.max(18, Math.round(26f * density));
     }
 
     public static final class Tile {
@@ -19,26 +24,28 @@ public final class CloneGrid {
         }
     }
 
-    /** Edges exclude system bars, cutouts and outer margins. Tile excludes the title bar. */
+    /** Default portrait layout is one stack, in slot order. */
     public static Tile tile(boolean portrait, int left, int top, int right, int bottom,
                             float density, int index, int count) {
-        int width = Math.max(1, right - left);
-        int height = Math.max(1, bottom - top);
-        int bar = header(density);
-        if (count <= 1) {
-            int w = Math.round(width * 0.78f);
-            int h = Math.round((height - bar) * 0.76f);
-            return new Tile(left + (width - w) / 2, top + bar + (height - bar - h) / 2, w, h);
-        }
+        int columns = portrait || count <= 1 ? 1 : (count <= 4 ? 2 : 3);
+        return arrange(left, top, right, bottom, density, index, count, columns);
+    }
 
-        int cols = portrait ? (count <= 2 ? 1 : 2) : (count <= 4 ? 2 : 3);
-        int rows = (count + cols - 1) / cols;
-        int gap = Math.max(6, Math.round(6f * density));
-        int cellWidth = (width - gap * (cols - 1)) / cols;
-        int rowHeight = (height - gap * (rows - 1)) / rows;
+    /** Fit the game surface to 16:9. Its title bar sits outside the game. */
+    public static Tile arrange(int left, int top, int right, int bottom, float density,
+                               int index, int count, int columns) {
+        count = Math.max(1, count);
+        columns = Math.max(1, Math.min(columns, count));
+        int rows = (count + columns - 1) / columns;
+        int bar = header(density);
+        int gap = Math.max(3, Math.round(4f * density));
+        int maxW = Math.max(1, (right - left - gap * (columns - 1)) / columns);
+        int maxH = Math.max(1, (bottom - top - gap * (rows - 1)) / rows - bar);
+        int w = Math.min(maxW, Math.round(maxH * 16f / 9f));
+        int h = Math.max(1, Math.min(maxH, Math.round(w * 9f / 16f)));
         int slot = Math.max(0, index) % count;
-        return new Tile(left + (slot % cols) * (cellWidth + gap),
-                top + (slot / cols) * (rowHeight + gap) + bar,
-                Math.max(1, cellWidth), Math.max(1, rowHeight - bar));
+        int x = left + (slot % columns) * (maxW + gap) + (maxW - w) / 2;
+        int y = top + (slot / columns) * (h + bar + gap) + bar;
+        return new Tile(x, y, w, h);
     }
 }

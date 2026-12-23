@@ -746,6 +746,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
           ),
         );
         final slotNum = existing.slotNumber;
+        final installedIndex = _clones.indexWhere((c) => c.pkg == pkg);
         final color = CyberColors.slotPalette[(slotNum - 1) % CyberColors.slotPalette.length];
 
         if (!mounted) break;
@@ -766,7 +767,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
             spoofIdentity: true,
             keepAwake: true,
             badgeColorArgb: color.toARGB32(),
-            tileIndex: (slotNum - 1).clamp(0, (_clones.length > 0 ? _clones.length : targetPkgs.length) - 1),
+            tileIndex: installedIndex >= 0 ? installedIndex : i,
             tileTotal: (_clones.length > 0 ? _clones.length : targetPkgs.length).clamp(1, 9),
             autoInstall: true,
           ),
@@ -820,6 +821,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       slotsToBuild.add(i < freeSlots.length ? freeSlots[i] : (i + 1));
     }
 
+    final layoutSlots = {..._clones.map((c) => c.slotNumber), ...slotsToBuild}.toList()..sort();
     setState(() {
       _cloning = true;
       _cloneDone = 0;
@@ -865,8 +867,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
             spoofIdentity: true,
             keepAwake: true,
             badgeColorArgb: color.toARGB32(),
-            tileIndex: (slotNum - 1).clamp(0, slotsToBuild.length - 1),
-            tileTotal: slotsToBuild.length.clamp(1, 9),
+            tileIndex: layoutSlots.indexOf(slotNum),
+            tileTotal: layoutSlots.length.clamp(1, 9),
             autoInstall: true,
           ),
         );
@@ -1138,7 +1140,9 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
                     onApplyGrid: (preset) async {
                       final pkgs = _clones.map((c) => c.pkg).toList();
                       final count = await ClonerBridge.applyGridPreset(pkgs, preset);
-                      _snack('Arranged $count clone(s) into $preset grid!');
+                      _snack(preset == 'Stack'
+                          ? 'Stacked $count landscape windows.'
+                          : 'Arranged $count clone(s) into $preset grid!');
                     },
                     onGrantPermissions: () async {
                       await ClonerBridge.requestOverlayPermission();
