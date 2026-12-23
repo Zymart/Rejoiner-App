@@ -97,6 +97,19 @@ public final class RootDisplayDaemon {
 
     public static void main(String[] args) {
         try {
+            // Drop from UID 0 (owns no Android package -> DisplayManagerService rejects createVirtualDisplay)
+            // to UID 1000 (SYSTEM_UID: owns "android" + has ADD_TRUSTED_DISPLAY & INJECT_EVENTS on Android 9-15).
+            if (android.os.Process.myUid() == 0) {
+                try {
+                    android.system.Os.setgid(1000);
+                    android.system.Os.setuid(1000);
+                } catch (Throwable t) {
+                    try {
+                        android.system.Os.setgid(2000);
+                        android.system.Os.setuid(2000);
+                    } catch (Throwable ignored) {}
+                }
+            }
             System.err.println(TAG + " starting uid=" + android.os.Process.myUid() + " sdk=" + Build.VERSION.SDK_INT);
             Looper.prepareMainLooper();
             RootDisplayDaemon daemon = new RootDisplayDaemon();
@@ -323,7 +336,6 @@ public final class RootDisplayDaemon {
                 if (existing.surface != null && existing.surface != surface) existing.surface.release();
                 existing.surface = surface;
                 existing.replyTo = reply;
-                if (launch) launchOnDisplay(existing.displayId, pkg, comp, uri);
                 sendEvent(reply, EV_READY, pkg, existing.displayId, "");
                 return;
             } catch (Throwable ignored) {
@@ -351,14 +363,7 @@ public final class RootDisplayDaemon {
 
         Entry entry = new Entry(pkg, vd, displayId, width, height, surface, reply);
         entries.put(pkg, entry);
-
-        if (launch) {
-            String err = launchOnDisplay(displayId, pkg, comp, uri);
-            if (err != null) {
-                sendEvent(reply, EV_ERROR, pkg, displayId, err);
-                return;
-            }
-        }
+        // Host (ReLife) launches the clone on displayId via UID 0 `am start --display <id>` upon EV_READY.
         sendEvent(reply, EV_READY, pkg, displayId, "");
     }
 
@@ -421,38 +426,28 @@ public final class RootDisplayDaemon {
                 FLAG_OWN_CONTENT_ONLY | FLAG_PRESENTATION
         };
 
-        // Path 1: DisplayManager(FakeContext) -> createVirtualDisplay (scrcpy-proven across Android 9–15)
+        int myUid = android.os.Process.myUid();
+        String primaryPkg = (myUid == 2000) ? "com.android.shell" : "android";
+        String secondaryPkg = (myUid == 2000) ? "android" : "com.android.shell";
+
+        // Path 1: DisplayManager(FakeContext) -> createVirtualDisplay (UID 1000="android" or UID 2000="com.android.shell")
         try {
-            FakeContext ctx = makeFakeContext("android");
             java.lang.reflect.Constructor<DisplayManager> ctor = DisplayManager.class.getDeclaredConstructor(android.content.Context.class);
             ctor.setAccessible(true);
-            DisplayManager dm = ctor.newInstance(ctx);
-            for (int flags : flagSets) {
-                try {
-                    VirtualDisplay vd = dm.createVirtualDisplay(name, width, height, dpi, surface, flags);
-                    if (vd != null) {
-                        System.err.println(TAG + " created VD via FakeContext DisplayManager flags=" + flags + " id=" + vd.getDisplay().getDisplayId());
-                        return vd;
+            for (String pName : new String[]{primaryPkg, secondaryPkg}) {
+                DisplayManager dm = ctor.newInstance(makeFakeContext(pName));
+                for (int flags : flagSets) {
+                    try {
+                        VirtualDisplay vd = dm.createVirtualDisplay(name, width, height, dpi, surface, flags);
+                        if (vd != null) {
+                            System.err.println(TAG + " created VD via DisplayManager(" + pName + ") flags=" + flags + " id=" + vd.getDisplay().getDisplayId());
+                            return vd;
+                        }
+                    } catch (Throwable inner) {
+                        Throwable c = inner.getCause() != null ? inner.getCause() : inner;
+                        lastVdError = "dm(" + pName + "," + flags + "): " + c.getClass().getSimpleName() + ": " + c.getMessage();
+                        System.err.println(TAG + " " + lastVdError);
                     }
-                } catch (Throwable inner) {
-                    Throwable c = inner.getCause() != null ? inner.getCause() : inner;
-                    lastVdError = "dm(" + flags + "): " + c.getClass().getSimpleName() + ": " + c.getMessage();
-                    System.err.println(TAG + " " + lastVdError);
-                }
-            }
-            // Try shell package name as well on ROMs enforcing op-package match
-            DisplayManager dmShell = ctor.newInstance(makeFakeContext("com.android.shell"));
-            for (int flags : flagSets) {
-                try {
-                    VirtualDisplay vd = dmShell.createVirtualDisplay(name, width, height, dpi, surface, flags);
-                    if (vd != null) {
-                        System.err.println(TAG + " created VD via shell DisplayManager flags=" + flags + " id=" + vd.getDisplay().getDisplayId());
-                        return vd;
-                    }
-                } catch (Throwable inner) {
-                    Throwable c = inner.getCause() != null ? inner.getCause() : inner;
-                    lastVdError = "dmShell(" + flags + "): " + c.getClass().getSimpleName() + ": " + c.getMessage();
-                    System.err.println(TAG + " " + lastVdError);
                 }
             }
         } catch (Throwable t) {
@@ -465,7 +460,7 @@ public final class RootDisplayDaemon {
         try {
             Class<?> dmgClass = Class.forName("android.hardware.display.DisplayManagerGlobal");
             Object dmg = dmgClass.getMethod("getInstance").invoke(null);
-            FakeContext[] contexts = new FakeContext[]{makeFakeContext("android"), makeFakeContext("com.android.shell")};
+            FakeContext[] contexts = new FakeContext[]{makeFakeContext(primaryPkg), makeFakeContext(secondaryPkg)};
             for (FakeContext ctx : contexts) {
                 for (int flags : flagSets) {
                     try {

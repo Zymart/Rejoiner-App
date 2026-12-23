@@ -22,8 +22,8 @@ public final class DisplayBridgeProvider extends ContentProvider {
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
         int uid = Binder.getCallingUid();
-        // Strictly allow only root (0), adb shell (2000), or our own UID
-        if (uid != 0 && uid != 2000 && uid != android.os.Process.myUid()) {
+        // Strictly allow only root (0), system (1000), adb shell (2000), or our own UID
+        if (uid != 0 && uid != 1000 && uid != 2000 && uid != android.os.Process.myUid()) {
             throw new SecurityException("Unauthorized caller uid=" + uid);
         }
         if ("register".equals(method) && extras != null) {

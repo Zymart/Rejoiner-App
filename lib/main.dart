@@ -988,7 +988,10 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         final slotNum = slotsToBuild[i];
         final targetPkg = targetPackageForSlot(app.pkg, slotNum, headless: headless);
         final color = CyberColors.slotPalette[(slotNum - 1) % CyberColors.slotPalette.length];
-        final cloneLabel = headless ? '${app.label} Live $slotNum' : '${app.label} $slotNum';
+        final baseLabel = (app.label.toLowerCase().endsWith('.apk') || app.pkg.startsWith('com.roblox.'))
+            ? 'Roblox'
+            : app.label;
+        final cloneLabel = headless ? '$baseLabel Live $slotNum' : '$baseLabel $slotNum';
 
         if (!mounted) break;
         setState(() {

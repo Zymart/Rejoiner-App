@@ -361,6 +361,13 @@ object LiveDashboard {
                 return "$pkg/$cls"
             }
         }
+        runCatching {
+            val acts = pm.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES).activities.orEmpty()
+            val match = acts.firstOrNull {
+                it.name.contains("ActivitySplash", true) || it.name.contains("ActivityNativeMain", true)
+            } ?: acts.firstOrNull { it.exported }
+            if (match != null) return "$pkg/${match.name}"
+        }
         return ""
     }
 
@@ -487,6 +494,30 @@ object LiveDashboard {
             ready = true
             detail = ""
             publish()
+            if (shouldLaunch && displayId > 0) {
+                val link = uri
+                worker.execute {
+                    val comp = resolveEntryComponent(pkg, link).replace("'", "")
+                    val safePkg = pkg.replace("'", "")
+                    val safeUri = link.replace("'", "")
+                    val cmd = when {
+                        safeUri.isNotBlank() -> {
+                            val target = comp.ifBlank { "$safePkg/com.roblox.client.ActivityProtocolLaunch" }
+                            "am start --display $displayId -n '$target' -a android.intent.action.VIEW -d '$safeUri' -f 0x10000000 2>&1"
+                        }
+                        comp.isNotBlank() -> {
+                            "am start --display $displayId -n '$comp' -f 0x10000000 2>&1"
+                        }
+                        else -> {
+                            "am start --display $displayId -p '$safePkg' -a android.intent.action.MAIN -f 0x10000000 2>&1"
+                        }
+                    }
+                    val out = RobloxInspector.execRoot(cmd, timeoutSec = 15L)
+                    if (out.contains("Error:", true) || out.contains("Exception", true) || out.contains("unable to resolve", true)) {
+                        main.post { failed("am start #$displayId: ${out.take(90)}") }
+                    }
+                }
+            }
         }
 
         fun onRootError(msg: String) {
