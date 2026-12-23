@@ -133,6 +133,9 @@ object RobloxAccountChecker {
     }
 
     fun getCached(pkg: String): AccountStatus? = cache[pkg]
+    fun invalidate(pkg: String) {
+        cache.remove(pkg)
+    }
 
     private data class CookieExtraction(
         val fullCookies: List<String>,

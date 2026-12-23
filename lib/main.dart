@@ -147,6 +147,146 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
 
   Future<void> _changeDashboard(bool enabled) async {
     if (_license?.isOwner != true || _license?.valid != true) return;
+    final fromLive = _live.value.enabled;
+    if (fromLive != enabled) {
+      try {
+        final info = await ClonerBridge.inspectModeAccounts(fromLive: fromLive, toLive: enabled);
+        if (!mounted) return;
+        final modeCase = info['case']?.toString() ?? 'none';
+        final oldName = info['oldModeName']?.toString() ?? (fromLive ? 'Live Dashboard' : 'Floating Windows');
+        final newName = info['newModeName']?.toString() ?? (enabled ? 'Live Dashboard' : 'Floating Windows');
+        final oldAccts = info['oldAccounts']?.toString() ?? '';
+        final newAccts = info['newAccounts']?.toString() ?? '';
+
+        if (modeCase == 'copy_empty') {
+          final choice = await showDialog<String>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              backgroundColor: CyberColors.surface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: const BorderSide(color: CyberColors.border),
+              ),
+              title: Text(
+                'Transfer accounts to $newName?',
+                style: const TextStyle(color: CyberColors.textPrimary, fontWeight: FontWeight.w900, fontSize: 15.5),
+              ),
+              content: Text(
+                'Put your signed-in account(s) from $oldName${oldAccts.isNotEmpty ? " ($oldAccts)" : ""} into $newName?\n\n'
+                'Your accounts in $oldName will stay saved either way.',
+                style: const TextStyle(color: CyberColors.textSecondary, fontSize: 13),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, 'skip'),
+                  child: const Text("Don't Put", style: TextStyle(color: CyberColors.textSecondary, fontWeight: FontWeight.w700)),
+                ),
+                ElevatedButton(
+                  onPressed: () => Navigator.pop(ctx, 'transfer'),
+                  style: ElevatedButton.styleFrom(backgroundColor: CyberColors.emerald, foregroundColor: CyberColors.bg),
+                  child: const Text('Put Accounts', style: TextStyle(fontWeight: FontWeight.w900)),
+                ),
+              ],
+            ),
+          );
+          if (!mounted || choice == null) return;
+          if (choice == 'transfer') {
+            _snack('Transferring accounts into $newName...');
+            final res = await ClonerBridge.migrateModeAccounts(fromLive: fromLive, toLive: enabled);
+            if (mounted && (res['message']?.toString().isNotEmpty ?? false)) {
+              _snack(res['message'].toString(), error: res['ok'] != true);
+            }
+          }
+        } else if (modeCase == 'same_accounts') {
+          final choice = await showDialog<String>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              backgroundColor: CyberColors.surface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: const BorderSide(color: CyberColors.border),
+              ),
+              title: const Text(
+                'Same accounts in both modes',
+                style: TextStyle(color: CyberColors.textPrimary, fontWeight: FontWeight.w900, fontSize: 15.5),
+              ),
+              content: Text(
+                'Both $oldName and $newName have the same account(s) signed in${oldAccts.isNotEmpty ? " ($oldAccts)" : ""}.\n\n'
+                'Do you want to log out one of them?',
+                style: const TextStyle(color: CyberColors.textSecondary, fontSize: 13),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, 'keep_both'),
+                  child: const Text('Keep Both', style: TextStyle(color: CyberColors.textSecondary, fontWeight: FontWeight.w700)),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, 'logout_new'),
+                  child: Text('Log out $newName', style: const TextStyle(color: CyberColors.amber, fontWeight: FontWeight.w800)),
+                ),
+                ElevatedButton(
+                  onPressed: () => Navigator.pop(ctx, 'logout_old'),
+                  style: ElevatedButton.styleFrom(backgroundColor: CyberColors.crimson, foregroundColor: Colors.white),
+                  child: Text('Log out $oldName', style: const TextStyle(fontWeight: FontWeight.w900)),
+                ),
+              ],
+            ),
+          );
+          if (!mounted || choice == null) return;
+          if (choice == 'logout_old') {
+            final res = await ClonerBridge.logoutModeAccounts(liveMode: fromLive);
+            if (mounted && (res['message']?.toString().isNotEmpty ?? false)) {
+              _snack(res['message'].toString(), error: res['ok'] != true);
+            }
+          } else if (choice == 'logout_new') {
+            final res = await ClonerBridge.logoutModeAccounts(liveMode: enabled);
+            if (mounted && (res['message']?.toString().isNotEmpty ?? false)) {
+              _snack(res['message'].toString(), error: res['ok'] != true);
+            }
+          }
+        } else if (modeCase == 'different_accounts') {
+          final choice = await showDialog<String>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              backgroundColor: CyberColors.surface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: const BorderSide(color: CyberColors.border),
+              ),
+              title: const Text(
+                'Different accounts in both modes',
+                style: TextStyle(color: CyberColors.textPrimary, fontWeight: FontWeight.w900, fontSize: 15.5),
+              ),
+              content: Text(
+                '$oldName: ${oldAccts.isNotEmpty ? oldAccts : "Signed in"}\n'
+                '$newName: ${newAccts.isNotEmpty ? newAccts : "Signed in"}\n\n'
+                'Keep both different accounts, or replace $newName with your $oldName accounts?',
+                style: const TextStyle(color: CyberColors.textSecondary, fontSize: 13),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, 'keep_both'),
+                  child: const Text('Keep Both Different', style: TextStyle(color: CyberColors.emerald, fontWeight: FontWeight.w800)),
+                ),
+                ElevatedButton(
+                  onPressed: () => Navigator.pop(ctx, 'replace'),
+                  style: ElevatedButton.styleFrom(backgroundColor: CyberColors.amber, foregroundColor: CyberColors.bg),
+                  child: Text('Use $oldName Accounts', style: const TextStyle(fontWeight: FontWeight.w900)),
+                ),
+              ],
+            ),
+          );
+          if (!mounted || choice == null) return;
+          if (choice == 'replace') {
+            _snack('Copying $oldName accounts into $newName...');
+            final res = await ClonerBridge.migrateModeAccounts(fromLive: fromLive, toLive: enabled);
+            if (mounted && (res['message']?.toString().isNotEmpty ?? false)) {
+              _snack(res['message'].toString(), error: res['ok'] != true);
+            }
+          }
+        }
+      } catch (_) {}
+    }
     try {
       await _live.change(enabled);
       if (!mounted) return;

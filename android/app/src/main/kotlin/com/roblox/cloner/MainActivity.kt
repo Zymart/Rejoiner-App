@@ -459,6 +459,32 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+            "inspectModeAccounts" -> {
+                val fromLive = call.argument<Boolean>("fromLive") == true
+                val toLive = call.argument<Boolean>("toLive") == true
+                ioExec.execute {
+                    val info = CloneAccountMigrator.inspectModeSwitch(this, fromLive, toLive)
+                    mainHandler.post { result.success(info) }
+                }
+            }
+
+            "migrateModeAccounts" -> {
+                val fromLive = call.argument<Boolean>("fromLive") == true
+                val toLive = call.argument<Boolean>("toLive") == true
+                ioExec.execute {
+                    val res = CloneAccountMigrator.migrateAccounts(this, fromLive, toLive)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "logoutModeAccounts" -> {
+                val liveMode = call.argument<Boolean>("liveMode") == true
+                ioExec.execute {
+                    val res = CloneAccountMigrator.logoutModeAccounts(this, liveMode)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
             "requestOverlayPermission" -> {
                 if (Build.VERSION.SDK_INT >= 23) {
                     startActivity(

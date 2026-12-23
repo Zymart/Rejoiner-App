@@ -344,4 +344,43 @@ class ClonerBridge {
       'message': res?['message']?.toString() ?? '',
     };
   }
+
+  static Future<Map<String, dynamic>> inspectModeAccounts({
+    required bool fromLive,
+    required bool toLive,
+  }) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'inspectModeAccounts',
+      {'fromLive': fromLive, 'toLive': toLive},
+    );
+    if (res == null) return const {'case': 'none'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> migrateModeAccounts({
+    required bool fromLive,
+    required bool toLive,
+  }) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'migrateModeAccounts',
+      {'fromLive': fromLive, 'toLive': toLive},
+    );
+    return {
+      'ok': res?['ok'] == true,
+      'migratedCount': (res?['migratedCount'] as num?)?.toInt() ?? 0,
+      'message': res?['message']?.toString() ?? '',
+    };
+  }
+
+  static Future<Map<String, dynamic>> logoutModeAccounts({required bool liveMode}) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'logoutModeAccounts',
+      {'liveMode': liveMode},
+    );
+    return {
+      'ok': res?['ok'] == true,
+      'clearedCount': (res?['clearedCount'] as num?)?.toInt() ?? 0,
+      'message': res?['message']?.toString() ?? '',
+    };
+  }
 }
