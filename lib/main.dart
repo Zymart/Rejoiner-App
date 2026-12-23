@@ -734,16 +734,64 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
 
     final info = await ClonerBridge.inspectApkFile(apkPath);
     if (info == null || !mounted) return;
+    final fromAutoDrive = forceUpdateAllExisting;
 
-    if (latestClones.isNotEmpty) {
-      final targets = forceUpdateAllExisting
-          ? latestClones.map((c) => c.pkg).toList()
-          : latestClones
-              .where((c) => c.versionName.isEmpty || info.versionName.isEmpty || c.versionName != info.versionName)
-              .map((c) => c.pkg)
-              .toList();
+    if (latestClones.isNotEmpty && fromAutoDrive) {
+      final targets = latestClones
+          .where((c) => c.versionName.isEmpty || info.versionName.isEmpty || c.versionName != info.versionName)
+          .map((c) => c.pkg)
+          .toList();
       final finalTargets = targets.isNotEmpty ? targets : latestClones.map((c) => c.pkg).toList();
       await _updateOutdatedClonesFromApk(info, finalTargets);
+    } else if (latestClones.isNotEmpty) {
+      final action = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: CyberColors.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: const BorderSide(color: CyberColors.border),
+          ),
+          title: Text(
+            'Downloaded ${info.label}',
+            style: const TextStyle(color: CyberColors.textPrimary, fontWeight: FontWeight.w800, fontSize: 16),
+          ),
+          content: const Text(
+            'Do you want to create new clones (Floating or Live In-App Hidden) without touching your old clones, or update your existing clones in-place?',
+            style: TextStyle(color: CyberColors.textSecondary, fontSize: 13),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'update'),
+              child: const Text('Update Existing', style: TextStyle(color: CyberColors.amber, fontWeight: FontWeight.w700)),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, 'clone_new'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: CyberColors.emerald,
+                foregroundColor: CyberColors.bg,
+              ),
+              child: const Text('Clone New', style: TextStyle(fontWeight: FontWeight.w900)),
+            ),
+          ],
+        ),
+      );
+      if (action == 'update' && mounted) {
+        await _updateOutdatedClonesFromApk(info, latestClones.map((c) => c.pkg).toList());
+      } else if (action == 'clone_new' && mounted) {
+        final maxAllowed = (_license?.maxClones ?? 4).clamp(1, 9);
+        final picked = await showModalBottomSheet<Map<String, dynamic>>(
+          context: context,
+          isScrollControlled: true,
+          backgroundColor: Colors.transparent,
+          builder: (ctx) => _PickCountSheet(app: info, maxAllowed: maxAllowed),
+        );
+        final count = picked?['count'] as int?;
+        final headless = picked?['headless'] == true;
+        if (count != null && count >= 1 && count <= 9 && mounted) {
+          await _runCloningBatch(info, count, headless: headless);
+        }
+      }
     } else {
       final maxAllowed = (_license?.maxClones ?? 4).clamp(1, 9);
       final picked = await showModalBottomSheet<Map<String, dynamic>>(
@@ -812,6 +860,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
           _statusText = 'Updating ${i + 1}/${targetPkgs.length}: ${existing.label}';
         });
 
+        final isHeadlessClone = pkg.startsWith('com.roblox.live') || pkg.contains('.live');
         final res = await ClonerBridge.cloneApk(
           CloneBuildRequest(
             sourceType: apk.sourceType,
@@ -819,7 +868,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
             targetPkg: pkg,
             cloneLabel: existing.label,
             slotNumber: slotNum,
-            floatingEnabled: true,
+            floatingEnabled: !isHeadlessClone,
+            headlessMode: isHeadlessClone,
             spoofIdentity: true,
             keepAwake: true,
             badgeColorArgb: color.toARGB32(),
