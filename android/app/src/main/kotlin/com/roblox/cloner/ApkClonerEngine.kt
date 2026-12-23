@@ -48,7 +48,8 @@ object ApkClonerEngine {
         val tileTotal: Int,
         val spoofedAndroidId: String,
         val autoInstall: Boolean,
-        val grantOverlayAfterInstall: Boolean
+        val grantOverlayAfterInstall: Boolean,
+        val headlessMode: Boolean = false
     )
 
     data class CloneResult(
@@ -164,7 +165,8 @@ object ApkClonerEngine {
                 badgeColorArgb = req.badgeColorArgb,
                 tileIndex = req.tileIndex,
                 tileTotal = req.tileTotal,
-                spoofedAndroidId = req.spoofedAndroidId
+                spoofedAndroidId = req.spoofedAndroidId,
+                headlessMode = req.headlessMode
             )
 
             unsignedFile.delete()
@@ -320,7 +322,7 @@ object ApkClonerEngine {
                                     "dumpsys deviceidle whitelist +'${req.targetPkg}' >/dev/null 2>&1"
                             )
                         }
-                        if (req.floatingEnabled) {
+                        if (req.floatingEnabled && !req.headlessMode) {
                             val m = RobloxInspector.getRealScreenMetrics(ctx)
                             val tileBounds = RobloxInspector.computeSlotBounds(m, req.tileIndex, req.tileTotal)
                             RobloxInspector.writeCloneFloatingBounds(req.targetPkg, tileBounds, m.width, m.height, req.tileIndex, req.tileTotal)

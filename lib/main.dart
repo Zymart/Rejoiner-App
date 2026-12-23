@@ -598,15 +598,17 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     if (chosenApp == null || !mounted) return;
 
     final maxAllowed = (_license?.maxClones ?? 4).clamp(1, 9);
-    final count = await showModalBottomSheet<int>(
+    final picked = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => _PickCountSheet(app: chosenApp, maxAllowed: maxAllowed),
     );
+    final count = picked?['count'] as int?;
+    final headless = picked?['headless'] == true;
     if (count == null || count < 1 || count > 9 || !mounted) return;
 
-    await _runCloningBatch(chosenApp, count);
+    await _runCloningBatch(chosenApp, count, headless: headless);
   }
 
   Future<void> _onDownloadDeltaPressed() async {
@@ -744,14 +746,16 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       await _updateOutdatedClonesFromApk(info, finalTargets);
     } else {
       final maxAllowed = (_license?.maxClones ?? 4).clamp(1, 9);
-      final count = await showModalBottomSheet<int>(
+      final picked = await showModalBottomSheet<Map<String, dynamic>>(
         context: context,
         isScrollControlled: true,
         backgroundColor: Colors.transparent,
         builder: (ctx) => _PickCountSheet(app: info, maxAllowed: maxAllowed),
       );
+      final count = picked?['count'] as int?;
+      final headless = picked?['headless'] == true;
       if (count != null && count >= 1 && count <= 9 && mounted) {
-        await _runCloningBatch(info, count);
+        await _runCloningBatch(info, count, headless: headless);
       }
     }
   }
@@ -860,11 +864,11 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     _refresh(runAutoPipeline: false);
   }
 
-  Future<void> _runCloningBatch(SourceApkInfo app, int count) async {
+  Future<void> _runCloningBatch(SourceApkInfo app, int count, {bool headless = false}) async {
     final existingPkgs = _clones.map((c) => c.pkg).toSet();
     final freeSlots = <int>[];
     for (int s = 1; s <= 9; s++) {
-      final pkg = targetPackageForSlot(app.pkg, s);
+      final pkg = targetPackageForSlot(app.pkg, s, headless: headless);
       if (!existingPkgs.contains(pkg)) {
         freeSlots.add(s);
       }
@@ -898,9 +902,9 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     try {
       for (int i = 0; i < slotsToBuild.length; i++) {
         final slotNum = slotsToBuild[i];
-        final targetPkg = targetPackageForSlot(app.pkg, slotNum);
+        final targetPkg = targetPackageForSlot(app.pkg, slotNum, headless: headless);
         final color = CyberColors.slotPalette[(slotNum - 1) % CyberColors.slotPalette.length];
-        final cloneLabel = '${app.label} $slotNum';
+        final cloneLabel = headless ? '${app.label} Live $slotNum' : '${app.label} $slotNum';
 
         if (!mounted) break;
         setState(() {
@@ -916,7 +920,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
             targetPkg: targetPkg,
             cloneLabel: cloneLabel,
             slotNumber: slotNum,
-            floatingEnabled: app.pkg.startsWith('com.roblox.') || app.isDelta,
+            floatingEnabled: !headless && (app.pkg.startsWith('com.roblox.') || app.isDelta),
+            headlessMode: headless,
             spoofIdentity: true,
             keepAwake: true,
             badgeColorArgb: color.toARGB32(),
@@ -1957,6 +1962,7 @@ class _PickCountSheet extends StatefulWidget {
 
 class _PickCountSheetState extends State<_PickCountSheet> {
   int _selected = 1;
+  bool _headless = false;
 
   @override
   Widget build(BuildContext context) {
@@ -2053,21 +2059,75 @@ class _PickCountSheetState extends State<_PickCountSheet> {
                     );
                   }),
                 ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () => setState(() => _headless = false),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 9),
+                          decoration: BoxDecoration(
+                            color: !_headless ? CyberColors.cyan.withValues(alpha: 0.16) : CyberColors.surfaceElevated,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: !_headless ? CyberColors.cyan : CyberColors.border),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            'Floating Clones',
+                            style: TextStyle(
+                              color: !_headless ? CyberColors.cyan : CyberColors.textSecondary,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () => setState(() => _headless = true),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 9),
+                          decoration: BoxDecoration(
+                            color: _headless ? CyberColors.emerald.withValues(alpha: 0.16) : CyberColors.surfaceElevated,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: _headless ? CyberColors.emerald : CyberColors.border),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            'Live In-App (Hidden)',
+                            style: TextStyle(
+                              color: _headless ? CyberColors.emerald : CyberColors.textSecondary,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
                 const SizedBox(height: 16),
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton.icon(
-                    onPressed: () => Navigator.pop(context, _selected),
+                    onPressed: () => Navigator.pop(context, {'count': _selected, 'headless': _headless}),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: CyberColors.cyan,
+                      backgroundColor: _headless ? CyberColors.emerald : CyberColors.cyan,
                       foregroundColor: CyberColors.bg,
                       padding: const EdgeInsets.symmetric(vertical: 14),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                     ),
                     icon: const Icon(Icons.check_circle_rounded, size: 20),
                     label: Text(
-                      'ENTER • CLONE $_selected ${_selected == 1 ? "APP" : "APPS"}',
-                      style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14, letterSpacing: 0.7),
+                      _headless
+                          ? 'CLONE $_selected LIVE ${_selected == 1 ? "APP" : "APPS"} (HIDDEN)'
+                          : 'ENTER • CLONE $_selected ${_selected == 1 ? "APP" : "APPS"}',
+                      style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13.5, letterSpacing: 0.6),
                     ),
                   ),
                 ),

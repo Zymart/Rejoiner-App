@@ -31,12 +31,25 @@ const List<SlotPreset> kRobloxSlotPresets = [
   SlotPreset(slotNumber: 9, pkgSuffix: 'cliens', defaultLabel: 'Rolbox Delta Global 9', color: CyberColors.emerald),
 ];
 
-String targetPackageForSlot(String sourcePkg, int slotNumber) {
+// Exact 17-char package names matching "com.roblox.client" for in-place resources.arsc patching!
+const List<String> kHeadlessRobloxPkgs = [
+  'com.roblox.live01',
+  'com.roblox.live02',
+  'com.roblox.live03',
+  'com.roblox.live04',
+  'com.roblox.live05',
+  'com.roblox.live06',
+  'com.roblox.live07',
+  'com.roblox.live08',
+  'com.roblox.live09',
+];
+
+String targetPackageForSlot(String sourcePkg, int slotNumber, {bool headless = false}) {
   final idx = (slotNumber - 1).clamp(0, kRobloxSlotPresets.length - 1);
   if (sourcePkg == 'com.roblox.client' || sourcePkg.startsWith('com.roblox.')) {
-    return kRobloxSlotPresets[idx].fullPkg;
+    return headless ? kHeadlessRobloxPkgs[idx] : kRobloxSlotPresets[idx].fullPkg;
   }
-  return '$sourcePkg.clone$slotNumber';
+  return headless ? '$sourcePkg.live$slotNumber' : '$sourcePkg.clone$slotNumber';
 }
 
 class SystemReadiness {
@@ -221,6 +234,7 @@ class CloneBuildRequest {
   final String spoofedAndroidId;
   final bool autoInstall;
   final bool grantOverlayAfterInstall;
+  final bool headlessMode;
 
   const CloneBuildRequest({
     required this.sourceType,
@@ -238,6 +252,7 @@ class CloneBuildRequest {
     this.spoofedAndroidId = '',
     this.autoInstall = true,
     this.grantOverlayAfterInstall = true,
+    this.headlessMode = false,
   });
 
   Map<String, dynamic> toMap() => {
@@ -256,6 +271,7 @@ class CloneBuildRequest {
         'spoofedAndroidId': spoofedAndroidId,
         'autoInstall': autoInstall,
         'grantOverlayAfterInstall': grantOverlayAfterInstall,
+        'headlessMode': headlessMode,
       };
 }
 

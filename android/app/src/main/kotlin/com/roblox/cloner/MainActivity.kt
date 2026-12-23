@@ -341,7 +341,8 @@ class MainActivity : FlutterActivity() {
                     tileTotal = (args["tileTotal"] as? Number)?.toInt() ?: 4,
                     spoofedAndroidId = args["spoofedAndroidId"]?.toString() ?: "",
                     autoInstall = args["autoInstall"] as? Boolean ?: true,
-                    grantOverlayAfterInstall = args["grantOverlayAfterInstall"] as? Boolean ?: true
+                    grantOverlayAfterInstall = args["grantOverlayAfterInstall"] as? Boolean ?: true,
+                    headlessMode = args["headlessMode"] as? Boolean ?: false
                 )
                 if (!LicenseManager.isLicensedInSession()) {
                     result.success(

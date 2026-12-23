@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -54,6 +55,17 @@ object LiveDashboard {
     @Volatile private var generation = 0L
     private var message = ""
     private val cloneCert by lazy { app.assets.open("cloner_cert.der").use { it.readBytes() } }
+    private val rootListener = object : RootDisplayClient.Listener {
+        override fun onReady(pkg: String, displayId: Int) {
+            sessions[pkg]?.onRootReady(displayId)
+        }
+        override fun onError(pkg: String, message: String) {
+            sessions[pkg]?.onRootError(message)
+        }
+        override fun onClosed(pkg: String) {
+            sessions[pkg]?.onRootClosed()
+        }
+    }
 
     fun enabled() = selected && LicenseManager.isOwnerInSession()
     fun hosting(pkg: String) = enabled() && active.contains(pkg)
@@ -62,6 +74,7 @@ object LiveDashboard {
         engine?.let { detach(it) }
         app = ctx.applicationContext
         engine = flutter
+        RootDisplayClient.setListener(rootListener)
         channel = MethodChannel(flutter.dartExecutor.binaryMessenger, "com.roblox.cloner/live").also {
             // Restore persisted Live Dashboard choice so reopening/updating ReLife never resets to floating mode.
             if (!selected && LicenseManager.isOwnerInSession() &&
@@ -108,6 +121,7 @@ object LiveDashboard {
 
     fun detach(flutter: FlutterEngine) {
         if (engine !== flutter) return
+        RootDisplayClient.setListener(null)
         channel?.setMethodCallHandler(null)
         channel = null
         if (selected) disable(false)
@@ -150,6 +164,14 @@ object LiveDashboard {
                 return Support(reason = "Outside your clone limit.")
             if (!pm.hasSigningCertificate(pkg, cloneCert, PackageManager.CERT_INPUT_RAW_X509))
                 return Support(reason = "Different clone signature. Use floating windows.")
+            val isHeadless = meta.getBoolean("com.robloxcloner.headless", false)
+            if (isHeadless) {
+                return if (RobloxInspector.isRootAvailable()) Support(uid = info.uid)
+                else Support(reason = "Grant root (su) for Live In-App clones.")
+            }
+            if (RobloxInspector.isRootAvailable()) {
+                return Support(uid = info.uid)
+            }
             if (!meta.containsKey("com.robloxcloner.live_version")) {
                 if (!info.splitSourceDirs.isNullOrEmpty()) return Support(reason = "Update split APK via Cloner.")
                 return Support(reason = "Needs live update", legacy = true)
@@ -299,6 +321,9 @@ object LiveDashboard {
         sessions.clear()
         publish()
         previous.forEach { it.close(restore) }
+        if (previous.any { it.rootMode } || RootDisplayClient.isConnected()) {
+            RootDisplayClient.stopAll()
+        }
         if (wasLive) RejoinerEngine.liveModeChanged(app, false)
     }
 
@@ -323,11 +348,53 @@ object LiveDashboard {
         return true
     }
 
+    private fun isHeadlessClone(pkg: String): Boolean = runCatching {
+        app.packageManager.getApplicationInfo(pkg, PackageManager.GET_META_DATA)
+            .metaData?.getBoolean("com.robloxcloner.headless", false) == true
+    }.getOrDefault(false)
+
+    private fun resolveEntryComponent(pkg: String, uri: String): String {
+        val pm = app.packageManager
+        if (uri.isNotBlank()) {
+            runCatching {
+                val view = Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage(pkg)
+                pm.resolveActivity(view, 0)?.activityInfo?.let {
+                    return "${it.packageName}/${it.name}"
+                }
+            }
+            return "$pkg/com.roblox.client.ActivityProtocolLaunch"
+        }
+        runCatching {
+            pm.getLaunchIntentForPackage(pkg)?.component?.let {
+                return it.flattenToShortString()
+            }
+        }
+        runCatching {
+            val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_DEFAULT).setPackage(pkg)
+            pm.queryIntentActivities(mainIntent, 0).firstOrNull()?.activityInfo?.let {
+                return "${it.packageName}/${it.name}"
+            }
+        }
+        for (cls in listOf("com.roblox.client.startup.ActivitySplash", "com.roblox.client.ActivityNativeMain")) {
+            runCatching {
+                pm.getActivityInfo(ComponentName(pkg, cls), 0)
+                return "$pkg/$cls"
+            }
+        }
+        return ""
+    }
+
     private fun open(pkg: String, uid: Int, uri: String, launch: Boolean) {
         val renderer = engine?.renderer ?: return
         val existing = sessions[pkg]
         if (existing != null) {
             if (uri.isNotBlank() && launch) existing.startGame(uri)
+            return
+        }
+        val headless = isHeadlessClone(pkg)
+        val useRoot = RobloxInspector.isRootAvailable()
+        if (headless && !useRoot) {
+            fallback(pkg, uri, "Grant root (su) for Live In-App clones.")
             return
         }
         val texture = runCatching {
@@ -337,14 +404,14 @@ object LiveDashboard {
             fallback(pkg, uri, "Preview unavailable.")
             return
         }
-        val session = Session(pkg, uid, texture, uri)
+        val session = Session(pkg, uid, texture, uri, rootMode = useRoot)
         sessions[pkg] = session
         active.add(pkg)
         blocked.remove(pkg)
         legacy.remove(pkg)
         notices.remove(pkg)
         publish()
-        session.bind(launch)
+        if (useRoot) session.startRoot(launch) else session.bind(launch)
     }
 
     private fun fallback(pkg: String, uri: String, reason: String) {
@@ -373,7 +440,11 @@ object LiveDashboard {
     }
 
     private class Session(
-        val pkg: String, val uid: Int, val texture: TextureRegistry.SurfaceProducer, var uri: String
+        val pkg: String,
+        val uid: Int,
+        val texture: TextureRegistry.SurfaceProducer,
+        var uri: String,
+        val rootMode: Boolean = false
     ) : ServiceConnection {
         var ready = false
         var detail = "Opening game…"
@@ -431,6 +502,50 @@ object LiveDashboard {
             true
         })
 
+        fun onRootReady(displayId: Int) {
+            if (sessions[pkg] !== this || released) return
+            main.removeCallbacks(timeout)
+            ready = true
+            detail = ""
+            publish()
+        }
+
+        fun onRootError(msg: String) {
+            if (sessions[pkg] !== this || released) return
+            failed(msg.take(120))
+        }
+
+        fun onRootClosed() {
+            if (sessions[pkg] !== this || released) return
+            disconnected()
+        }
+
+        fun startRoot(launch: Boolean) {
+            shouldLaunch = launch
+            detail = "Starting private display…"
+            main.removeCallbacks(timeout)
+            main.postDelayed(timeout, 25000)
+            val surface = runCatching {
+                texture.setSize(WIDTH, HEIGHT)
+                texture.surface
+            }.getOrNull()
+            if (surface == null) {
+                failed("Preview surface unavailable.")
+                return
+            }
+            val link = uri
+            publish()
+            worker.execute {
+                val comp = resolveEntryComponent(pkg, link)
+                val ok = RootDisplayClient.open(app, pkg, comp, link, surface, WIDTH, HEIGHT, 160, launch)
+                if (!ok) {
+                    main.post {
+                        failed("Root display daemon failed to start. Check su & relife_vdisp.log.")
+                    }
+                }
+            }
+        }
+
         fun bind(launch: Boolean) {
             shouldLaunch = launch
             bound = runCatching {
@@ -468,6 +583,10 @@ object LiveDashboard {
         fun startGame(link: String, launch: Boolean = true) {
             uri = link
             shouldLaunch = launch
+            if (rootMode) {
+                startRoot(launch)
+                return
+            }
             if (remote == null) return
             main.removeCallbacks(timeout)
             main.postDelayed(timeout, 25000)
@@ -492,6 +611,10 @@ object LiveDashboard {
             val x = (args["x"] as? Number)?.toFloat() ?: return
             val y = (args["y"] as? Number)?.toFloat() ?: return
             if (!x.isFinite() || !y.isFinite()) return
+            if (rootMode) {
+                RootDisplayClient.touch(pkg, action, pointer, x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))
+                return
+            }
             send(TOUCH, Bundle().apply {
                 putString("action", action)
                 putInt("pointer", pointer)
@@ -516,6 +639,11 @@ object LiveDashboard {
 
         fun close(restore: Boolean) {
             main.removeCallbacks(timeout)
+            if (rootMode) {
+                RootDisplayClient.close(pkg, killApp = false)
+                release()
+                return
+            }
             val sent = send(END, Bundle().apply { putBoolean("restore", restore) })
             if (sent && restore) main.postDelayed({ release() }, 1800) else release()
         }

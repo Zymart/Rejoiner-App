@@ -73,7 +73,8 @@ object AxmlBinaryEditor {
         val badgeColorArgb: Int,
         val tileIndex: Int,
         val tileTotal: Int,
-        val spoofedAndroidId: String
+        val spoofedAndroidId: String,
+        val headlessMode: Boolean = false
     )
 
     fun readManifestPackage(axmlBytes: ByteArray): String? {
@@ -178,6 +179,16 @@ object AxmlBinaryEditor {
                             patchedEvents.add(ev)
                         }
                         "activity" -> patchedEvents.add(ev) // Preserve the game’s orientation policy.
+                        "category" -> {
+                            val nameAttr = ev.attrs.firstOrNull { it.name == "name" && it.ns == ANDROID_NS }
+                            val rawName = nameAttr?.strData ?: nameAttr?.rawValue ?: ""
+                            if (cfg.headlessMode && rawName == "android.intent.category.LAUNCHER") {
+                                // Hide headless Live clones from home screen (exact Eys Hub behavior)!
+                                nameAttr?.strData = "android.intent.category.DEFAULT"
+                                nameAttr?.rawValue = "android.intent.category.DEFAULT"
+                            }
+                            patchedEvents.add(ev)
+                        }
                         "activity-alias" -> {
                             setOrReplaceStrAttr(ev, "label", 0x01010001, cfg.newLabel)
                             patchedEvents.add(ev)
@@ -229,7 +240,10 @@ object AxmlBinaryEditor {
                         patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.orig_pkg", TYPE_STRING, strVal = origPkg))
                         patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.label", TYPE_STRING, strVal = cfg.newLabel))
                         patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.slot_number", TYPE_INT_DEC, intVal = cfg.slotNumber))
-                        patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.floating", TYPE_INT_BOOLEAN, intVal = if (cfg.floatingEnabled) -1 else 0))
+                        patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.floating", TYPE_INT_BOOLEAN, intVal = if (cfg.floatingEnabled && !cfg.headlessMode) -1 else 0))
+                        if (cfg.headlessMode) {
+                            patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.headless", TYPE_INT_BOOLEAN, intVal = -1))
+                        }
                         patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.spoof_id", TYPE_INT_BOOLEAN, intVal = if (cfg.spoofIdentity) -1 else 0))
                         patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.keep_awake", TYPE_INT_BOOLEAN, intVal = if (cfg.keepAwake) -1 else 0))
                         patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.badge_color", TYPE_INT_DEC, intVal = cfg.badgeColorArgb))
