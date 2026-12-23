@@ -382,20 +382,22 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: CyberColors.bg,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: CyberColors.border),
+          if (bottomInset == 0) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: CyberColors.bg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: CyberColors.border),
+              ),
+              child: Text(
+                promptText,
+                style: const TextStyle(color: CyberColors.emerald, fontFamily: 'monospace', fontSize: 11.5),
+              ),
             ),
-            child: Text(
-              promptText,
-              style: const TextStyle(color: CyberColors.emerald, fontFamily: 'monospace', fontSize: 11.5),
-            ),
-          ),
+          ],
           if (_copiedNotice.isNotEmpty) ...[
             const SizedBox(height: 8),
             Container(
@@ -982,7 +984,10 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 Text(
                                   s.name,
@@ -992,8 +997,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                                     fontSize: 13.5,
                                   ),
                                 ),
-                                const SizedBox(width: 8),
-                                Flexible(child: CyberTag(text: s.badge, color: s.accent)),
+                                FittedBox(fit: BoxFit.scaleDown, child: CyberTag(text: s.badge, color: s.accent)),
                               ],
                             ),
                             const SizedBox(height: 3),

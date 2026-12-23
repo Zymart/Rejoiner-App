@@ -44,6 +44,7 @@ void main() {
     expect(find.text('Buang key'), findsNothing);
     expect(find.text('Delta license'), findsNothing);
     Future<void> tap(String text) async {
+      await tester.pumpAndSettle();
       final button = find.text(text);
       await tester.ensureVisible(button);
       await tester.pumpAndSettle();
@@ -57,6 +58,7 @@ void main() {
     final nousigi = find.byKey(const ValueKey('script-key-nousigi'));
     expect(tester.widget<TextField>(nousigi).obscureText, isTrue);
     await tester.enterText(nousigi, 'sample-nousigi');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
     await tap('BigFroot');
     expect(nousigi, findsNothing);
     await tap('Hina Hub');
@@ -67,6 +69,7 @@ void main() {
     expect(tester.widget<TextField>(buang).obscureText, isTrue);
     expect(find.text('Import key file'), findsNothing);
     await tester.enterText(buang, ' sample-buang ');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
     await tap('SAVE & START REJOIN');
     expect(edits, {'buang': 'sample-buang'});
     expect(links.length, 2);
