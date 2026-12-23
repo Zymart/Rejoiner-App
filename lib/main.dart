@@ -246,7 +246,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     }
   }
 
-  Future<void> _saveSetupAndStartRejoiner(RejoinerConfig cfg, Map<String, String> keyEdits) async {
+  Future<void> _saveSetup(RejoinerConfig cfg, Map<String, String> keyEdits) async {
     try {
       String? warning;
       final saved = await ClonerBridge.saveRejoinerConfig(cfg, keyEdits: keyEdits, onWarning: (msg) => warning = msg);
@@ -254,21 +254,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       setState(() {
         _rejoinerConfig = saved;
         _autoUpdateClones = saved.autoUpdateClones;
-        _tabIndex = 1;
       });
-      if (!_rejoinerStatus.running) {
-        final res = await ClonerBridge.startRejoiner();
-        if (res['ok'] == true) {
-          _snack(warning == null ? 'Setup saved — Rejoiner started!' : 'Setup saved — Rejoiner started! $warning', error: warning != null);
-        } else {
-          _snack(res['message']?.toString() ?? 'Setup saved, could not start.', error: true);
-        }
-      } else {
-        await ClonerBridge.resumeRejoiner();
-        _snack(warning == null ? 'Setup updated!' : 'Setup updated! $warning', error: warning != null);
-      }
-      await Future.delayed(const Duration(milliseconds: 300));
-      await _pollRejoinerStatus();
+      _snack(warning == null ? 'Setup saved!' : 'Setup saved. $warning', error: warning != null);
     } catch (e) {
       if (mounted) _snack('Setup failed: $e', error: true);
     }
@@ -1183,7 +1170,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
                         if (c.username.isNotEmpty) c.pkg: c.username,
                     },
                     onSave: _saveConfigureSettings,
-                    onSetupSaveAndStart: _saveSetupAndStartRejoiner,
+                    onSetupSave: _saveSetup,
                     onTestWebhook: (url) async {
                       final res = await ClonerBridge.testRejoinerWebhook(url);
                       _snack(

@@ -29,10 +29,9 @@ void main() {
         driveSourceUrl: '',
         clones: const [],
         onSave: (_, __) async {},
-        onSetupSaveAndStart: (cfg, keys) async {
+        onSetupSave: (cfg, keys) async {
           edits = keys;
-          expect(cfg.selectedScript, 'buang');
-          expect(cfg.scriptAutoExecute, isTrue);
+          expect(cfg.scripts, {'buang': true});
           expect(cfg.toMap().toString(), isNot(contains('sample-')));
         },
         onTestWebhook: (_) async {},
@@ -60,8 +59,11 @@ void main() {
     await tester.enterText(nousigi, 'sample-nousigi');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tap('BigFroot');
-    expect(nousigi, findsNothing);
+    expect(nousigi, findsOneWidget);
     await tap('Hina Hub');
+    expect(find.text('Get Nousigi Key'), findsOneWidget);
+    await tap('None / Skip');
+    expect(nousigi, findsNothing);
     expect(find.text('Get Nousigi Key'), findsNothing);
     await tap('Buang');
     await tap('Get Buang Key');
@@ -70,7 +72,7 @@ void main() {
     expect(find.text('Import key file'), findsNothing);
     await tester.enterText(buang, ' sample-buang ');
     await tester.testTextInput.receiveAction(TextInputAction.done);
-    await tap('SAVE & START REJOIN');
+    await tap('SAVE SETUP');
     expect(edits, {'buang': 'sample-buang'});
     expect(links.length, 2);
     for (final uri in links) {
@@ -105,7 +107,7 @@ void main() {
             isScrollControlled: true,
             builder: (_) => SetupRejoinerSheet(
               initialConfig: saved ?? const RejoinerConfig(
-                perCloneScripts: {'com.roblox.clienv': CloneScriptConfig(scriptId: 'none')},
+                perCloneScripts: {'com.roblox.clienv': CloneScriptConfig()},
               ),
               clones: [
                 InstalledClone.fromMap({'pkg': 'com.roblox.clienv', 'slotNumber': 1}),
@@ -120,13 +122,30 @@ void main() {
       ))),
     ));
     // A user selects Buang once without touching the AutoExecute switch.
-    for (final label in ['Open', 'NEXT', 'NEXT', 'Buang', 'SAVE & START REJOIN']) {
+    for (final label in ['Open', 'NEXT', 'NEXT', 'Buang', 'SAVE SETUP']) {
       await tester.tap(find.text(label));
       await tester.pumpAndSettle();
     }
     expect(saved!.scriptMode, 'same');
-    expect(saved!.selectedScript, 'buang');
-    expect(saved!.scriptAutoExecute, isTrue);
+    expect(saved!.scripts, {'buang': true});
+    for (final label in ['Open', 'NEXT', 'NEXT', 'Nousigi', 'SAVE SETUP']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+    expect(saved!.scripts, {'buang': true, 'nousigi': true});
+    saved = RejoinerConfig.fromMap(saved!.toMap());
+    for (final label in ['Open', 'NEXT', 'NEXT']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('Get Buang Key'), findsOneWidget);
+    expect(find.text('Get Nousigi Key'), findsOneWidget);
+    await tester.tap(find.text('Nousigi'));
+    await tester.pumpAndSettle();
+    expect(find.text('Get Nousigi Key'), findsNothing);
+    await tester.tap(find.text('SAVE SETUP'));
+    await tester.pumpAndSettle();
+    expect(saved!.scripts, {'buang': true});
     saved = RejoinerConfig.fromMap(saved!.toMap());
     for (final label in ['Open', 'NEXT', 'NEXT', 'Per clone']) {
       await tester.tap(find.text(label));
@@ -143,33 +162,37 @@ void main() {
     expect(find.text('Get Nousigi Key'), findsOneWidget);
     await tester.enterText(find.byKey(const ValueKey('script-key-buang')), 'sample-buang');
     await tester.enterText(find.byKey(const ValueKey('script-key-nousigi')), 'sample-nousigi');
-    await tester.tap(find.text('SAVE & START REJOIN'));
+    await tester.tap(find.text('SAVE SETUP'));
     await tester.pumpAndSettle();
     expect(edits, {'buang': 'sample-buang', 'nousigi': 'sample-nousigi'});
     expect(saved!.scriptMode, 'different');
-    expect(saved!.perCloneScripts['com.roblox.clienv']!.scriptId, 'buang');
-    expect(saved!.perCloneScripts['com.roblox.clienw']!.scriptId, 'nousigi');
-    expect(saved!.perCloneScripts.values.every((script) => script.autoExecute), isTrue);
+    expect(saved!.perCloneScripts['com.roblox.clienv']!.scripts, {'buang': true});
+    expect(saved!.perCloneScripts['com.roblox.clienw']!.scripts, {'buang': true, 'nousigi': true});
   });
 
-  test('Script choices survive mode switches independently of game mode', () {
-    const config = RejoinerConfig(
-      selectedScript: 'bigfroot',
-      scriptAutoExecute: true,
-      perCloneScripts: {
-        'com.example.one': CloneScriptConfig(scriptId: 'nousigi', autoExecute: true),
-        'com.example.two': CloneScriptConfig(scriptId: 'buang', autoExecute: true),
+  test('Legacy choices migrate, including disabled and empty per-clone selections', () {
+    final config = RejoinerConfig.fromMap({
+      'selectedScript': 'bigfroot',
+      'scriptAutoExecute': true,
+      'perCloneScripts': {
+        'one': {'scriptId': 'nousigi', 'autoExecute': false},
+        'two': {'scriptId': 'buang', 'autoExecute': true},
+        'three': {'scriptId': 'none', 'autoExecute': true},
       },
-    );
+    });
+    expect(config.scripts, {'bigfroot': true});
     final separate = RejoinerConfig.fromMap(config.copyWith(scriptMode: 'different').toMap());
     expect(separate.gameMode, 'same');
     expect(separate.scriptMode, 'different');
-    expect(separate.perCloneScripts['com.example.one']!.scriptId, 'nousigi');
-    expect(separate.perCloneScripts['com.example.two']!.autoExecute, isTrue);
-    final shared = RejoinerConfig.fromMap(separate.copyWith(scriptMode: 'same').toMap());
-    expect(shared.selectedScript, 'bigfroot');
-    expect(shared.scriptAutoExecute, isTrue);
-    expect(shared.perCloneScripts['com.example.two']!.scriptId, 'buang');
+    expect(separate.perCloneScripts['one']!.scripts, {'nousigi': false});
+    expect(separate.perCloneScripts['two']!.scripts, {'buang': true});
+    expect(separate.perCloneScripts['three']!.scripts, isEmpty);
+    final shared = RejoinerConfig.fromMap(separate.copyWith(
+      scriptMode: 'same', scripts: {'buang': true, 'nousigi': false},
+    ).toMap());
+    expect(shared.scripts, {'buang': true, 'nousigi': false});
+    expect(shared.perCloneScripts['two']!.scripts, {'buang': true});
+    expect(RejoinerConfig.fromMap({...shared.toMap(), 'scripts': {}, 'selectedScript': 'buang'}).scripts, isEmpty);
   });
 
   test('Slot presets support 1 to 9 clones cleanly', () {

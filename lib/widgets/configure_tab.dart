@@ -11,7 +11,7 @@ class ConfigureTab extends StatefulWidget {
   final List<InstalledClone> clones;
   final Map<String, String> knownUsernames;
   final Future<void> Function(RejoinerConfig cfg, String driveUrl) onSave;
-  final Future<void> Function(RejoinerConfig cfg, Map<String, String> keyEdits) onSetupSaveAndStart;
+  final Future<void> Function(RejoinerConfig cfg, Map<String, String> keyEdits) onSetupSave;
   final Future<void> Function(String url) onTestWebhook;
   final Future<void> Function(String preset) onApplyGrid;
   final Future<void> Function() onGrantPermissions;
@@ -24,7 +24,7 @@ class ConfigureTab extends StatefulWidget {
     required this.clones,
     this.knownUsernames = const {},
     required this.onSave,
-    required this.onSetupSaveAndStart,
+    required this.onSetupSave,
     required this.onTestWebhook,
     required this.onApplyGrid,
     required this.onGrantPermissions,
@@ -61,8 +61,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
         oldWidget.initialConfig.gameMode != widget.initialConfig.gameMode ||
         oldWidget.initialConfig.scriptMode != widget.initialConfig.scriptMode ||
         oldWidget.initialConfig.perCloneScripts != widget.initialConfig.perCloneScripts ||
-        oldWidget.initialConfig.selectedScript != widget.initialConfig.selectedScript ||
-        oldWidget.initialConfig.scriptAutoExecute != widget.initialConfig.scriptAutoExecute) {
+        oldWidget.initialConfig.scripts != widget.initialConfig.scripts) {
       _cfg = widget.initialConfig;
     }
   }
@@ -81,7 +80,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
       ),
     );
     if (result == null || !mounted) return;
-    await widget.onSetupSaveAndStart(result.config, result.keyEdits);
+    await widget.onSetupSave(result.config, result.keyEdits);
   }
 
   @override
@@ -113,9 +112,9 @@ class _ConfigureTabState extends State<ConfigureTab> {
             : (_cfg.targetPlaceId.isNotEmpty ? 'Place ${_cfg.targetPlaceId}' : 'Pick game'));
     final scriptPart = _cfg.scriptMode == 'different'
         ? ' • Per-clone scripts (${widget.clones.length})'
-        : (_cfg.selectedScript == 'none'
+        : (_cfg.scripts.isEmpty
             ? ''
-            : ' • ${_cfg.selectedScript.toUpperCase()}${_cfg.scriptAutoExecute ? " (AutoExec)" : ""}');
+            : ' • ${_cfg.scripts.keys.map((id) => id.toUpperCase()).join(" + ")}');
     return '$gamePart$scriptPart';
   }
 

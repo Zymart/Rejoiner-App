@@ -141,7 +141,7 @@ object DeltaCloneStorage {
 
             // Reload under the same lock so an older monitor tick cannot undo a more recent save.
             val cfg = RejoinerEngine.loadConfig(ctx)
-            val shared = RejoinerEngine.CloneScript(cfg.selectedScript, cfg.scriptAutoExecute)
+            val shared = cfg.sharedScripts
             fun scriptFor(pkg: String) = if (cfg.scriptMode == "different") cfg.perCloneScripts[pkg] ?: shared else shared
             val clones = installed ?: RobloxInspector.listInstalledClones(ctx)
             val loaders = mutableMapOf<String, String>()
@@ -163,16 +163,20 @@ object DeltaCloneStorage {
                 if (!packageName.matches(pkg)) continue
                 val eligible = clone["isDelta"] == true || clone["isClonedByUs"] == true
                 val selection = scriptFor(pkg)
-                val scriptId = selection.scriptId.lowercase()
-                val scriptKey = if (selection.autoExecute && ScriptLoader.acceptsKey(scriptId)) {
-                    scriptKeys?.optString(scriptId).orEmpty()
-                } else ""
-                // Never deliver a saved script key based on a matching package name alone.
-                val trusted = scriptKey.isEmpty() || (clone["isClonedByUs"] == true && isReLifeClone(ctx, pkg))
-                if (!trusted) keySkipped.add(pkg)
-                val content = ScriptLoader.build(scriptId, selection.autoExecute, if (trusted) scriptKey else "")
-                val loaderId = if (content == null) "" else scriptId
-                val src = if (content == null) "" else loaders.getOrPut(content) { stage(content) }
+                // Each entry has its own key and staged file. Pass only allowlisted IDs and
+                // app-private paths to the shell. Reconcile the whole selection in one pass.
+                val trusted by lazy { clone["isClonedByUs"] == true && isReLifeClone(ctx, pkg) }
+                val files = linkedMapOf<String, String>()
+                for ((id, enabled) in selection.scripts) {
+                    if (!enabled) continue
+                    val scriptKey = if (ScriptLoader.acceptsKey(id)) scriptKeys?.optString(id).orEmpty() else ""
+                    val useKey = scriptKey.isEmpty() || trusted
+                    if (!useKey) keySkipped.add(pkg)
+                    val content = ScriptLoader.build(id, true, if (useKey) scriptKey else "") ?: continue
+                    files[id] = loaders.getOrPut(content) { stage(content) }
+                }
+                val src = files.values.joinToString(",")
+                val loaderId = files.keys.joinToString(",")
                 if (!eligible) {
                     cmd.appendLine("sync_clone '$pkg' '$src' '' '$loaderId'")
                     continue

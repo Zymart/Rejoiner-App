@@ -62,29 +62,31 @@ object RejoinerEngine {
         }
     }
 
-    data class CloneScript(
-        val scriptId: String = "none", // "none" | "nousigi" | "buang" | "bigfroot" | "hinahub"
-        val autoExecute: Boolean = false,
-    ) {
-        fun toJson(): JSONObject = JSONObject().apply {
-            put("scriptId", scriptId.ifBlank { "none" })
-            put("autoExecute", autoExecute)
-        }
-
-        fun toMap(): Map<String, Any?> = mapOf(
-            "scriptId" to scriptId.ifBlank { "none" },
-            "autoExecute" to autoExecute,
-        )
+    data class CloneScript(val scripts: Map<String, Boolean> = emptyMap()) {
+        fun toJson(): JSONObject = JSONObject().put("scripts", JSONObject(scripts))
+        fun toMap(): Map<String, Any?> = mapOf("scripts" to scripts)
 
         companion object {
-            fun fromJson(obj: JSONObject): CloneScript = CloneScript(
-                scriptId = obj.optString("scriptId", "none").trim().lowercase().ifBlank { "none" },
-                autoExecute = obj.optBoolean("autoExecute", false),
+            private val ids = listOf("nousigi", "buang", "bigfroot", "hinahub")
+
+            private fun read(values: Map<*, *>?, oldId: Any?, oldSwitch: Any?): CloneScript {
+                if (values != null) return CloneScript(ids.mapNotNull { id ->
+                    (values[id] as? Boolean)?.let { id to it }
+                }.toMap())
+                val id = oldId?.toString()?.trim()?.lowercase()
+                return if (id != null && id in ids) CloneScript(mapOf(id to (oldSwitch == true))) else CloneScript()
+            }
+
+            fun fromJson(obj: JSONObject, shared: Boolean = false): CloneScript = read(
+                obj.optJSONObject("scripts")?.let { values -> ids.associateWith { values.opt(it) } },
+                obj.opt(if (shared) "selectedScript" else "scriptId"),
+                obj.opt(if (shared) "scriptAutoExecute" else "autoExecute")
             )
 
-            fun fromMap(m: Map<*, *>): CloneScript = CloneScript(
-                scriptId = m["scriptId"]?.toString()?.trim()?.lowercase()?.ifBlank { "none" } ?: "none",
-                autoExecute = m["autoExecute"] == true,
+            fun fromMap(m: Map<*, *>, shared: Boolean = false): CloneScript = read(
+                m["scripts"] as? Map<*, *>,
+                m[if (shared) "selectedScript" else "scriptId"],
+                m[if (shared) "scriptAutoExecute" else "autoExecute"]
             )
         }
     }
@@ -96,8 +98,7 @@ object RejoinerEngine {
         val privateServerUrl: String = "",
         val perCloneTargets: Map<String, CloneTarget> = emptyMap(),
         val scriptMode: String = "same", // "same" | "different"
-        val selectedScript: String = "none", // "none" | "nousigi" | "buang" | "bigfroot" | "hinahub"
-        val scriptAutoExecute: Boolean = false,
+        val sharedScripts: CloneScript = CloneScript(),
         val perCloneScripts: Map<String, CloneScript> = emptyMap(),
         val autoStartOnBoot: Boolean = true,
         val autoTileOnLaunch: Boolean = true,
@@ -121,8 +122,7 @@ object RejoinerEngine {
             perCloneTargets.forEach { (k, v) -> targetsObj.put(k, v.toJson()) }
             put("perCloneTargets", targetsObj)
             put("scriptMode", if (scriptMode == "different") "different" else "same")
-            put("selectedScript", selectedScript)
-            put("scriptAutoExecute", scriptAutoExecute)
+            put("scripts", JSONObject(sharedScripts.scripts))
             val scriptsObj = JSONObject()
             perCloneScripts.forEach { (k, v) -> scriptsObj.put(k, v.toJson()) }
             put("perCloneScripts", scriptsObj)
@@ -147,8 +147,7 @@ object RejoinerEngine {
             "privateServerUrl" to privateServerUrl,
             "perCloneTargets" to perCloneTargets.mapValues { it.value.toMap() },
             "scriptMode" to (if (scriptMode == "different") "different" else "same"),
-            "selectedScript" to selectedScript,
-            "scriptAutoExecute" to scriptAutoExecute,
+            "scripts" to sharedScripts.scripts,
             "perCloneScripts" to perCloneScripts.mapValues { it.value.toMap() },
             "autoStartOnBoot" to autoStartOnBoot,
             "autoTileOnLaunch" to autoTileOnLaunch,
@@ -193,8 +192,7 @@ object RejoinerEngine {
                     privateServerUrl = obj.optString("privateServerUrl", "").trim(),
                     perCloneTargets = targetsMap,
                     scriptMode = if (obj.optString("scriptMode", "same") == "different") "different" else "same",
-                    selectedScript = obj.optString("selectedScript", "none").trim().ifBlank { "none" },
-                    scriptAutoExecute = obj.optBoolean("scriptAutoExecute", false),
+                    sharedScripts = CloneScript.fromJson(obj, shared = true),
                     perCloneScripts = scriptsMap,
                     autoStartOnBoot = obj.optBoolean("autoStartOnBoot", true),
                     autoTileOnLaunch = obj.optBoolean("autoTileOnLaunch", true),
@@ -326,8 +324,8 @@ object RejoinerEngine {
             privateServerUrl = map["privateServerUrl"]?.toString()?.trim() ?: cur.privateServerUrl,
             perCloneTargets = nextTargets,
             scriptMode = if (rawScriptMode == "different") "different" else if (rawScriptMode == "same") "same" else cur.scriptMode,
-            selectedScript = map["selectedScript"]?.toString()?.trim()?.lowercase()?.ifBlank { "none" } ?: cur.selectedScript,
-            scriptAutoExecute = (map["scriptAutoExecute"] as? Boolean) ?: cur.scriptAutoExecute,
+            sharedScripts = if (map["scripts"] is Map<*, *> || map.containsKey("selectedScript"))
+                CloneScript.fromMap(map, shared = true) else cur.sharedScripts,
             perCloneScripts = nextScripts,
             autoStartOnBoot = (map["autoStartOnBoot"] as? Boolean) ?: cur.autoStartOnBoot,
             autoTileOnLaunch = (map["autoTileOnLaunch"] as? Boolean) ?: cur.autoTileOnLaunch,

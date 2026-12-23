@@ -26,24 +26,30 @@ replace_if_changed() {
 }
 
 sync_loader() {
-    local dir="$1" dst="" old id
+    local dir="$1" old id src ids="$script_id" sources="$loader"
     [ -d "$dir" ] && [ ! -L "$dir" ] || return 0
-    if [ -n "$loader" ]; then
-        case "$script_id" in
-            buang|nousigi|bigfroot|hinahub) dst="$dir/relife_$script_id.lua" ;;
+    # The host sends matching comma-separated lists of IDs and staged paths.
+    # Finish all requested writes before retiring anything from the previous setup.
+    while [ -n "$ids" ] || [ -n "$sources" ]; do
+        id=${ids%%,*}
+        src=${sources%%,*}
+        case "$id" in
+            buang|nousigi|bigfroot|hinahub) ;;
             *) echo "script_error:$pkg"; return 0 ;;
         esac
-        # Install first. A failed update must not remove the previous selection.
-        if ! replace_if_changed "$loader" "$dst"; then
+        if ! replace_if_changed "$src" "$dir/relife_$id.lua"; then
             echo "script_error:$pkg"
             return 0
         fi
-        echo "script_ok:$pkg"
-    fi
+        case "$ids" in *,*) ids=${ids#*,} ;; *) ids="" ;; esac
+        case "$sources" in *,*) sources=${sources#*,} ;; *) sources="" ;; esac
+    done
+    if [ -n "$loader" ]; then echo "script_ok:$pkg"; fi
     # Only remove ReLife's other selections, never the heartbeat or personal scripts.
     for id in selected_script buang nousigi bigfroot hinahub; do
+        case ",$script_id," in *,"$id",*) continue ;; esac
         old="$dir/relife_$id.lua"
-        if [ "$old" != "$dst" ] && [ -f "$old" ] && [ ! -L "$old" ]; then
+        if [ -f "$old" ] && [ ! -L "$old" ]; then
             rm -f "$old" || echo "script_error:$pkg"
         fi
     done

@@ -278,6 +278,37 @@ cmp "$bk" "$v/Autoexecute/$buang_name"
 sync_family '' "$one" "$buang" buang "$two" "$nk" nousigi >> "$fixture/keylog"
 cmp "$buang" "$v/Autoexecute/$buang_name"
 cmp "$nk" "$ww/Autoexecute/$nousigi_name"
+
+# Both selections must coexist in each existing layout, with their own keys.
+sync_family '' "$one" "$nk,$bk" nousigi,buang "$two" "$nk,$bk" nousigi,buang >> "$fixture/keylog"
+for dir in "$v" "$w" "$ww"; do
+    cmp "$nk" "$dir/Autoexecute/$nousigi_name"
+    cmp "$bk" "$dir/Autoexecute/$buang_name"
+    touch -t 200101010101 "$dir/Autoexecute/$buang_name"
+    echo personal > "$dir/Autoexecute/personal.lua"
+    echo monitor > "$dir/Autoexecute/relife_heartbeat.lua"
+done
+# A failed second write must not clean up the last working selection.
+sync_clone "$one" "$bk,$fixture/missing" '' buang,hinahub > "$fixture/failed"
+grep -Fxq "script_error:$one" "$fixture/failed"
+cmp "$nk" "$v/Autoexecute/$nousigi_name"
+# Only slot two drops Nousigi. On the next shared save, slot one drops it too.
+sync_family '' "$one" "$bk,$nk" buang,nousigi "$two" "$bk" buang >> "$fixture/keylog"
+cmp "$nk" "$v/Autoexecute/$nousigi_name"
+for dir in "$w" "$ww"; do test ! -e "$dir/Autoexecute/$nousigi_name"; done
+sync_family '' "$one" "$bk" buang "$two" "$bk" buang >> "$fixture/keylog"
+for dir in "$v" "$w" "$ww"; do
+    cmp "$bk" "$dir/Autoexecute/$buang_name"
+    test "$before" = "$(stat -c %Y "$dir/Autoexecute/$buang_name")"
+    test ! -e "$dir/Autoexecute/$nousigi_name"
+    grep -Fxq personal "$dir/Autoexecute/personal.lua"
+    grep -Fxq monitor "$dir/Autoexecute/relife_heartbeat.lua"
+done
+sync_clone "$one" "$bk,$nk,$buang,$nousigi" '' buang,nousigi,hinahub,bigfroot >> "$fixture/keylog"
+for id in buang nousigi hinahub bigfroot; do test -s "$v/Autoexecute/relife_$id.lua"; done
+sync_clone "$one" '' '' >> "$fixture/keylog"
+for id in buang nousigi hinahub bigfroot; do test ! -e "$v/Autoexecute/relife_$id.lua"; done
+echo 'Multi-script selection, partial failure, targeted removal and clearing passed.'
 if grep -Eq 'sample-buang|sample-nousigi|test-delta' "$fixture/keylog"; then exit 1; fi
 echo 'Keyed AutoExecute checks passed in both per-clone layouts.'
 echo 'Clone storage checks passed.'

@@ -514,36 +514,27 @@ class CloneTargetConfig {
   }
 }
 
+// A selected script stays available for manual use when its AutoExecute switch is off.
 class CloneScriptConfig {
-  final String scriptId; // "none" | "nousigi" | "buang" | "bigfroot" | "hinahub"
-  final bool autoExecute;
+  final Map<String, bool> scripts;
 
-  const CloneScriptConfig({
-    this.scriptId = 'none',
-    this.autoExecute = false,
-  });
+  const CloneScriptConfig({this.scripts = const {}});
 
-  CloneScriptConfig copyWith({
-    String? scriptId,
-    bool? autoExecute,
-  }) {
-    return CloneScriptConfig(
-      scriptId: scriptId ?? this.scriptId,
-      autoExecute: autoExecute ?? this.autoExecute,
-    );
+  Map<String, dynamic> toMap() => {'scripts': scripts};
+
+  static Map<String, bool> read(Map<dynamic, dynamic> data, {bool shared = false}) {
+    final raw = data['scripts'];
+    if (raw is Map) {
+      return {for (final id in const ['nousigi', 'buang', 'bigfroot', 'hinahub'])
+        if (raw[id] is bool) id: raw[id] as bool};
+    }
+    // Before v1.0.74 each selection was a single ID and switch.
+    final id = data[shared ? 'selectedScript' : 'scriptId']?.toString().trim().toLowerCase();
+    if (id == null || id.isEmpty || id == 'none') return {};
+    return {id: data[shared ? 'scriptAutoExecute' : 'autoExecute'] == true};
   }
 
-  Map<String, dynamic> toMap() => {
-        'scriptId': scriptId,
-        'autoExecute': autoExecute,
-      };
-
-  factory CloneScriptConfig.fromMap(Map<dynamic, dynamic> m) {
-    return CloneScriptConfig(
-      scriptId: m['scriptId']?.toString() ?? 'none',
-      autoExecute: m['autoExecute'] == true,
-    );
-  }
+  factory CloneScriptConfig.fromMap(Map<dynamic, dynamic> m) => CloneScriptConfig(scripts: read(m));
 }
 
 class RejoinerConfig {
@@ -553,8 +544,7 @@ class RejoinerConfig {
   final String privateServerUrl;
   final Map<String, CloneTargetConfig> perCloneTargets;
   final String scriptMode; // "same" | "different"
-  final String selectedScript; // "none" | "nousigi" | "buang" | "bigfroot" | "hinahub"
-  final bool scriptAutoExecute;
+  final Map<String, bool> scripts;
   final Map<String, CloneScriptConfig> perCloneScripts;
   // Script IDs only. Actual keys are never part of the configuration or its backup.
   final Set<String> savedScriptKeys;
@@ -578,8 +568,7 @@ class RejoinerConfig {
     this.privateServerUrl = '',
     this.perCloneTargets = const {},
     this.scriptMode = 'same',
-    this.selectedScript = 'none',
-    this.scriptAutoExecute = false,
+    this.scripts = const {},
     this.perCloneScripts = const {},
     this.savedScriptKeys = const {},
     this.autoStartOnBoot = true,
@@ -603,8 +592,7 @@ class RejoinerConfig {
     String? privateServerUrl,
     Map<String, CloneTargetConfig>? perCloneTargets,
     String? scriptMode,
-    String? selectedScript,
-    bool? scriptAutoExecute,
+    Map<String, bool>? scripts,
     Map<String, CloneScriptConfig>? perCloneScripts,
     bool? autoStartOnBoot,
     bool? autoTileOnLaunch,
@@ -626,8 +614,7 @@ class RejoinerConfig {
       privateServerUrl: privateServerUrl ?? this.privateServerUrl,
       perCloneTargets: perCloneTargets ?? this.perCloneTargets,
       scriptMode: scriptMode ?? this.scriptMode,
-      selectedScript: selectedScript ?? this.selectedScript,
-      scriptAutoExecute: scriptAutoExecute ?? this.scriptAutoExecute,
+      scripts: scripts ?? this.scripts,
       perCloneScripts: perCloneScripts ?? this.perCloneScripts,
       savedScriptKeys: savedScriptKeys,
       autoStartOnBoot: autoStartOnBoot ?? this.autoStartOnBoot,
@@ -652,8 +639,7 @@ class RejoinerConfig {
         'privateServerUrl': privateServerUrl,
         'perCloneTargets': perCloneTargets.map((k, v) => MapEntry(k, v.toMap())),
         'scriptMode': scriptMode,
-        'selectedScript': selectedScript,
-        'scriptAutoExecute': scriptAutoExecute,
+        'scripts': scripts,
         'perCloneScripts': perCloneScripts.map((k, v) => MapEntry(k, v.toMap())),
         'autoStartOnBoot': autoStartOnBoot,
         'autoTileOnLaunch': autoTileOnLaunch,
@@ -697,8 +683,7 @@ class RejoinerConfig {
       privateServerUrl: m['privateServerUrl']?.toString() ?? '',
       perCloneTargets: targets,
       scriptMode: m['scriptMode']?.toString() == 'different' ? 'different' : 'same',
-      selectedScript: m['selectedScript']?.toString() ?? 'none',
-      scriptAutoExecute: m['scriptAutoExecute'] == true,
+      scripts: CloneScriptConfig.read(m, shared: true),
       perCloneScripts: scripts,
       savedScriptKeys: (m['savedScriptKeys'] as List?)?.whereType<String>().toSet() ?? const {},
       autoStartOnBoot: m['autoStartOnBoot'] != false,
