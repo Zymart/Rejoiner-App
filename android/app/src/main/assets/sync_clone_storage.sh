@@ -7,8 +7,8 @@ replace_if_changed() {
         [ -f "$dst" ] || return 1
         cmp "$src" "$dst" >/dev/null 2>&1 && return 0
     fi
-    tmp=$(mktemp "$dst.tmp.XXXXXX") || return 1
-    if cat "$src" > "$tmp" && cmp "$src" "$tmp" >/dev/null 2>&1; then
+    tmp=$(mktemp "$dst.tmp.XXXXXX" 2>/dev/null) || tmp=""
+    if [ -n "$tmp" ] && cat "$src" > "$tmp" 2>/dev/null && cmp "$src" "$tmp" >/dev/null 2>&1; then
         # Some cloud devices use ordinary filesystems instead of emulated
         # storage. Give the clone ownership before restricting its license.
         owner=$(stat -c '%u:%g' "/data/data/$pkg" 2>/dev/null) || owner=""
@@ -17,11 +17,21 @@ replace_if_changed() {
             license|relife_buang.lua|relife_nousigi.lua) chmod 600 "$tmp" 2>/dev/null || : ;;
             *) chmod 644 "$tmp" 2>/dev/null || : ;;
         esac
-        if mv -f "$tmp" "$dst" && cmp "$src" "$dst" >/dev/null 2>&1; then
+        if mv -f "$tmp" "$dst" 2>/dev/null && cmp "$src" "$dst" >/dev/null 2>&1; then
             return 0
         fi
     fi
-    rm -f "$tmp"
+    if [ -n "$tmp" ]; then rm -f "$tmp"; fi
+    # Fallback for UGPhone / FUSE / sdcardfs volumes that reject mktemp or temp-file renames
+    if [ ! -L "$dst" ] && cat "$src" > "$dst" 2>/dev/null && cmp "$src" "$dst" >/dev/null 2>&1; then
+        owner=$(stat -c '%u:%g' "/data/data/$pkg" 2>/dev/null) || owner=""
+        if [ -n "$owner" ]; then chown "$owner" "$dst" 2>/dev/null || :; fi
+        case "${dst##*/}" in
+            license|relife_buang.lua|relife_nousigi.lua) chmod 600 "$dst" 2>/dev/null || : ;;
+            *) chmod 644 "$dst" 2>/dev/null || : ;;
+        esac
+        return 0
+    fi
     return 1
 }
 
@@ -143,6 +153,13 @@ sync_clone() {
         parent="$base/$layout"
         [ -d "$parent" ] && [ ! -L "$parent" ] || continue
         if [ "$layout" = gloop/gloop ] && [ -L "$base/gloop" ]; then continue; fi
+        if [ "${license_only:-0}" != 1 ]; then
+            for auto in "$parent"/[Aa]uto[Ee]xecute; do
+                [ -d "$auto" ] || continue
+                found=1
+                sync_loader "$auto"
+            done
+        fi
         for dir in "$parent"/[Ee]xternal "$parent"/[Ee]xternals "$parent"/[Ii]nternal "$parent"/[Ii]nternals; do
             [ -d "$dir" ] && [ ! -L "$dir" ] || continue
             # SeaPhone keeps Internals inside external, alongside Autoexecute.

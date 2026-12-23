@@ -154,6 +154,21 @@ object DeltaCloneStorage {
             if (scanLegacy) {
                 cmd.appendLine("rm -f '/storage/emulated/0/Delta/Autoexecute/relife_selected_script.lua' || echo legacy_failed")
             }
+            // Also sync shared non-keyed scripts (e.g. BigFroot / HinaHub) into UGPhone's shared /sdcard/Delta/Autoexecute if it exists.
+            // Never place user secret keys (Buang/Nousigi keys) into shared /sdcard storage.
+            val sharedPublicFiles = linkedMapOf<String, String>()
+            if (cfg.scriptMode != "different") {
+                for ((id, enabled) in shared.scripts) {
+                    if (!enabled) continue
+                    val hasSecretKey = ScriptLoader.acceptsKey(id) && !scriptKeys?.optString(id).isNullOrBlank()
+                    if (hasSecretKey) continue
+                    val content = ScriptLoader.build(id, true, "") ?: continue
+                    sharedPublicFiles[id] = loaders.getOrPut(content) { stage(content) }
+                }
+            }
+            val pubSrc = sharedPublicFiles.values.joinToString(",")
+            val pubIds = sharedPublicFiles.keys.joinToString(",")
+            cmd.appendLine("pkg=shared_delta; loader='$pubSrc'; script_id='$pubIds'; for sd in /storage/emulated/0/Delta/[Aa]uto[Ee]xecute; do [ -d \"\$sd\" ] && [ ! -L \"\$sd\" ] && sync_loader \"\$sd\"; done")
             val keySkipped = mutableSetOf<String>()
             // Package names alone do not establish that two clones belong to the
             // same installation family. Never transfer a file between signers.
