@@ -5,10 +5,10 @@ replace_if_changed() {
     [ -f "$src" ] && [ ! -L "$dst" ] || return 1
     if [ -e "$dst" ]; then
         [ -f "$dst" ] || return 1
-        cmp -s "$src" "$dst" && return 0
+        cmp "$src" "$dst" >/dev/null 2>&1 && return 0
     fi
     tmp=$(mktemp "$dst.tmp.XXXXXX") || return 1
-    if cat "$src" > "$tmp" && cmp -s "$src" "$tmp"; then
+    if cat "$src" > "$tmp" && cmp "$src" "$tmp" >/dev/null 2>&1; then
         # Some cloud devices use ordinary filesystems instead of emulated
         # storage. Give the clone ownership before restricting its license.
         owner=$(stat -c '%u:%g' "/data/data/$pkg" 2>/dev/null) || owner=""
@@ -18,7 +18,7 @@ replace_if_changed() {
         else
             chmod 644 "$tmp" 2>/dev/null || :
         fi
-        if mv -f "$tmp" "$dst" && cmp -s "$src" "$dst"; then
+        if mv -f "$tmp" "$dst" && cmp "$src" "$dst" >/dev/null 2>&1; then
             return 0
         fi
     fi
@@ -50,10 +50,22 @@ sync_loader() {
     done
 }
 
+# Some emulated volumes allow creating a file but reject temp-file renames.
+# Use exclusive creation only for a missing license, never truncate an existing one.
+create_license() {
+    local dst="$1" owner
+    [ -s "$keyfile" ] && [ ! -e "$dst" ] && [ ! -L "$dst" ] || return 1
+    (umask 077; set -C; cat "$keyfile" > "$dst") 2>/dev/null || return 1
+    owner=$(stat -c '%u:%g' "/data/data/$pkg" 2>/dev/null) || owner=""
+    if [ -n "$owner" ]; then chown "$owner" "$dst" 2>/dev/null || :; fi
+    [ -s "$dst" ] && cmp "$keyfile" "$dst" >/dev/null 2>&1
+}
+
 sync_cache() {
     local cache="$1" tag="$2" dst="$1/license" size=0 seen=0
     [ -d "$cache" ] && [ ! -L "$cache" ] || return 0
     echo "cache:$pkg"
+    echo "cache_path:$pkg:$tag"
     if [ -L "$dst" ] || { [ -e "$dst" ] && [ ! -f "$dst" ]; }; then
         echo "key_error:$pkg"
         return 0
@@ -66,10 +78,12 @@ sync_cache() {
     case "$receipts" in
         *"|$tag|"*|*"|${tag%/*}|"*) seen=1 ;;
     esac
+    if [ "${repair_only:-0}" = 1 ] && [ "$size" -gt 8 ]; then seen=1; fi
     if [ -n "$keyfile" ]; then
-        # Preserve a nonempty license Delta refreshed itself. Repair missing,
-        # empty or truncated files even when the same path was delivered before.
-        if { [ "$seen" = 1 ] && [ "$size" -gt 8 ]; } || replace_if_changed "$keyfile" "$dst"; then
+        # A repair without a new submission leaves Delta's own refreshed file intact.
+        if [ "$seen" = 1 ] && [ "$size" -gt 8 ]; then
+            echo "delivered:$pkg:$tag"
+        elif [ -s "$keyfile" ] && { replace_if_changed "$keyfile" "$dst" || create_license "$dst"; }; then
             echo "delivered:$pkg:$tag"
         else
             echo "key_error:$pkg"
@@ -77,7 +91,18 @@ sync_cache() {
         fi
     elif [ "$size" -le 8 ]; then
         echo "missing:$pkg"
+        echo "missing_file:$pkg:$tag"
         return 0
+    fi
+    if [ "${license_only:-0}" = 1 ]; then
+        if [ -n "$keyfile" ] && [ -s "$dst" ] && cmp "$keyfile" "$dst" >/dev/null 2>&1; then
+            echo "verified_file:$pkg:$tag"
+        elif [ -s "$dst" ] && { [ -z "$keyfile" ] || [ "$seen" = 1 ]; }; then
+            echo "existing_file:$pkg:$tag"
+        else
+            echo "key_error:$pkg"
+            return 0
+        fi
     fi
     echo "licensed:$pkg"
 }
@@ -107,6 +132,7 @@ sync_clone() {
             for cache in "$dir"/[Cc]ache; do
                 sync_cache "$cache" "$layout/${dir##*/}/${cache##*/}"
             done
+            if [ "${license_only:-0}" = 1 ]; then continue; fi
             case "${dir##*/}" in [Ii]nternal*) continue ;; esac
             for auto in "$dir"/[Aa]uto[Ee]xecute; do
                 [ -d "$auto" ] || continue

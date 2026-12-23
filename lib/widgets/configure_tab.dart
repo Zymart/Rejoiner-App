@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/clone_models.dart';
+import '../services/cloner_bridge.dart';
 import '../theme/cyber_theme.dart';
 import 'cyber_chrome.dart';
 import 'setup_rejoiner_sheet.dart';
@@ -190,6 +191,20 @@ class _ConfigureTabState extends State<ConfigureTab> {
                 ),
               ),
             ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        OutlinedButton.icon(
+          onPressed: () => showDialog<void>(
+            context: context,
+            builder: (_) => const _DeltaLicenseDialog(),
+          ),
+          icon: const Icon(Icons.key_rounded, size: 18),
+          label: const Text('Delta license'),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: CyberColors.cyan,
+            side: const BorderSide(color: CyberColors.border),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           ),
         ),
         const SizedBox(height: 16),
@@ -505,6 +520,88 @@ class _ConfigureTabState extends State<ConfigureTab> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _DeltaLicenseDialog extends StatefulWidget {
+  const _DeltaLicenseDialog();
+
+  @override
+  State<_DeltaLicenseDialog> createState() => _DeltaLicenseDialogState();
+}
+
+class _DeltaLicenseDialogState extends State<_DeltaLicenseDialog> {
+  final _key = TextEditingController();
+  bool _busy = false;
+  String _report = '';
+
+  @override
+  void dispose() {
+    _key.dispose();
+    super.dispose();
+  }
+
+  Future<void> _apply() async {
+    if (_busy) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _busy = true;
+      _report = '';
+    });
+    final key = _key.text.trim();
+    _key.clear();
+    String report;
+    try {
+      report = await ClonerBridge.syncDeltaLicense(key);
+    } catch (_) {
+      report = 'Could not check clone folders. Try again.';
+    }
+    if (mounted) {
+      setState(() {
+        _report = report;
+        _busy = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      scrollable: true,
+      backgroundColor: CyberColors.surface,
+      title: const Text('Delta license'),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Leave blank to repair missing files with your saved key. Enter a new key to save it on this device and replace the key in all clone caches.'),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _key,
+              enabled: !_busy,
+              obscureText: true,
+              enableSuggestions: false,
+              autocorrect: false,
+              enableIMEPersonalizedLearning: false,
+              decoration: const InputDecoration(labelText: 'Delta key (optional)'),
+              onSubmitted: (_) => _apply(),
+            ),
+            if (_report.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              Text(_report, style: const TextStyle(fontSize: 13, height: 1.4)),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close')),
+        FilledButton(
+          onPressed: _busy ? null : _apply,
+          child: Text(_busy ? 'Checking…' : 'Apply & verify'),
+        ),
+      ],
     );
   }
 }

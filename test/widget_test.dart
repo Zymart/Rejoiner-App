@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:delta_cloner/widgets/configure_tab.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:delta_cloner/models/clone_models.dart';
 import 'package:delta_cloner/widgets/cyber_chrome.dart';
@@ -7,6 +9,46 @@ import 'package:delta_cloner/widgets/setup_rejoiner_sheet.dart';
 import 'package:delta_cloner/theme/cyber_theme.dart';
 
 void main() {
+  testWidgets('Delta license repairs and verifies without starting Rejoiner', (tester) async {
+    const channel = MethodChannel('com.roblox.cloner/engine');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final requests = <MethodCall>[];
+    const verified = 'Verified • com.roblox.clienw/files/gloop/external/Internals/Cache/license';
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      requests.add(call);
+      return requests.length == 1 ? 'No Delta key saved in ReLife.' : verified;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(MaterialApp(
+      theme: buildCyberTheme(),
+      home: Scaffold(body: ConfigureTab(
+        initialConfig: const RejoinerConfig(),
+        driveSourceUrl: '',
+        clones: const [],
+        onSave: (_, __) async {},
+        onSetupSaveAndStart: (_) async => fail('Should not start Rejoiner'),
+        onTestWebhook: (_) async {},
+        onApplyGrid: (_) async {},
+        onGrantPermissions: () async {},
+        onCheckUpdates: () async {},
+      )),
+    ));
+    await tester.tap(find.text('Delta license'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Apply & verify'));
+    await tester.pumpAndSettle();
+    expect(find.text('No Delta key saved in ReLife.'), findsOneWidget);
+    final field = find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField));
+    expect(tester.widget<TextField>(field).obscureText, isTrue);
+    await tester.enterText(field, ' fixture-key ');
+    await tester.tap(find.text('Apply & verify'));
+    await tester.pumpAndSettle();
+    expect(requests.map((call) => call.method), ['syncDeltaLicense', 'syncDeltaLicense']);
+    expect(requests.map((call) => call.arguments['key']), ['', 'fixture-key']);
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    expect(find.text(verified), findsOneWidget);
+  });
+
   test('Every script loader supports AutoExecute without a prefilled key', () {
     final loaders = kScriptChoices.where((item) => item.loader.isNotEmpty);
     expect(loaders.map((item) => item.id), containsAll(['nousigi', 'buang', 'bigfroot', 'hinahub']));

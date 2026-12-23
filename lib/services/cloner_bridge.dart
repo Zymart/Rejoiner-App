@@ -278,6 +278,10 @@ class ClonerBridge {
   static Future<bool> openExternalUrl(String url) async =>
       (await _method.invokeMethod<bool>('openExternalUrl', {'url': url.trim()})) == true;
 
+  static Future<String> syncDeltaLicense(String key) async =>
+      await _method.invokeMethod<String>('syncDeltaLicense', {'key': key.trim()}) ??
+      'Could not confirm license files.';
+
   static Future<RejoinerConfig> getRejoinerConfig() async {
     final res = await _method.invokeMethod<Map<dynamic, dynamic>>('getRejoinerConfig');
     return RejoinerConfig.fromMap(res ?? const {});

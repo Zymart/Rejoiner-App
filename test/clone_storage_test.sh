@@ -135,4 +135,35 @@ test ! -e "$a/Autoexecute/$nousigi_name"
 test ! -e "$b/Autoexecute/$nousigi_name"
 grep -Fx personal "$a/Autoexecute/mine.lua"
 cmp "$nousigi" "$c/Autoexecute/$nousigi_name"
+
+# The standalone license action runs without setup and never touches loaders.
+license_only=1
+single="$data_root/$three/files/gloop/gloop/external/internal/cache"
+mkdir -p "$single"
+sync_clone "$three" '' '' '||' > "$fixture/no-key"
+grep -Fx "missing_file:$three:gloop/gloop/external/internal/cache" "$fixture/no-key"
+test ! -e "$single/license"
+# Simulate a filesystem that denies staging files in Cache.
+(
+    mktemp() { return 1; }
+    sync_clone "$three" '' "$key" '||'
+) > "$fixture/direct"
+test -f "$single/license"
+cmp "$key" "$single/license"
+grep -Fx "verified_file:$three:gloop/gloop/external/internal/cache" "$fixture/direct"
+grep -Fx "verified_file:$three:gloop/external/Internals/Cache" "$fixture/direct"
+if grep -Fq 'fixture-key' "$fixture/direct"; then exit 1; fi
+cmp "$nousigi" "$e/Autoexecute/$nousigi_name"
+echo refreshed-by-delta > "$single/license"
+repair_only=1
+sync_clone "$three" '' "$key" '||' > "$fixture/repair"
+grep -Fx "existing_file:$three:gloop/gloop/external/internal/cache" "$fixture/repair"
+grep -Fx refreshed-by-delta "$single/license"
+repair_only=0
+# A filename conflict cannot be reported as a verified file.
+rm "$single/license"
+mkdir "$single/license"
+sync_clone "$three" '' "$key" '||' > "$fixture/conflict"
+grep -Fx "key_error:$three" "$fixture/conflict"
+if grep -Fxq "verified_file:$three:gloop/gloop/external/internal/cache" "$fixture/conflict"; then exit 1; fi
 echo 'Clone storage checks passed.'

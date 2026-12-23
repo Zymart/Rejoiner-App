@@ -16,7 +16,8 @@ object DeltaCloneStorage {
         val missingKeys: Set<String> = emptySet(),
         val keyErrors: Set<String> = emptySet(),
         val scriptErrors: Set<String> = emptySet(),
-        val keyApplied: Boolean = false
+        val keyApplied: Boolean = false,
+        val licenseReport: String = ""
     )
 
     private val packageName = Regex("[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+")
@@ -63,7 +64,8 @@ object DeltaCloneStorage {
         ctx: Context,
         installed: List<Map<String, Any?>>? = null,
         dashboardKey: String = "",
-        scanLegacy: Boolean = false
+        scanLegacy: Boolean = false,
+        licenseOnly: Boolean = false
     ): Result {
         val staged = mutableListOf<File>()
         return try {
@@ -88,7 +90,7 @@ object DeltaCloneStorage {
                 state.put("key", submitted).put("delivered", JSONArray())
                 save(file, state)
             }
-            if (!RobloxInspector.isRootAvailable()) return Result("AutoExecute sync requires root.")
+            if (!RobloxInspector.isRootAvailable()) return Result("Clone file sync requires root access.")
             val key = state.optString("key")
             val keyPath = if (key.isEmpty()) "" else stage(key)
             val previous = state.optJSONArray("delivered") ?: JSONArray()
@@ -103,6 +105,8 @@ object DeltaCloneStorage {
             val cmd = StringBuilder(ctx.assets.open("sync_clone_storage.sh").bufferedReader().use { it.readText() }
                 .replace("\r\n", "\n")).appendLine()
             cmd.appendLine("data_root=/storage/emulated/0/Android/data")
+            cmd.appendLine("repair_only=${if (licenseOnly && submitted.isBlank()) 1 else 0}")
+            cmd.appendLine("license_only=${if (licenseOnly) 1 else 0}")
             cmd.appendLine("scan_legacy=${if (scanLegacy) 1 else 0}")
             if (scanLegacy) {
                 cmd.appendLine("rm -f '/storage/emulated/0/Delta/Autoexecute/relife_selected_script.lua' || echo legacy_failed")
@@ -110,9 +114,10 @@ object DeltaCloneStorage {
             for (clone in clones) {
                 val pkg = clone["pkg"] as? String ?: continue
                 if (!packageName.matches(pkg)) continue
+                if (licenseOnly && clone["isDelta"] != true && clone["isClonedByUs"] != true) continue
                 val selection = if (cfg.scriptMode == "different") cfg.perCloneScripts[pkg] ?: shared else shared
                 val scriptId = selection.scriptId.lowercase()
-                val content = buildScriptLua(scriptId, selection.autoExecute)
+                val content = if (licenseOnly) null else buildScriptLua(scriptId, selection.autoExecute)
                 val loaderId = if (content == null) "" else scriptId
                 val src = if (content == null) "" else loaders.getOrPut(content) { stage(content) }
                 val cacheKey = if (clone["isDelta"] == true || clone["isClonedByUs"] == true) keyPath else ""
@@ -140,8 +145,38 @@ object DeltaCloneStorage {
                 "legacy_failed" in lines -> "Could not remove the previous shared loader."
                 else -> ""
             }
+            val report = if (!licenseOnly) "" else buildString {
+                append(if (key.isBlank()) "No Delta key saved in ReLife." else "Delta key saved on this device.")
+                if (clones.isEmpty()) append("\nNo installed clones found.")
+                val paths = values("cache_path:").filter { receipt.matches(it) }
+                val verified = values("verified_file:")
+                val existing = values("existing_file:")
+                val missing = values("missing_file:")
+                for (clone in clones) {
+                    val pkg = clone["pkg"] as? String ?: continue
+                    val label = clone["label"]?.toString().orEmpty().ifBlank { pkg }
+                    append("\n\n$label")
+                    if (clone["isDelta"] != true && clone["isClonedByUs"] != true) {
+                        append(" • Unrecognized clone, skipped")
+                        continue
+                    }
+                    val found = paths.filter { it.startsWith("$pkg:") }
+                    if (found.isEmpty()) append(" • No cache found. Open this clone first.")
+                    for (path in found) {
+                        val status = when (path) {
+                            in verified -> "Verified"
+                            in existing -> "Existing file kept"
+                            in missing -> "Key needed"
+                            else -> "Write failed"
+                        }
+                        val folder = path.substringAfter(':').removePrefix("./")
+                        append("\n$status • $pkg/files/$folder/license")
+                    }
+                }
+            }
             Result(
                 warning = warning,
+                licenseReport = report,
                 missingKeys = values("missing:"),
                 keyErrors = keyErrors,
                 scriptErrors = scriptErrors,

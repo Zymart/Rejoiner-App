@@ -453,6 +453,23 @@ class MainActivity : FlutterActivity() {
                 mainHandler.post { result.success(ok) }
             }
 
+            "syncDeltaLicense" -> {
+                val key = call.argument<String>("key").orEmpty().trim()
+                if (!LicenseManager.isLicensedInSession()) {
+                    result.success("Verify your ReLife license first.")
+                    return
+                }
+                if (key.isNotEmpty() && (key.length < 4 || key.any { it.isWhitespace() })) {
+                    result.success("Enter your Delta key without spaces.")
+                    return
+                }
+                ioExec.execute {
+                    val synced = DeltaCloneStorage.sync(applicationContext, dashboardKey = key, licenseOnly = true)
+                    val report = synced.licenseReport.ifEmpty { synced.warning }
+                    mainHandler.post { result.success(report) }
+                }
+            }
+
             "getRejoinerConfig" -> ioExec.execute {
                 val cfg = RejoinerEngine.loadConfig(this).toMap()
                 mainHandler.post { result.success(cfg) }
