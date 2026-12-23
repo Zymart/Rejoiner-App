@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import org.json.JSONObject
 import java.io.File
@@ -469,15 +470,11 @@ object RejoinerEngine {
         return display.height >= display.width
     }
 
-    // SeaPhone uses natural phone orientation. Never derive a quarter turn from
-    // width/height during an activity transition, or ignore ReLife's portrait request.
-    private val portraitCommands = listOf(
-        "settings put system accelerometer_rotation 0",
-        "settings put system user_rotation 0",
-        "wm user-rotation lock 0 || cmd window user-rotation lock 0 || wm set-user-rotation lock 0",
-        "wm set-ignore-orientation-request false || cmd window set-ignore-orientation-request false",
-        "wm fixed-to-user-rotation enabled || cmd window fixed-to-user-rotation enabled"
-    )
+    private fun rotationScript(ctx: Context): String =
+        ctx.assets.open("rejoiner_rotation.sh").bufferedReader().use { it.readText() }
+            .replace("\r\n", "\n") + "\n"
+
+    private fun portraitCommand(ctx: Context) = rotationScript(ctx) + "lock_portrait ${Build.VERSION.SDK_INT}"
 
     private fun waitForPortrait(ctx: Context): Boolean {
         repeat(16) {
@@ -495,7 +492,8 @@ object RejoinerEngine {
             pathPrefix +
                 "wm size 2>/dev/null; echo '---'; wm density 2>/dev/null; echo '---'; " +
                 "settings get system user_rotation 2>/dev/null; echo '---'; " +
-                "settings get system accelerometer_rotation 2>/dev/null",
+                "settings get system accelerometer_rotation 2>/dev/null; echo '---'; " +
+                "wm fixed-to-user-rotation 2>/dev/null; echo '---'; wm get-ignore-orientation-request 2>/dev/null",
             timeoutSec = 15L
         )
         val parts = out.split("---")
@@ -527,10 +525,14 @@ object RejoinerEngine {
         val currentDpi = dpiMatch?.groupValues?.get(1)?.toIntOrNull()
             ?: dm.densityDpi
 
-        val cmds = portraitCommands.toMutableList()
+        val cmds = mutableListOf<String>()
         val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         if (!prefs.contains("original_rotation") && curRot in 0..3 && curAccel in 0..1) {
-            prefs.edit().putInt("original_rotation", curRot).putInt("original_accel", curAccel).commit()
+            val fixed = parts.getOrNull(4)?.trim()
+                ?.takeIf { it in setOf("enabled", "disabled", "default", "enabled_if_no_auto_rotation") } ?: "default"
+            val ignored = parts.getOrNull(5)?.contains("ignoreOrientationRequest true") == true
+            prefs.edit().putInt("original_rotation", curRot).putInt("original_accel", curAccel)
+                .putString("original_fixed", fixed).putBoolean("original_ignore", ignored).commit()
         }
         // Keep Developer Options "Smallest width" = 720dp (e.g. 720x1280 -> 160dpi, 1080x1920 -> 240dpi)
         if (w > 0 && h > 0 && currentDpi > 0) {
@@ -552,16 +554,10 @@ object RejoinerEngine {
         }
 
         if (running.get()) {
+            // Apply the lock after density changes and keep it through game joins.
+            cmds.add(portraitCommand(ctx))
             RobloxInspector.execRoot(pathPrefix + cmds.joinToString("; "), timeoutSec = 15L)
-            if (!waitForPortrait(ctx) && running.get()) {
-                // Some cloud ROMs use a landscape-native display. Let Android honor
-                // the activity's portrait request instead of pinning a sideways screen.
-                RobloxInspector.execRoot(
-                    "wm fixed-to-user-rotation disabled || cmd window fixed-to-user-rotation disabled",
-                    timeoutSec = 4L
-                )
-                waitForPortrait(ctx)
-            }
+            waitForPortrait(ctx)
         }
     }
 
@@ -570,20 +566,15 @@ object RejoinerEngine {
         if (!prefs.contains("original_rotation")) return
         val rotation = prefs.getInt("original_rotation", -1)
         val accel = prefs.getInt("original_accel", -1)
-        val commands = mutableListOf(
-            "wm set-ignore-orientation-request false || cmd window set-ignore-orientation-request false",
-            "wm fixed-to-user-rotation default || cmd window fixed-to-user-rotation default"
-        )
-        if (rotation in 0..3 && accel in 0..1) {
-            val mode = if (accel == 1) "free" else "lock $rotation"
-            commands.add("wm user-rotation $mode || cmd window user-rotation $mode || wm set-user-rotation $mode")
-            commands.add("settings put system user_rotation $rotation")
-            commands.add("settings put system accelerometer_rotation $accel")
-        }
-        commands.add("echo rotation_restored")
-        val result = RobloxInspector.execRoot(commands.joinToString("; "), timeoutSec = 8L)
-        if ("rotation_restored" in result) {
-            prefs.edit().remove("original_rotation").remove("original_accel").apply()
+        if (rotation !in 0..3 || accel !in 0..1) return
+        val fixed = prefs.getString("original_fixed", "default")
+            ?.takeIf { it in setOf("enabled", "disabled", "default", "enabled_if_no_auto_rotation") } ?: "default"
+        val ignored = prefs.getBoolean("original_ignore", false)
+        val command = rotationScript(ctx) +
+            "rotation_policy ${Build.VERSION.SDK_INT} $rotation $accel $fixed $ignored && echo rotation_restored"
+        if ("rotation_restored" in RobloxInspector.execRoot(command, timeoutSec = 8L)) {
+            prefs.edit().remove("original_rotation").remove("original_accel")
+                .remove("original_fixed").remove("original_ignore").apply()
         }
     }
 
@@ -661,32 +652,36 @@ object RejoinerEngine {
 
     private val correctingRotation = AtomicBoolean(false)
 
-    // Respond to an older installed clone rotating the display between monitor checks.
-    @Synchronized
+    // Joining a game may rotate the display while the regular monitor is busy
+    // launching other clones. Never tie orientation recovery to that queue.
     fun onLandscapeDetected(ctx: Context) {
-        if (!running.get() || pendingDisplaySetup.get() || correctingRotation.get()) return
+        if (!running.get() || pendingDisplaySetup.get() || inPortrait(ctx)) return
+        if (!correctingRotation.compareAndSet(false, true)) return
         val app = ctx.applicationContext
-        scheduler?.execute {
-            if (!running.get() || inPortrait(app) || !RobloxInspector.isRootAvailable()) return@execute
-            correctingRotation.set(true)
+        Thread {
             try {
-                runCatching { preparePortraitDisplay(app, loadConfig(app).fpsOptimization) }
-                RejoinerOverlayController.refreshGeometry(app)
+                synchronized(rotationLock) {
+                    if (!running.get() || inPortrait(app) || !RobloxInspector.isRootAvailable()) return@synchronized
+                    RobloxInspector.execRoot(portraitCommand(app), timeoutSec = 6L)
+                    if (waitForPortrait(app)) RejoinerOverlayController.refreshGeometry(app)
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("Rejoiner", "Portrait recovery failed. Will retry during monitoring.", e)
             } finally {
                 correctingRotation.set(false)
             }
-        }
+        }.apply { name = "RejoinerPortrait"; isDaemon = true; start() }
     }
 
     private fun monitorTick(ctx: Context) {
         val cfg = loadConfig(ctx)
         val root = RobloxInspector.isRootAvailable()
-        if (root && (pendingDisplaySetup.getAndSet(false) || !inPortrait(ctx))) {
+        if (root && pendingDisplaySetup.getAndSet(false)) {
             runCatching { preparePortraitDisplay(ctx, cfg.fpsOptimization) }
             if (!running.get()) return
             RejoinerOverlayController.refreshGeometry(ctx)
         }
-        if (!inPortrait(ctx)) return // Retry before purging or launching any clone.
+        if (root && !inPortrait(ctx)) onLandscapeDetected(ctx)
         if (pendingHeartbeatSetup.getAndSet(false)) {
             runCatching { DeltaHeartbeatManager.ensureScriptInstalled(ctx) }
         }
@@ -1133,12 +1128,11 @@ object RejoinerEngine {
         reason: String
     ) {
         val now = System.currentTimeMillis()
-        val m = RobloxInspector.getRealScreenMetrics(ctx)
-        if (m.width > m.height) {
-            onLandscapeDetected(ctx)
-            return
-        }
+        val live = RobloxInspector.getRealScreenMetrics(ctx)
+        if (live.width > live.height) onLandscapeDetected(ctx)
         if (cfg.autoTileOnLaunch && RobloxInspector.isRootAvailable()) {
+            // Keep the next slot in the portrait grid during a transient rotation.
+            val m = if (live.width > live.height) live.copy(width = live.height, height = live.width) else live
             val rect = RobloxInspector.computeSlotBounds(m, idx, total)
             RobloxInspector.writeCloneFloatingBounds(pkg, rect, m.width, m.height)
         }
@@ -1274,7 +1268,6 @@ object RejoinerEngine {
         )
         val isPaused = running.get() && paused.get()
         val isPurging = purgingNow.get()
-        val waitingForPortrait = running.get() && !inPortrait(ctx)
         val cloneItems = clones.map { c ->
             val pkg = c["pkg"].toString()
             val ramMb = (c["ramMb"] as? Number)?.toInt() ?: 0
@@ -1307,7 +1300,6 @@ object RejoinerEngine {
                 else -> "STOPPED"
             }
             val effectiveDetail = when {
-                waitingForPortrait -> "Waiting for portrait display..."
                 isPurging -> "Clearing background apps..."
                 loggedOut -> acct?.reason?.ifBlank { "Signed out — please log in again" } ?: "Signed out — please log in again"
                 isPaused -> if (ramMb > 0) "Paused • ${ramMb}MB" else "Paused"

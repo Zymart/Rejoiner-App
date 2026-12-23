@@ -102,6 +102,9 @@ public final class FloatingWindowController implements Application.ActivityLifec
             mainHandler.post(new Runnable() {
                 @Override
                 public void run() {
+                    if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+                        requestPortrait(activeActivity);
+                    }
                     boolean changed = refreshLiveScreenSize();
                     if (changed) {
                         handleScreenGeometryChanged();
@@ -448,10 +451,23 @@ public final class FloatingWindowController implements Application.ActivityLifec
         }
     }
 
+    private void requestPortrait(Activity activity) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        // Some games set their own orientation after reading the manifest.
+        try {
+            if (activity.getRequestedOrientation() != ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
+                activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            }
+        } catch (IllegalStateException ignored) {
+            // Some Android versions disallow orientation changes on translucent activities.
+        }
+    }
+
     private void applyWindowBounds(final Activity act) {
         if (act == null || !CloneBootstrapProvider.floatingEnabled || isApplyingWindow) return;
         isApplyingWindow = true;
         try {
+            if (act == activeActivity && !isMinimized) requestPortrait(act);
             refreshLiveScreenSize();
             applyVirtual720DpIfNeeded(act);
             currentRect = clampRect(currentRect);
@@ -1057,14 +1073,7 @@ public final class FloatingWindowController implements Application.ActivityLifec
     public void onActivityResumed(Activity activity) {
         if (!CloneBootstrapProvider.floatingEnabled) return;
         mainHandler.removeCallbacks(hideOverlaysRunnable);
-        // Some games set their own orientation after reading the manifest.
-        try {
-            if (activity.getRequestedOrientation() != ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
-                activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
-            }
-        } catch (IllegalStateException ignored) {
-            // Some Android versions disallow orientation changes on translucent activities.
-        }
+        requestPortrait(activity);
         resumedCount++;
         activeActivity = activity;
         isMinimized = false;
@@ -1162,7 +1171,10 @@ public final class FloatingWindowController implements Application.ActivityLifec
             }
         }
 
-        @Override public void onContentChanged() { if (base != null) base.onContentChanged(); }
+        @Override public void onContentChanged() {
+            if (base != null) base.onContentChanged();
+            if (activity == activeActivity && !isMinimized) requestPortrait(activity);
+        }
 
         @Override
         public void onWindowFocusChanged(boolean hasFocus) {
