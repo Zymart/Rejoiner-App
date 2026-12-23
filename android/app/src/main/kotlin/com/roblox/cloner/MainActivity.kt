@@ -42,6 +42,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        LiveDashboard.attach(applicationContext, flutterEngine)
 
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, PROGRESS_CHANNEL).setStreamHandler(
             object : EventChannel.StreamHandler {
@@ -58,6 +59,11 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL).setMethodCallHandler { call, result ->
             handleMethodCall(call, result)
         }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        LiveDashboard.detach(flutterEngine)
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     private fun handleMethodCall(call: MethodCall, result: MethodChannel.Result) {

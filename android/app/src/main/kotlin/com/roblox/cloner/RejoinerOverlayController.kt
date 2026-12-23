@@ -73,7 +73,8 @@ object RejoinerOverlayController {
     }
 
     private fun canDraw(ctx: Context): Boolean {
-        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx)
+        return !LiveDashboard.enabled() &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx))
     }
 
     private fun attachOverlay(ctx: Context, isPaused: Boolean) {

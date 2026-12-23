@@ -1,16 +1,23 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../models/clone_models.dart';
+import '../models/live_state.dart';
 import '../theme/cyber_theme.dart';
 import 'cyber_chrome.dart';
+import 'live_dashboard.dart';
 
-/// Rejoiner tab & active Console-only view.
-/// When running: displays PAUSE/RESUME + STOP side-by-side and a 2-column grid of
-/// vertical account cards (username top-left, Roblox avatar top-center, status below).
+/// Keep the original account cards unless the owner switches to live previews.
 class RejoinerTab extends StatelessWidget {
   final RejoinerStatusInfo status;
   final bool busy;
   final VoidCallback onToggleRejoiner;
   final VoidCallback onTogglePause;
+  final bool isOwner;
+  final LiveState live;
+  final ValueListenable<LiveState>? liveUpdates;
+  final ValueChanged<bool>? onModeChanged;
+  final ValueChanged<String>? onLaunchLive;
+  final LiveTouch? onLiveTouch;
 
   const RejoinerTab({
     super.key,
@@ -18,10 +25,26 @@ class RejoinerTab extends StatelessWidget {
     required this.busy,
     required this.onToggleRejoiner,
     required this.onTogglePause,
+    this.isOwner = false,
+    this.live = const LiveState(),
+    this.liveUpdates,
+    this.onModeChanged,
+    this.onLaunchLive,
+    this.onLiveTouch,
   });
 
   @override
   Widget build(BuildContext context) {
+    if (!isOwner) return _buildTab(const LiveState());
+    final updates = liveUpdates;
+    if (updates == null) return _buildTab(live);
+    return ValueListenableBuilder<LiveState>(
+      valueListenable: updates,
+      builder: (_, state, __) => _buildTab(state),
+    );
+  }
+
+  Widget _buildTab(LiveState mode) {
     final running = status.running;
     final paused = status.paused;
     final clones = status.clones;
@@ -37,16 +60,22 @@ class RejoinerTab extends StatelessWidget {
             children: [
               const Icon(Icons.terminal_rounded, color: CyberColors.emerald, size: 18),
               const SizedBox(width: 7),
-              const Text(
-                'REJOINER CONSOLE',
-                style: TextStyle(
-                  color: CyberColors.textPrimary,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: 1.1,
+              const Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    'REJOINER CONSOLE',
+                    style: TextStyle(
+                      color: CyberColors.textPrimary,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 1.1,
+                    ),
+                  ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 6),
               CyberTag(
                 text: paused ? 'PAUSED' : 'LIVE',
                 color: paused ? CyberColors.amber : CyberColors.emerald,
@@ -85,7 +114,14 @@ class RejoinerTab extends StatelessWidget {
             ],
           ),
         ],
-        const SizedBox(height: 18),
+        const SizedBox(height: 12),
+        DashboardModeControl(
+          key: ValueKey(isOwner),
+          isOwner: isOwner,
+          mode: mode,
+          onChanged: busy ? null : onModeChanged,
+        ),
+        const SizedBox(height: 12),
         if (!running) ...[
           Row(
             children: [
@@ -120,6 +156,13 @@ class RejoinerTab extends StatelessWidget {
               textAlign: TextAlign.center,
               style: TextStyle(color: CyberColors.textSecondary, fontSize: 12.5, height: 1.5),
             ),
+          )
+        else if (isOwner && mode.enabled)
+          LiveDashboard(
+            clones: clones,
+            feeds: mode.feeds,
+            onLaunch: busy ? null : onLaunchLive,
+            onTouch: onLiveTouch,
           )
         else
           _buildAccountGrid(clones),

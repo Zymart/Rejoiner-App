@@ -23,6 +23,7 @@ import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.ActionMode;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.Menu;
@@ -38,6 +39,7 @@ import android.view.accessibility.AccessibilityEvent;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.util.WeakHashMap;
 
 /**
  * Multi-Instance Floating Window Engine for cloned Roblox / Delta apps.
@@ -77,6 +79,7 @@ public final class FloatingWindowController implements Application.ActivityLifec
 
     private TextView maxBtnView;
     private Activity activeActivity;
+    private final WeakHashMap<Activity, WindowManager.LayoutParams> beforeFloating = new WeakHashMap<>();
     private Rect currentRect;
     private Rect originalRect;
     private boolean isMaximized = false;
@@ -120,6 +123,11 @@ public final class FloatingWindowController implements Application.ActivityLifec
             application.registerActivityLifecycleCallbacks(sInstance);
             application.registerComponentCallbacks(sInstance.configCallbacks);
         }
+    }
+
+    static Activity resumedActivity() {
+        FloatingWindowController controller = sInstance;
+        return controller != null && controller.resumedCount > 0 ? controller.activeActivity : null;
     }
 
     private FloatingWindowController(Application app) {
@@ -377,15 +385,34 @@ public final class FloatingWindowController implements Application.ActivityLifec
         return Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(app);
     }
 
+    // Dashboard tasks occupy a separate display. Never tile them or draw their controls
+    // on the phone display, even during delayed relayouts after a game transition.
+    private static boolean onPhoneDisplay(Activity activity) {
+        if (activity == null) return false;
+        Display display = activity.getWindowManager().getDefaultDisplay();
+        return display != null && display.getDisplayId() == Display.DEFAULT_DISPLAY;
+    }
+
     private void applyWindowBounds(final Activity act) {
         if (act == null || act != activeActivity || !CloneBootstrapProvider.floatingEnabled || isApplyingWindow) return;
         isApplyingWindow = true;
         try {
-            refreshLiveScreenSize();
-            currentRect = clampRect(currentRect);
-
             final Window win = act.getWindow();
             if (win == null) return;
+            if (!onPhoneDisplay(act)) {
+                removeAllOverlays();
+                // A running task may be moved without a new Activity being created.
+                WindowManager.LayoutParams original = beforeFloating.remove(act);
+                if (original != null) win.setAttributes(original);
+                return;
+            }
+            if (!beforeFloating.containsKey(act)) {
+                WindowManager.LayoutParams original = new WindowManager.LayoutParams();
+                original.copyFrom(win.getAttributes());
+                beforeFloating.put(act, original);
+            }
+            refreshLiveScreenSize();
+            currentRect = clampRect(currentRect);
 
             installWindowCallbackGuard(act, win);
 
@@ -473,6 +500,10 @@ public final class FloatingWindowController implements Application.ActivityLifec
     }
 
     private void showOrUpdateOverlays() {
+        if (!onPhoneDisplay(activeActivity)) {
+            removeAllOverlays();
+            return;
+        }
         if (!CloneBootstrapProvider.floatingEnabled || wm == null || !canDrawOverlays()) return;
         refreshLiveScreenSize();
         currentRect = clampRect(currentRect);

@@ -1,0 +1,65 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import '../models/live_state.dart';
+
+/// Texture ownership stays in Android, including when no dashboard card is visible.
+class LiveBridge extends ValueNotifier<LiveState> {
+  static const _channel = MethodChannel('com.roblox.cloner/live');
+  bool _owner = false;
+  bool _closed = false;
+
+  LiveBridge() : super(const LiveState()) {
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'state' && call.arguments is Map && _owner && !_closed) {
+        value = LiveState.fromMap(call.arguments as Map);
+      }
+    });
+  }
+
+  Future<void> setOwner(bool owner) async {
+    if (_closed) return;
+    _owner = owner;
+    if (!owner) {
+      value = const LiveState();
+      return;
+    }
+    try {
+      await _request('state');
+    } on PlatformException {
+      if (!_closed) value = const LiveState();
+    } on MissingPluginException {
+      if (!_closed) value = const LiveState();
+    }
+  }
+
+  Future<void> _request(String method, [bool? enabled]) async {
+    final data = await _channel.invokeMapMethod<dynamic, dynamic>(
+      method, enabled == null ? null : {'enabled': enabled},
+    );
+    if (_owner && !_closed && data != null) value = LiveState.fromMap(data);
+  }
+
+  Future<void> change(bool enabled) async {
+    if (_owner && !_closed) await _request('mode', enabled);
+  }
+
+  Future<void> touch(String pkg, String action, int pointer, double x, double y) async {
+    if (_closed || !_owner || !value.enabled || value.feeds[pkg]?.ready != true) return;
+    try {
+      await _channel.invokeMethod<void>('touch', {
+        'pkg': pkg, 'action': action, 'pointer': pointer, 'x': x, 'y': y,
+      });
+    } on PlatformException {
+      // The clone may have disconnected while a gesture was in flight.
+    } on MissingPluginException {
+      // The view is detaching.
+    }
+  }
+
+  @override
+  void dispose() {
+    _closed = true;
+    _channel.setMethodCallHandler(null);
+    super.dispose();
+  }
+}

@@ -582,7 +582,9 @@ $sizeLines
     }
 
     fun applyGridPresetAndArrange(ctx: Context, pkgs: List<String>, preset: String): Int {
-        if (pkgs.isEmpty()) return 0
+        // Floating presets force-stop tasks before repositioning. Live sessions keep
+        // their own displays and must never be rearranged through this path.
+        if (pkgs.isEmpty() || LiveDashboard.enabled()) return 0
         // Flutter supplies the installed slot order. Package suffixes are not sequential.
         val sorted = pkgs.distinct()
         val m = getRealScreenMetrics(ctx)
@@ -599,6 +601,8 @@ $sizeLines
         })
         var applied = 0
         sorted.forEachIndexed { idx, pkg ->
+            if (LiveDashboard.enabled()) return applied
+            if (LiveDashboard.hosting(pkg)) return@forEachIndexed
             val rect = computeSlotBounds(m, idx, total, columns)
             if (isRootAvailable()) {
                 execRoot("am force-stop '$pkg' >/dev/null 2>&1")
@@ -612,7 +616,8 @@ $sizeLines
         return applied
     }
 
-    fun launchPackage(ctx: Context, pkg: String): Boolean {
+    fun launchPackage(ctx: Context, pkg: String, preferLive: Boolean = true): Boolean {
+        if (preferLive) LiveDashboard.launch(ctx, pkg, "")?.let { return it }
         if (isRootAvailable()) {
             execRoot("appops set '$pkg' SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1; monkey -p '$pkg' -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1")
             return true

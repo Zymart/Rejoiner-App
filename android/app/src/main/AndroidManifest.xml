@@ -1,5 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <permission android:name="com.roblox.cloner.permission.LIVE_SESSION"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.roblox.cloner.permission.LIVE_SESSION" />
+    <uses-feature android:name="android.software.activities_on_secondary_displays" android:required="false" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />

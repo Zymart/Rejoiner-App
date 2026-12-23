@@ -78,6 +78,8 @@ dependencies {
 tasks.register("buildCloneRuntimeDex") {
     def runtimeProj = project(":clone-runtime")
     dependsOn("${runtimeProj.path}:compileReleaseJavaWithJavac")
+    inputs.files(runtimeProj.fileTree("src/main/java") { include "**/*.java" },
+                 fileTree("../shared/src/main/java") { include "**/*.java" })
 
     def outAssetsDir = file("src/main/assets")
     def outDexFile = new File(outAssetsDir, "clone_runtime.dex")

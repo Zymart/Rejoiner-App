@@ -16,6 +16,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Standalone, license-gated Auto-Rejoiner engine for ReLife.
@@ -239,6 +240,7 @@ object RejoinerEngine {
     private val pendingHeartbeatSetup = AtomicBoolean(false)
     private val pendingDisplaySetup = AtomicBoolean(false)
     private val purgingNow = AtomicBoolean(false)
+    private val displayGeneration = AtomicLong()
     private val slotStates = ConcurrentHashMap<String, SlotRuntime>()
     private val avatarUrlCache = ConcurrentHashMap<Long, String>()
     private val avatarFetchInFlight = ConcurrentHashMap.newKeySet<Long>()
@@ -255,6 +257,24 @@ object RejoinerEngine {
     fun isRunning(): Boolean = running.get()
 
     fun isPaused(): Boolean = paused.get()
+
+    /** Change how future launches are routed without stopping any game or restarting the monitor. */
+    fun liveModeChanged(ctx: Context, enabled: Boolean) {
+        displayGeneration.incrementAndGet()
+        pendingInitialPurge.set(false)
+        pendingDisplaySetup.set(!enabled && running.get())
+        slotStates.values.forEach {
+            it.hiddenWindowStrikes = 0
+            it.noGameStrikes = 0
+            it.freezeStrikes = 0
+            it.lastCpuTicks = -1L
+        }
+        if (enabled) {
+            RejoinerOverlayController.hide()
+        } else if (running.get()) {
+            RejoinerOverlayController.showOrUpdate(ctx.applicationContext, paused.get())
+        }
+    }
 
     fun loadConfig(ctx: Context): Config {
         val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -383,8 +403,9 @@ object RejoinerEngine {
         val appCtx = ctx.applicationContext
         val cfg = loadConfig(appCtx)
         paused.set(false)
-        pendingInitialPurge.set(true)
-        pendingDisplaySetup.set(true)
+        val live = LiveDashboard.enabled()
+        pendingInitialPurge.set(!live)
+        pendingDisplaySetup.set(!live)
         lastGlobalLaunchMs = 0L
         DeltaCrashWatcher.markBaseline()
         slotStates.values.forEach {
@@ -399,9 +420,10 @@ object RejoinerEngine {
             it.pingMs = 0
             it.sawHeartbeatForLaunch = false
             it.state = "STOPPED"
-            it.detail = "Delta key updated — restarting..."
+            it.detail = if (live) "Delta key updated" else "Delta key updated — restarting..."
         }
-        sendWebhookAsync(cfg, "🔑 **Delta Key Applied** — Killing old clones/background apps and restarting fresh with the new key!")
+        sendWebhookAsync(cfg, if (live) "🔑 **Delta Key Applied** — Live sessions kept open."
+            else "🔑 **Delta Key Applied** — Killing old clones/background apps and restarting fresh with the new key!")
         if (!running.getAndSet(true)) {
             startedAtMs = System.currentTimeMillis()
             totalRelaunches = 0
@@ -434,7 +456,7 @@ object RejoinerEngine {
                 0
             }
             lastGlobalLaunchMs = 0L
-            if (!skipPurge && !restoreFromSaved) {
+            if (!skipPurge && !restoreFromSaved && !LiveDashboard.enabled()) {
                 DeltaCrashWatcher.markBaseline()
                 pendingInitialPurge.set(true)
                 slotStates.values.forEach {
@@ -455,7 +477,7 @@ object RejoinerEngine {
         pendingHeartbeatSetup.set(true)
         RejoinerOverlayController.showOrUpdate(appCtx, paused.get())
         // Keep display changes off the service main thread.
-        pendingDisplaySetup.set(true)
+        pendingDisplaySetup.set(!LiveDashboard.enabled())
         restartSchedulerLoop(appCtx, cfg)
         if (!restoreFromSaved) {
             sendWebhookAsync(cfg, "🟢 **ReLife Auto-Rejoiner Started** — Monitoring clones every ${cfg.checkIntervalSec}s (stagger ${cfg.staggerDelaySec}s).")
@@ -467,8 +489,8 @@ object RejoinerEngine {
         ctx.assets.open("rejoiner_rotation.sh").bufferedReader().use { it.readText() }
             .replace("\r\n", "\n") + "\n"
 
-    private fun prepareDisplay(ctx: Context, applyAnimZero: Boolean) {
-        if (!running.get()) return
+    private fun prepareDisplay(ctx: Context, applyAnimZero: Boolean, generation: Long) {
+        if (!running.get() || LiveDashboard.enabled()) return
         val pathPrefix = "export PATH=/system/bin:/system/xbin:/vendor/bin:/product/bin:/sbin:\$PATH; "
         val out = RobloxInspector.execRoot(
             pathPrefix +
@@ -519,7 +541,7 @@ object RejoinerEngine {
             cmds.add("settings put global animator_duration_scale 0 >/dev/null 2>&1 || true")
         }
 
-        if (running.get() && cmds.isNotEmpty()) {
+        if (running.get() && generation == displayGeneration.get() && !LiveDashboard.enabled() && cmds.isNotEmpty()) {
             RobloxInspector.execRoot(pathPrefix + cmds.joinToString("; "), timeoutSec = 15L)
         }
     }
@@ -610,11 +632,12 @@ object RejoinerEngine {
     }
 
     private fun monitorTick(ctx: Context) {
+        val generation = displayGeneration.get()
         val cfg = loadConfig(ctx)
         val root = RobloxInspector.isRootAvailable()
-        if (root && pendingDisplaySetup.getAndSet(false)) {
+        if (root && pendingDisplaySetup.getAndSet(false) && !LiveDashboard.enabled()) {
             runCatching { restoreLegacyRotation(ctx) }
-            runCatching { prepareDisplay(ctx, cfg.fpsOptimization) }
+            runCatching { prepareDisplay(ctx, cfg.fpsOptimization, generation) }
             if (!running.get()) return
             RejoinerOverlayController.refreshGeometry(ctx)
         }
@@ -622,10 +645,10 @@ object RejoinerEngine {
             runCatching { DeltaHeartbeatManager.ensureScriptInstalled(ctx) }
         }
 
-        if (pendingInitialPurge.getAndSet(false) && root) {
+        if (pendingInitialPurge.getAndSet(false) && root && !LiveDashboard.enabled()) {
             purgingNow.set(true)
             try {
-                purgeBackgroundAppsExceptSelf(ctx)
+                purgeBackgroundAppsExceptSelf(ctx, generation)
                 Thread.sleep(900L)
             } finally {
                 purgingNow.set(false)
@@ -664,8 +687,10 @@ object RejoinerEngine {
         } else {
             emptyMap()
         }
-        val visiblePkgs = if (root && pkgList.isNotEmpty()) {
-            RobloxInspector.readVisibleClonePackages(pkgList)
+        // The primary display's window list cannot determine whether a hosted game is visible.
+        val floatingPkgs = pkgList.filterNot { LiveDashboard.hosting(it) }
+        val visiblePkgs = if (root && floatingPkgs.isNotEmpty()) {
+            RobloxInspector.readVisibleClonePackages(floatingPkgs)
         } else null
         val now = System.currentTimeMillis()
         lastTickAtMs = now
@@ -677,14 +702,17 @@ object RejoinerEngine {
         var launchedThisTick = false
 
         clones.forEachIndexed { idx, clone ->
-            if (!running.get()) return
+            if (!running.get() || generation != displayGeneration.get()) return
             val pkg = clone["pkg"].toString()
             val label = clone["label"]?.toString() ?: pkg
             val pStat = procStats[pkg]
             val pid = pStat?.first ?: 0
             val ramMb = pStat?.second ?: ((clone["ramMb"] as? Number)?.toInt() ?: 0)
             val cpuTicks = pStat?.third ?: -1L
-            val isRunning = pid > 0 || ramMb > 0
+            // A live binding also covers startup, and devices where /proc is unavailable.
+            // Reissuing a VIEW intent just because RAM is unknown can restart a healthy game.
+            val hosted = LiveDashboard.hosting(pkg)
+            val isRunning = hosted || pid > 0 || ramMb > 0
             val st = slotStates.getOrPut(pkg) { SlotRuntime() }
             val elapsedSinceLaunchSec = if (st.lastLaunchMs > 0L) (now - st.lastLaunchMs) / 1000L else Long.MAX_VALUE
             val inGrace = elapsedSinceLaunchSec < cfg.startupGraceSec
@@ -711,6 +739,7 @@ object RejoinerEngine {
                 st.logoutAlertSent = false
             }
 
+            if (!running.get() || generation != displayGeneration.get()) return
             if (paused.get()) {
                 st.freezeStrikes = 0
                 st.disconnectStrikes = 0
@@ -766,7 +795,7 @@ object RejoinerEngine {
                 }
 
                 // 2) Detect clones whose process is still alive in Recents / background but window is closed/hidden
-                val windowIsVisible = visiblePkgs == null || pkg in visiblePkgs
+                val windowIsVisible = hosted || visiblePkgs == null || pkg in visiblePkgs
                 if (!windowIsVisible && !inGrace) {
                     st.hiddenWindowStrikes++
                     st.state = "BACKGROUND"
@@ -788,7 +817,8 @@ object RejoinerEngine {
                 }
 
                 // 3) Delta Executor key prompt helper (only when license file is missing/empty)
-                if (root && !inGrace && windowIsVisible &&
+                // DeltaKeyHelper operates on the primary screen. Never tap dashboard controls.
+                if (root && !inGrace && !hosted && windowIsVisible &&
                     pkg in missingKeys
                 ) {
                     val triggered = DeltaKeyHelper.triggerReceiveKeyAndNotify(
@@ -873,7 +903,7 @@ object RejoinerEngine {
                     val cloneTarget = targetForClone(cfg, pkg)
                     val hasConfiguredTarget = cloneTarget.placeId.isNotBlank() || cloneTarget.privateServerUrl.isNotBlank()
                     val wellPastGrace = st.lastLaunchMs > 0L && elapsedSinceLaunchSec >= (cfg.startupGraceSec + 60L)
-                    val canCheckLobby = wellPastGrace &&
+                    val canCheckLobby = !hosted && wellPastGrace &&
                         st.userId > 0L &&
                         hasConfiguredTarget &&
                         cpuAlive &&
@@ -956,8 +986,9 @@ object RejoinerEngine {
         }
     }
 
-    private fun purgeBackgroundAppsExceptSelf(ctx: Context) {
-        if (!RobloxInspector.isRootAvailable()) return
+    private fun purgeBackgroundAppsExceptSelf(ctx: Context, generation: Long) {
+        fun cancelled() = !running.get() || LiveDashboard.enabled() || generation != displayGeneration.get()
+        if (cancelled() || !RobloxInspector.isRootAvailable()) return
         val keepPkgs = mutableSetOf(ctx.packageName)
 
         // Preserve default launcher so the desktop never flickers/crashes
@@ -1039,6 +1070,7 @@ object RejoinerEngine {
         if (toKill.isNotEmpty()) {
             // Force-stop in clean chunks so shell command length stays short and fast
             for (chunk in toKill.chunked(25)) {
+                if (cancelled()) return
                 val cmd = chunk.joinToString("; ") { p ->
                     val safe = p.replace("'", "")
                     "am force-stop '$safe' >/dev/null 2>&1"
@@ -1047,6 +1079,7 @@ object RejoinerEngine {
             }
         }
         // Release remaining cached background processes for maximum free RAM
+        if (cancelled()) return
         RobloxInspector.execRoot("am kill-all >/dev/null 2>&1", timeoutSec = 15L)
         slotStates.values.forEach {
             it.lastLaunchMs = 0L
@@ -1073,12 +1106,17 @@ object RejoinerEngine {
         reason: String
     ) {
         val now = System.currentTimeMillis()
-        if (cfg.autoTileOnLaunch && RobloxInspector.isRootAvailable()) {
-            val m = RobloxInspector.getRealScreenMetrics(ctx)
-            val rect = RobloxInspector.computeSlotBounds(m, idx, total)
-            RobloxInspector.writeCloneFloatingBounds(pkg, rect, m.width, m.height, idx, total)
+        val deepLink = resolveLaunchUri(targetForClone(cfg, pkg))
+        // null means the device cannot host this session. Never issue a second launch
+        // on display zero while a live display launch is in progress.
+        val ok = LiveDashboard.launch(ctx, pkg, deepLink) ?: run {
+            if (cfg.autoTileOnLaunch && RobloxInspector.isRootAvailable()) {
+                val m = RobloxInspector.getRealScreenMetrics(ctx)
+                val rect = RobloxInspector.computeSlotBounds(m, idx, total)
+                RobloxInspector.writeCloneFloatingBounds(pkg, rect, m.width, m.height, idx, total)
+            }
+            launchFloating(ctx, pkg, deepLink, retryExisting = !LiveDashboard.enabled())
         }
-        val ok = launchWithTarget(ctx, pkg, cfg)
         st.lastLaunchMs = now
         lastGlobalLaunchMs = now
         if (ok) {
@@ -1107,19 +1145,21 @@ object RejoinerEngine {
         )
     }
 
-    private fun launchWithTarget(ctx: Context, pkg: String, cfg: Config): Boolean {
-        val deepLink = resolveLaunchUri(targetForClone(cfg, pkg))
+    fun launchFloating(ctx: Context, pkg: String, deepLink: String, retryExisting: Boolean = false): Boolean {
         if (deepLink.isNotBlank()) {
             if (RobloxInspector.isRootAvailable()) {
                 val safeUri = deepLink.replace("'", "")
                 // Target ActivityProtocolLaunch directly with NEW_TASK|CLEAR_TOP so Roblox joins the Place ID immediately.
                 // If Android reports "brought to the front" / "not started" (existing Home task swallowed the VIEW URI),
                 // force-stop ONLY this clone and send the deep link cleanly.
+                val retry = if (retryExisting) {
+                    "am force-stop '$pkg' >/dev/null 2>&1; sleep 0.6; " +
+                        "am start -n '$pkg/com.roblox.client.ActivityProtocolLaunch' -a android.intent.action.VIEW -d '$safeUri' -f 0x10008000 >/dev/null 2>&1"
+                } else ":"
                 val cmd = "appops set '$pkg' SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1; " +
                     "out=\$(am start -n '$pkg/com.roblox.client.ActivityProtocolLaunch' -a android.intent.action.VIEW -d '$safeUri' -f 0x10008000 2>&1); " +
                     "case \"\$out\" in *not\\ started*|*brought\\ to\\ the\\ front*) " +
-                    "am force-stop '$pkg' >/dev/null 2>&1; sleep 0.6; " +
-                    "am start -n '$pkg/com.roblox.client.ActivityProtocolLaunch' -a android.intent.action.VIEW -d '$safeUri' -f 0x10008000 >/dev/null 2>&1;; " +
+                    "$retry;; " +
                     "*Error*|*Exception*|*unable*|*does\\ not\\ exist*) " +
                     "am start -p '$pkg' -a android.intent.action.VIEW -d '$safeUri' -f 0x10008000 >/dev/null 2>&1;; esac"
                 RobloxInspector.execRoot(cmd, timeoutSec = 15L)
@@ -1144,7 +1184,7 @@ object RejoinerEngine {
             }
             if (started) return true
         }
-        return RobloxInspector.launchPackage(ctx, pkg)
+        return RobloxInspector.launchPackage(ctx, pkg, preferLive = false)
     }
 
     private fun resolveLaunchUri(target: CloneTarget): String {
@@ -1214,7 +1254,7 @@ object RejoinerEngine {
         val cloneItems = clones.map { c ->
             val pkg = c["pkg"].toString()
             val ramMb = (c["ramMb"] as? Number)?.toInt() ?: 0
-            val live = c["isRunning"] == true || ramMb > 0
+            val live = LiveDashboard.hosting(pkg) || c["isRunning"] == true || ramMb > 0
             val st = slotStates[pkg]
             val acct = RobloxAccountChecker.getCached(pkg)
             val loggedOut = acct?.state == RobloxAccountChecker.LoginState.LOGGED_OUT

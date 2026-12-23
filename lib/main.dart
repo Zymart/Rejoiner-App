@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'models/clone_models.dart';
 import 'services/cloner_bridge.dart';
+import 'services/live_bridge.dart';
 import 'theme/cyber_theme.dart';
 import 'widgets/configure_tab.dart';
 import 'widgets/cyber_chrome.dart';
@@ -35,6 +36,7 @@ class ClonerHomeScreen extends StatefulWidget {
 }
 
 class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBindingObserver {
+  final _live = LiveBridge();
   bool _loading = true;
   bool _cloning = false;
   bool _downloading = false;
@@ -101,12 +103,14 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       final lic = await ClonerBridge.getLicenseStatus(forceCheck: true);
       if (!mounted) return;
       final changed = _license?.hasAppUpdate != lic.hasAppUpdate ||
+          _license?.isOwner != lic.isOwner ||
           _license?.latestAppVersion != lic.latestAppVersion ||
           _license?.forceUpdateRequired != lic.forceUpdateRequired ||
           _license?.updateEpoch != lic.updateEpoch ||
           _license?.clonerApkUrl != lic.clonerApkUrl ||
           _license?.valid != lic.valid;
       if (changed) {
+        unawaited(_live.setOwner(lic.valid && lic.isOwner));
         setState(() => _license = lic);
       }
       // Begin the update once per release or changed source URL.
@@ -135,8 +139,52 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     _autoCheckTimer?.cancel();
     _otaPollTimer?.cancel();
     _rejoinerPollTimer?.cancel();
+    _live.dispose();
     super.dispose();
   }
+
+  Future<void> _changeDashboard(bool enabled) async {
+    if (_license?.isOwner != true || _license?.valid != true) return;
+    try {
+      await _live.change(enabled);
+      if (!mounted) return;
+      if (_live.value.enabled != enabled) {
+        _snack(_live.value.message.isEmpty ? 'Could not change display mode.' : _live.value.message, error: true);
+      }
+      await _pollRejoinerStatus();
+    } catch (_) {
+      if (mounted) _snack('Could not change display mode.', error: true);
+    }
+  }
+
+  Future<void> _launchClone(String pkg) async {
+    final live = _license?.isOwner == true && _live.value.enabled;
+    if (live && _tabIndex != 1) setState(() => _tabIndex = 1);
+    try {
+      final ok = await ClonerBridge.launchClone(pkg);
+      if (!mounted) return;
+      if (!ok) _snack('Could not open the clone.', error: true);
+      if (live) {
+        await _pollRejoinerStatus();
+      } else {
+        await _refresh();
+      }
+    } catch (_) {
+      if (mounted) _snack('Could not launch the clone.', error: true);
+    }
+  }
+
+  Widget _rejoinerTab(bool isOwner) => RejoinerTab(
+        status: _rejoinerStatus,
+        busy: _togglingRejoiner,
+        onToggleRejoiner: _toggleRejoiner,
+        onTogglePause: _togglePauseRejoiner,
+        isOwner: isOwner,
+        liveUpdates: _live,
+        onModeChanged: isOwner ? _changeDashboard : null,
+        onLaunchLive: isOwner ? _launchClone : null,
+        onLiveTouch: isOwner ? _live.touch : null,
+      );
 
   Future<void> _pollRejoinerStatus() async {
     try {
@@ -242,6 +290,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     try {
       final lic = await ClonerBridge.getLicenseStatus(forceCheck: true);
       if (!mounted) return;
+      unawaited(_live.setOwner(lic.valid && lic.isOwner));
       if (!lic.valid) {
         setState(() {
           _license = lic;
@@ -451,6 +500,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
             onPressed: () async {
               Navigator.pop(ctx);
               final cleared = await ClonerBridge.logoutLicense();
+              await _live.setOwner(false);
               if (mounted) setState(() => _license = cleared);
             },
             child: const Text('Clear Key', style: TextStyle(color: CyberColors.crimson)),
@@ -1109,22 +1159,12 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
           ),
         ),
         body: _rejoinerStatus.running
-            ? RejoinerTab(
-                status: _rejoinerStatus,
-                busy: _togglingRejoiner,
-                onToggleRejoiner: _toggleRejoiner,
-                onTogglePause: _togglePauseRejoiner,
-              )
+            ? _rejoinerTab(isOwner)
             : IndexedStack(
                 index: safeTabIndex,
                 children: [
                   _buildClonerTab(lic),
-                  RejoinerTab(
-                    status: _rejoinerStatus,
-                    busy: _togglingRejoiner,
-                    onToggleRejoiner: _toggleRejoiner,
-                    onTogglePause: _togglePauseRejoiner,
-                  ),
+                  _rejoinerTab(isOwner),
                   ConfigureTab(
                     initialConfig: _rejoinerConfig,
                     driveSourceUrl: _driveSourceUrl,
@@ -1143,6 +1183,10 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
                       );
                     },
                     onApplyGrid: (preset) async {
+                      if (_live.value.enabled) {
+                        _snack('Switch to Floating windows in Rejoiner to arrange windows.');
+                        return;
+                      }
                       final pkgs = _clones.map((c) => c.pkg).toList();
                       final count = await ClonerBridge.applyGridPreset(pkgs, preset);
                       _snack(preset == 'Stack'
@@ -1772,10 +1816,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
           ),
           IconButton(
             tooltip: 'Launch',
-            onPressed: () async {
-              await ClonerBridge.launchClone(c.pkg);
-              _refresh();
-            },
+            onPressed: () => _launchClone(c.pkg),
             icon: Icon(Icons.play_circle_fill_rounded, color: color, size: 30),
           ),
           IconButton(

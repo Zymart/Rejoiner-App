@@ -90,6 +90,7 @@ object AxmlBinaryEditor {
         var insideManifest = false
         var manifestInjectedPerm = false
         var appInjectedMeta = false
+        var hostQueryAdded = false
 
         val origPkg = doc.manifestPackage.ifBlank { cfg.origPkg }
         val patchedEvents = mutableListOf<XmlEvent>()
@@ -151,6 +152,15 @@ object AxmlBinaryEditor {
             )
         }
 
+        fun addLiveHostQuery(line: Int) {
+            // Allow package and certificate checks even when Android filters package visibility.
+            val host = "com.roblox.cloner"
+            val name = AxmlAttr(ANDROID_NS, "name", 0x01010003, host, TYPE_STRING, 0, host)
+            patchedEvents.add(XmlEvent.StartTag(line, null, null, "package", mutableListOf(name)))
+            patchedEvents.add(XmlEvent.EndTag(line, null, null, "package"))
+            hostQueryAdded = true
+        }
+
         for (ev in doc.events) {
             when (ev) {
                 is XmlEvent.StartTag -> {
@@ -175,7 +185,16 @@ object AxmlBinaryEditor {
                             }
                             patchedEvents.add(ev)
                         }
+                        "queries" -> {
+                            patchedEvents.add(ev)
+                            if (!hostQueryAdded) addLiveHostQuery(ev.line)
+                        }
                         "application" -> {
+                            if (!hostQueryAdded) {
+                                patchedEvents.add(XmlEvent.StartTag(ev.line, null, null, "queries", mutableListOf()))
+                                addLiveHostQuery(ev.line)
+                                patchedEvents.add(XmlEvent.EndTag(ev.line, null, null, "queries"))
+                            }
                             insideApplication = true
                             // Inject SYSTEM_ALERT_WINDOW right before <application> if absent
                             if (insideManifest && !manifestInjectedPerm) {
@@ -244,6 +263,19 @@ object AxmlBinaryEditor {
                         )
                         patchedEvents.add(XmlEvent.StartTag(ev.line, null, null, "provider", provAttrs))
                         patchedEvents.add(XmlEvent.EndTag(ev.line, null, null, "provider"))
+
+                        // A ReLife-signed client can bind to the clone's private display service.
+                        // There is no intent filter. The service also checks the caller on every IPC.
+                        val liveService = "com.robloxcloner.runtime.LiveSessionService"
+                        val livePermission = "com.roblox.cloner.permission.LIVE_SESSION"
+                        val liveAttrs = mutableListOf(
+                            AxmlAttr(ANDROID_NS, "name", 0x01010003, liveService, TYPE_STRING, 0, liveService),
+                            AxmlAttr(ANDROID_NS, "permission", 0x01010006, livePermission, TYPE_STRING, 0, livePermission),
+                            AxmlAttr(ANDROID_NS, "exported", 0x01010010, null, TYPE_INT_BOOLEAN, -1, null)
+                        )
+                        patchedEvents.add(XmlEvent.StartTag(ev.line, null, null, "service", liveAttrs))
+                        patchedEvents.add(XmlEvent.EndTag(ev.line, null, null, "service"))
+                        patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.live_version", TYPE_INT_DEC, intVal = 1))
 
                         patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.orig_pkg", TYPE_STRING, strVal = origPkg))
                         patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.label", TYPE_STRING, strVal = cfg.newLabel))

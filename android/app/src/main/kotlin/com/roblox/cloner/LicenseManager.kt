@@ -63,6 +63,10 @@ object LicenseManager {
 
     @Volatile
     private var activeSession: VerifiedLicense? = null
+        set(value) {
+            field = value
+            if (!isOwnerInSession()) LiveDashboard.revoke()
+        }
 
     fun getSavedKey(ctx: Context): String {
         val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
