@@ -605,11 +605,11 @@ public final class RootDisplayDaemon {
             String cmd;
             if (!safeUri.isEmpty()) {
                 String target = safeComp.isEmpty() ? (safePkg + "/com.roblox.client.ActivityProtocolLaunch") : safeComp;
-                cmd = "am start --display " + displayId + " -n '" + target + "' -a android.intent.action.VIEW -d '" + safeUri + "' -f 0x10000000 2>&1";
+                cmd = "am start --display " + displayId + " -n '" + target + "' -a android.intent.action.VIEW -d '" + safeUri + "' -f 0x10800000 2>&1";
             } else if (!safeComp.isEmpty()) {
-                cmd = "am start --display " + displayId + " -n '" + safeComp + "' -f 0x10000000 2>&1";
+                cmd = "am start --display " + displayId + " -n '" + safeComp + "' -f 0x10800000 2>&1";
             } else {
-                cmd = "am start --display " + displayId + " -p '" + safePkg + "' -a android.intent.action.MAIN -f 0x10000000 2>&1";
+                cmd = "am start --display " + displayId + " -p '" + safePkg + "' -a android.intent.action.MAIN -f 0x10800000 2>&1";
             }
             Process p = Runtime.getRuntime().exec(new String[]{"sh", "-c", cmd});
             java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();

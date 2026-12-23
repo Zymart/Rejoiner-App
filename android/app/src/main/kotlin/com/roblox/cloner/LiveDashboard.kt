@@ -663,9 +663,9 @@ object LiveDashboard {
                                         return@execute
                                     }
                                     val cmd = if (deepUri.isNotBlank()) {
-                                        "am start --display $dId -n '$comp' -a android.intent.action.VIEW -d '$deepUri' -f 0x10000000 2>&1"
+                                        "am start --display $dId -n '$comp' -a android.intent.action.VIEW -d '$deepUri' -f 0x10800000 2>&1"
                                     } else {
-                                        "am start --display $dId -n '$comp' -f 0x10000000 2>&1"
+                                        "am start --display $dId -n '$comp' -f 0x10800000 2>&1"
                                     }
                                     val wmPrefix = "wm set-ignore-orientation-request -d $dId true >/dev/null 2>&1; " +
                                         "wm fixed-to-user-rotation -d $dId enabled >/dev/null 2>&1; "
@@ -704,13 +704,13 @@ object LiveDashboard {
                     val cmd = when {
                         safeUri.isNotBlank() -> {
                             val target = comp.ifBlank { "$safePkg/com.roblox.client.ActivityProtocolLaunch" }
-                            "am start --display $displayId -n '$target' -a android.intent.action.VIEW -d '$safeUri' -f 0x10000000 2>&1"
+                            "am start --display $displayId -n '$target' -a android.intent.action.VIEW -d '$safeUri' -f 0x10800000 2>&1"
                         }
                         comp.isNotBlank() -> {
-                            "am start --display $displayId -n '$comp' -f 0x10000000 2>&1"
+                            "am start --display $displayId -n '$comp' -f 0x10800000 2>&1"
                         }
                         else -> {
-                            "am start --display $displayId -p '$safePkg' -a android.intent.action.MAIN -f 0x10000000 2>&1"
+                            "am start --display $displayId -p '$safePkg' -a android.intent.action.MAIN -f 0x10800000 2>&1"
                         }
                     }
                     val wmPrefix = "wm density $dpi -d $displayId >/dev/null 2>&1; " +

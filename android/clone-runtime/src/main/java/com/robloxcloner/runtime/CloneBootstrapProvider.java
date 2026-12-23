@@ -25,6 +25,7 @@ public final class CloneBootstrapProvider extends ContentProvider {
     public static String cloneLabel = "Roblox Delta";
     public static int slotNumber = 1;
     public static boolean floatingEnabled = true;
+    public static boolean headlessMode = false;
     public static boolean spoofIdentity = true;
     public static boolean keepScreenOn = true;
     public static int badgeColor = 0xFF00F0FF;
@@ -54,12 +55,15 @@ public final class CloneBootstrapProvider extends ContentProvider {
                 cloneLabel = meta.getString("com.robloxcloner.label", "Roblox Delta");
                 slotNumber = meta.getInt("com.robloxcloner.slot_number", 1);
                 floatingEnabled = meta.getBoolean("com.robloxcloner.floating", true);
+                headlessMode = meta.getBoolean("com.robloxcloner.headless", false) || clonePkg.startsWith("com.roblox.live");
                 spoofIdentity = meta.getBoolean("com.robloxcloner.spoof_id", true);
                 keepScreenOn = meta.getBoolean("com.robloxcloner.keep_awake", true);
                 badgeColor = meta.getInt("com.robloxcloner.badge_color", 0xFF00F0FF);
                 tileIndex = meta.getInt("com.robloxcloner.tile_index", 0);
                 tileTotal = meta.getInt("com.robloxcloner.tile_total", 4);
                 spoofedAndroidId = meta.getString("com.robloxcloner.android_id", "");
+            } else {
+                headlessMode = clonePkg.startsWith("com.roblox.live");
             }
 
             if (spoofIdentity) {
