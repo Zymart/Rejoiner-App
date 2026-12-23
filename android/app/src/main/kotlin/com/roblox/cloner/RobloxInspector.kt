@@ -98,6 +98,20 @@ object RobloxInspector {
         return false
     }
 
+    fun startRootProcess(cmd: String): Process? {
+        val bin = if (rootShellAvailable == true) rootSuBinary else {
+            if (isRootAvailable()) rootSuBinary else "su"
+        }
+        val args = if (rootUseSuZeroMode) {
+            listOf(bin, "0", "sh", "-c", cmd)
+        } else {
+            listOf(bin, "-c", cmd)
+        }
+        return runCatching {
+            ProcessBuilder(args).redirectErrorStream(true).start()
+        }.getOrNull()
+    }
+
     fun execRoot(cmd: String, timeoutSec: Long = 35L): String {
         val bin = if (rootShellAvailable == true) rootSuBinary else {
             if (isRootAvailable()) rootSuBinary else "su"

@@ -28,6 +28,7 @@ object RootDisplayClient {
     @Volatile private var listener: Listener? = null
     @Volatile private var regLatch: CountDownLatch? = null
     private val starting = AtomicBoolean(false)
+    @Volatile private var daemonProcess: Process? = null
     @Volatile var lastError: String = ""
         private set
     val displayIds = ConcurrentHashMap<String, Int>()
@@ -73,30 +74,59 @@ object RootDisplayClient {
             return false
         }
         if (!starting.compareAndSet(false, true)) {
-            runCatching { regLatch?.await(10, TimeUnit.SECONDS) }
+            runCatching { regLatch?.await(12, TimeUnit.SECONDS) }
             return isConnected()
         }
         return try {
             lastError = ""
+            runCatching { daemonProcess?.destroyForcibly() }
+            daemonProcess = null
             val latch = CountDownLatch(1)
             regLatch = latch
             val apkPath = ctx.applicationInfo.sourceDir.replace("'", "")
-            val cmd = "rm -f /data/local/tmp/relife_vdisp.log; " +
-                "pkill -f 'com\\.roblox\\.cloner\\.[R]ootDisplayDaemon' >/dev/null 2>&1; " +
-                "APP_PROC=/system/bin/app_process; [ -x /system/bin/app_process64 ] && APP_PROC=/system/bin/app_process64; " +
-                "CLASSPATH='$apkPath' \$APP_PROC /system/bin com.roblox.cloner.RootDisplayDaemon </dev/null >/data/local/tmp/relife_vdisp.log 2>&1 &"
-            val spawnOut = RobloxInspector.execRoot(cmd, timeoutSec = 8L).trim()
-            val ok = latch.await(10, TimeUnit.SECONDS) && isConnected()
-            if (!ok) {
-                val logTail = RobloxInspector.execRoot(
-                    "tail -n 4 /data/local/tmp/relife_vdisp.log 2>/dev/null",
-                    timeoutSec = 4L
-                ).trim()
-                lastError = when {
-                    logTail.isNotBlank() -> logTail.replace('\n', ' ').take(120)
-                    spawnOut.isNotBlank() -> spawnOut.replace('\n', ' ').take(120)
-                    else -> "Daemon did not register within 10s."
+            val cmd = "APP_PROC=/system/bin/app_process; " +
+                "[ -x /system/bin/app_process64 ] && APP_PROC=/system/bin/app_process64; " +
+                "export CLASSPATH='$apkPath'; " +
+                "exec \$APP_PROC /system/bin com.roblox.cloner.RootDisplayDaemon"
+            val proc = RobloxInspector.startRootProcess(cmd)
+            if (proc == null) {
+                lastError = "Failed to spawn root su process."
+                return false
+            }
+            daemonProcess = proc
+            val logBuf = StringBuilder()
+            Thread {
+                runCatching {
+                    proc.inputStream.bufferedReader().useLines { lines ->
+                        lines.forEach { line ->
+                            synchronized(logBuf) {
+                                if (logBuf.length > 2000) logBuf.delete(0, 1000)
+                                logBuf.append(line).append(' ')
+                            }
+                        }
+                    }
                 }
+                // Process exited — unblock wait immediately if it never registered
+                if (!isConnected()) latch.countDown()
+            }.apply {
+                isDaemon = true
+                start()
+            }
+
+            val ok = latch.await(12, TimeUnit.SECONDS) && isConnected()
+            if (!ok) {
+                val captured = synchronized(logBuf) { logBuf.toString().trim() }
+                val exitCode: Int? = try {
+                    proc.exitValue()
+                } catch (_: IllegalThreadStateException) {
+                    null
+                }
+                lastError = when {
+                    captured.isNotBlank() -> captured.takeLast(120)
+                    exitCode != null -> "Daemon exited (code=$exitCode) with no output."
+                    else -> "Daemon alive (no output) — did not register in 12s."
+                }
+                if (exitCode != null) daemonProcess = null
             }
             ok
         } catch (t: Throwable) {
@@ -176,6 +206,8 @@ object RootDisplayClient {
         if (target != null) {
             runCatching { target.send(Message.obtain(null, RootDisplayDaemon.CMD_STOP_ALL)) }
         }
+        runCatching { daemonProcess?.destroyForcibly() }
+        daemonProcess = null
         main.removeCallbacksAndMessages(null)
     }
 }
