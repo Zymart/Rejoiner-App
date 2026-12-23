@@ -567,7 +567,7 @@ object LiveDashboard {
         val renderer = engine?.renderer ?: return
         val existing = sessions[pkg]
         if (existing != null) {
-            if (uri.isNotBlank() && launch) existing.startGame(uri)
+            if (launch) existing.startGame(uri)
             return
         }
         val headless = isHeadlessClone(pkg)

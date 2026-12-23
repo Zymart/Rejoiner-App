@@ -45,11 +45,13 @@ public final class RootDisplayDaemon {
     static final int CMD_RESIZE = 6;
     static final int CMD_TEXT = 7;
     static final int CMD_KEY = 8;
+    static final int CMD_SNAPSHOT = 9;
 
     static final int EV_READY = 10;
     static final int EV_ERROR = 11;
     static final int EV_CLOSED = 12;
     static final int EV_RESIZED = 13;
+    static final int EV_SNAPSHOT = 14;
 
     private static final int FLAG_PUBLIC = 1;
     private static final int FLAG_OWN_CONTENT_ONLY = 1 << 3;
@@ -65,6 +67,7 @@ public final class RootDisplayDaemon {
         int width;
         int height;
         boolean autoLandscapeRequested = false;
+        boolean capturing = false;
         Surface surface;
         Messenger replyTo;
         long downTime = 0L;
@@ -365,6 +368,9 @@ public final class RootDisplayDaemon {
                 break;
             case CMD_KEY:
                 handleKey(pkg, b);
+                break;
+            case CMD_SNAPSHOT:
+                handleSnapshot(pkg, b, msg.replyTo);
                 break;
             case CMD_CLOSE:
                 closeDisplay(pkg, b.getBoolean("killApp", true));
@@ -837,6 +843,117 @@ public final class RootDisplayDaemon {
         } catch (Throwable t) {
             Throwable c = t.getCause() != null ? t.getCause() : t;
             System.err.println(TAG + " injectKeyEvent failed: " + c.getClass().getSimpleName() + ": " + c.getMessage());
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void handleSnapshot(final String pkg, Bundle b, final Messenger reply) {
+        final Entry e = entries.get(pkg);
+        final android.os.ParcelFileDescriptor pfd = b.getParcelable("pfd");
+        if (e == null || e.vd == null || pfd == null || e.width <= 0 || e.height <= 0 || e.capturing) {
+            if (pfd != null) {
+                try { pfd.close(); } catch (Throwable ignored) {}
+            }
+            sendSnapshotResult(reply, pkg, false, 0, 0);
+            return;
+        }
+        final int w = e.width;
+        final int h = e.height;
+        e.capturing = true;
+        final android.media.ImageReader reader;
+        try {
+            reader = android.media.ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 2);
+        } catch (Throwable t) {
+            e.capturing = false;
+            try { pfd.close(); } catch (Throwable ignored) {}
+            sendSnapshotResult(reply, pkg, false, 0, 0);
+            return;
+        }
+        final boolean[] finished = new boolean[]{false};
+        final Runnable finishFail = new Runnable() {
+            @Override
+            public void run() {
+                if (finished[0]) return;
+                finished[0] = true;
+                e.capturing = false;
+                try {
+                    if (entries.get(pkg) == e && e.vd != null && e.surface != null && e.surface.isValid()) {
+                        e.vd.setSurface(e.surface);
+                    }
+                } catch (Throwable ignored) {}
+                try { reader.close(); } catch (Throwable ignored) {}
+                try { pfd.close(); } catch (Throwable ignored) {}
+                sendSnapshotResult(reply, pkg, false, w, h);
+            }
+        };
+        reader.setOnImageAvailableListener(new android.media.ImageReader.OnImageAvailableListener() {
+            @Override
+            public void onImageAvailable(android.media.ImageReader r) {
+                if (finished[0]) return;
+                android.media.Image img = null;
+                try {
+                    img = r.acquireLatestImage();
+                } catch (Throwable ignored) {}
+                if (img == null) return;
+                finished[0] = true;
+                handler.removeCallbacks(finishFail);
+                e.capturing = false;
+                // Restore live Flutter surface immediately so streaming never pauses
+                try {
+                    if (entries.get(pkg) == e && e.vd != null && e.surface != null && e.surface.isValid()) {
+                        e.vd.setSurface(e.surface);
+                    }
+                } catch (Throwable ignored) {}
+                boolean ok = false;
+                try {
+                    android.media.Image.Plane plane = img.getPlanes()[0];
+                    java.nio.ByteBuffer buffer = plane.getBuffer();
+                    int pixelStride = plane.getPixelStride();
+                    int rowStride = plane.getRowStride();
+                    int rowPadding = rowStride - pixelStride * w;
+                    int paddedW = w + (pixelStride > 0 ? rowPadding / pixelStride : 0);
+                    android.graphics.Bitmap full = android.graphics.Bitmap.createBitmap(
+                            paddedW, h, android.graphics.Bitmap.Config.ARGB_8888);
+                    full.copyPixelsFromBuffer(buffer);
+                    android.graphics.Bitmap outBmp = (paddedW == w)
+                            ? full
+                            : android.graphics.Bitmap.createBitmap(full, 0, 0, w, h);
+                    if (outBmp != full) full.recycle();
+                    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(pfd.getFileDescriptor())) {
+                        ok = outBmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, fos);
+                        fos.flush();
+                    } finally {
+                        outBmp.recycle();
+                    }
+                } catch (Throwable t) {
+                    System.err.println(TAG + " snapshot encode failed: " + t);
+                } finally {
+                    try { img.close(); } catch (Throwable ignored) {}
+                    try { r.close(); } catch (Throwable ignored) {}
+                    try { pfd.close(); } catch (Throwable ignored) {}
+                }
+                sendSnapshotResult(reply, pkg, ok, w, h);
+            }
+        }, handler);
+        try {
+            e.vd.setSurface(reader.getSurface());
+            handler.postDelayed(finishFail, 750L);
+        } catch (Throwable t) {
+            finishFail.run();
+        }
+    }
+
+    private void sendSnapshotResult(Messenger target, String pkg, boolean ok, int w, int h) {
+        if (target == null) return;
+        Message m = Message.obtain(null, EV_SNAPSHOT);
+        Bundle b = m.getData();
+        b.putString("pkg", pkg);
+        b.putBoolean("ok", ok);
+        b.putInt("width", w);
+        b.putInt("height", h);
+        try {
+            target.send(m);
+        } catch (RemoteException ignored) {
         }
     }
 

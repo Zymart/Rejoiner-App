@@ -77,6 +77,7 @@ object DeltaKeyHelper {
         username: String,
         slotIndex: Int,
         totalSlots: Int,
+        liveHosted: Boolean = false,
         onWebhookAlert: (String) -> Unit
     ): Boolean {
         val now = System.currentTimeMillis()
@@ -91,12 +92,27 @@ object DeltaKeyHelper {
             val root = RobloxInspector.isRootAvailable()
             if (!root) return false
 
-            val box = readCloneBoundsOrSlot(ctx, pkg, slotIndex, totalSlots)
-
-            // LIVE PIXEL VISION (ported from Pilot App):
-            // Only press Receive Key when Delta's "Welcome Back!" card (blue Continue button)
-            // is ACTUALLY visible inside this clone window! Zero blind taps, zero wasted cooldowns.
-            val vision = detectDeltaWelcomePanel(ctx, box)
+            var liveW = 0
+            var liveH = 0
+            val box: Rect
+            val vision: DeltaPanelCoords?
+            if (liveHosted) {
+                val bmp = RootDisplayClient.captureSnapshot(ctx, pkg) ?: return false
+                try {
+                    liveW = bmp.width
+                    liveH = bmp.height
+                    box = Rect(0, 0, liveW, liveH)
+                    vision = detectDeltaWelcomePanelOnBitmap(bmp, box)
+                } finally {
+                    bmp.recycle()
+                }
+            } else {
+                box = readCloneBoundsOrSlot(ctx, pkg, slotIndex, totalSlots)
+                // LIVE PIXEL VISION (ported from Pilot App):
+                // Only press Receive Key when Delta's "Welcome Back!" card (blue Continue button)
+                // is ACTUALLY visible inside this clone window! Zero blind taps, zero wasted cooldowns.
+                vision = detectDeltaWelcomePanel(ctx, box)
+            }
             if (vision == null || vision.blueScore < 14) {
                 return false
             }
@@ -117,8 +133,14 @@ object DeltaKeyHelper {
 
             var finalUrl = ""
             for ((tx, ty) in tapPoints) {
-                // Stationary 150ms press (`input swipe X Y X Y 150`) — Roblox/Delta ImGui drops 0ms `input tap`!
-                pressScreen(tx, ty, 150)
+                // Stationary 150ms press — Roblox/Delta ImGui drops 0ms instant taps!
+                if (liveHosted && liveW > 0 && liveH > 0) {
+                    val nx = (tx.toFloat() / liveW.toFloat()).coerceIn(0f, 1f)
+                    val ny = (ty.toFloat() / liveH.toFloat()).coerceIn(0f, 1f)
+                    pressVirtualDisplay(pkg, nx, ny, 150L)
+                } else {
+                    pressScreen(tx, ty, 150)
+                }
 
                 // Check for full untruncated URL right after press via Parcel hex, 1x1 Peek, and intent/logcat
                 for (attempt in 1..3) {
@@ -160,11 +182,13 @@ object DeltaKeyHelper {
                 }
             }
 
-            // Bring ReLife Console back to foreground cleanly
-            RobloxInspector.execRoot(
-                "am start -n '${ctx.packageName}/.MainActivity' --activity-reorder-to-front >/dev/null 2>&1",
-                timeoutSec = 6L
-            )
+            // Bring ReLife Console back to foreground cleanly (skip forcing foreground in Live Mode if URL already captured)
+            if (!liveHosted || finalUrl.isBlank()) {
+                RobloxInspector.execRoot(
+                    "am start -n '${ctx.packageName}/.MainActivity' --activity-reorder-to-front >/dev/null 2>&1",
+                    timeoutSec = 6L
+                )
+            }
 
             // Final direct ClipboardManager check now that ReLife holds focus
             if (finalUrl.isBlank()) {
@@ -219,8 +243,20 @@ object DeltaKeyHelper {
             )
             if (!localFile.exists() || localFile.length() < 1024L) return null
             val bmp = BitmapFactory.decodeFile(localFile.absolutePath) ?: return null
-            try {
-                val bL = box.left.coerceIn(0, bmp.width - 2)
+            return try {
+                detectDeltaWelcomePanelOnBitmap(bmp, box)
+            } finally {
+                bmp.recycle()
+            }
+        } catch (_: Throwable) {
+            return null
+        } finally {
+            runCatching { localFile.delete() }
+        }
+    }
+
+    private fun detectDeltaWelcomePanelOnBitmap(bmp: android.graphics.Bitmap, box: Rect): DeltaPanelCoords? {
+        val bL = box.left.coerceIn(0, bmp.width - 2)
                 val bT = box.top.coerceIn(0, bmp.height - 2)
                 val bR = box.right.coerceIn(bL + 2, bmp.width)
                 val bB = box.bottom.coerceIn(bT + 2, bmp.height)
@@ -370,14 +406,6 @@ object DeltaKeyHelper {
                     receiveKeyY = rY,
                     blueScore = bestBlueScore
                 )
-            } finally {
-                bmp.recycle()
-            }
-        } catch (_: Throwable) {
-            return null
-        } finally {
-            runCatching { localFile.delete() }
-        }
     }
 
     private fun readCloneBoundsOrSlot(ctx: Context, pkg: String, slotIndex: Int, totalSlots: Int): Rect {
@@ -432,6 +460,13 @@ object DeltaKeyHelper {
 
     private fun pressScreen(x: Int, y: Int, holdMs: Int = 150) {
         RobloxInspector.execRoot("input swipe $x $y $x $y $holdMs", timeoutSec = 5L)
+    }
+
+    private fun pressVirtualDisplay(pkg: String, nx: Float, ny: Float, holdMs: Long = 150L) {
+        // Pointer 99 avoids colliding with live user touch fingers (0..9)
+        RootDisplayClient.touch(pkg, "down", 99, nx, ny)
+        runCatching { Thread.sleep(holdMs) }
+        RootDisplayClient.touch(pkg, "up", 99, nx, ny)
     }
 
     private fun setClipboardDirect(ctx: Context, text: String) {

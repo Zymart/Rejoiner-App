@@ -429,7 +429,7 @@ object RejoinerEngine {
             runCatching { RejoinerService.restoreService(appCtx) }
         } else {
             persistRuntimeState(appCtx)
-            RejoinerOverlayController.showOrUpdate(appCtx, isPaused = false)
+            if (!live) RejoinerOverlayController.showOrUpdate(appCtx, isPaused = false)
             restartSchedulerLoop(appCtx, cfg)
         }
     }
@@ -473,7 +473,11 @@ object RejoinerEngine {
         }
         persistRuntimeState(appCtx)
         pendingHeartbeatSetup.set(true)
-        RejoinerOverlayController.showOrUpdate(appCtx, paused.get())
+        if (LiveDashboard.enabled()) {
+            RejoinerOverlayController.hide()
+        } else {
+            RejoinerOverlayController.showOrUpdate(appCtx, paused.get())
+        }
         // Keep display changes off the service main thread.
         pendingDisplaySetup.set(!LiveDashboard.enabled())
         restartSchedulerLoop(appCtx, cfg)
@@ -568,7 +572,11 @@ object RejoinerEngine {
         if (!running.get()) return
         paused.set(true)
         persistRuntimeState(ctx.applicationContext)
-        RejoinerOverlayController.showOrUpdate(ctx.applicationContext, isPaused = true)
+        if (LiveDashboard.enabled()) {
+            RejoinerOverlayController.hide()
+        } else {
+            RejoinerOverlayController.showOrUpdate(ctx.applicationContext, isPaused = true)
+        }
         slotStates.values.forEach {
             it.freezeStrikes = 0
             it.lastCpuTicks = -1L
@@ -585,7 +593,11 @@ object RejoinerEngine {
         paused.set(false)
         lastGlobalLaunchMs = 0L
         persistRuntimeState(ctx.applicationContext)
-        RejoinerOverlayController.showOrUpdate(ctx.applicationContext, isPaused = false)
+        if (LiveDashboard.enabled()) {
+            RejoinerOverlayController.hide()
+        } else {
+            RejoinerOverlayController.showOrUpdate(ctx.applicationContext, isPaused = false)
+        }
         sendWebhookAsync(loadConfig(ctx.applicationContext), "▶️ **ReLife Auto-Rejoiner Resumed**")
     }
 
@@ -715,10 +727,14 @@ object RejoinerEngine {
             val pid = pStat?.first ?: 0
             val ramMb = pStat?.second ?: ((clone["ramMb"] as? Number)?.toInt() ?: 0)
             val cpuTicks = pStat?.third ?: -1L
-            // A live binding also covers startup, and devices where /proc is unavailable.
-            // Reissuing a VIEW intent just because RAM is unknown can restart a healthy game.
+            // A live binding covers non-root/startup cases, but on rooted devices `/proc` is authoritative:
+            // if a hosted Live clone crashes silently (pid == 0 && ramMb == 0), let Rejoiner detect and relaunch it!
             val hosted = LiveDashboard.hosting(pkg)
-            val isRunning = hosted || pid > 0 || ramMb > 0
+            val isRunning = if (hosted && root) {
+                pid > 0 || ramMb > 0
+            } else {
+                hosted || pid > 0 || ramMb > 0
+            }
             val st = slotStates.getOrPut(pkg) { SlotRuntime() }
             if (LiveDashboard.waiting(pkg)) {
                 st.state = "WAITING"
@@ -831,8 +847,8 @@ object RejoinerEngine {
                 }
 
                 // 3) Delta Executor key prompt helper (only when license file is missing/empty)
-                // DeltaKeyHelper operates on the primary screen. Never tap dashboard controls.
-                if (root && !inGrace && !hosted && windowIsVisible &&
+                // Works in BOTH Floating Mode (screen capture + input swipe) and Live Mode (VirtualDisplay snapshot + touch)!
+                if (root && !inGrace && (hosted || windowIsVisible) &&
                     pkg in missingKeys
                 ) {
                     val triggered = DeltaKeyHelper.triggerReceiveKeyAndNotify(
@@ -841,7 +857,8 @@ object RejoinerEngine {
                         label = label,
                         username = st.username,
                         slotIndex = idx,
-                        totalSlots = total
+                        totalSlots = total,
+                        liveHosted = hosted
                     ) { msg -> sendWebhookAsync(cfg, msg) }
                     if (triggered) {
                         st.state = "KEY NEEDED"
@@ -917,7 +934,7 @@ object RejoinerEngine {
                     val cloneTarget = targetForClone(cfg, pkg)
                     val hasConfiguredTarget = cloneTarget.placeId.isNotBlank() || cloneTarget.privateServerUrl.isNotBlank()
                     val wellPastGrace = st.lastLaunchMs > 0L && elapsedSinceLaunchSec >= (cfg.startupGraceSec + 60L)
-                    val canCheckLobby = !hosted && wellPastGrace &&
+                    val canCheckLobby = wellPastGrace &&
                         st.userId > 0L &&
                         hasConfiguredTarget &&
                         cpuAlive &&
