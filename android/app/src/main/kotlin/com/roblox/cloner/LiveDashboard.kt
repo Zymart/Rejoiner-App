@@ -164,33 +164,12 @@ object LiveDashboard {
                 return Support(reason = "Outside your clone limit.")
             if (!pm.hasSigningCertificate(pkg, cloneCert, PackageManager.CERT_INPUT_RAW_X509))
                 return Support(reason = "Different clone signature. Use floating windows.")
-            val isHeadless = meta.getBoolean("com.robloxcloner.headless", false)
-            if (isHeadless) {
-                return if (RobloxInspector.isRootAvailable()) Support(uid = info.uid)
-                else Support(reason = "Grant root (su) for Live In-App clones.")
+            val isHeadless = meta.getBoolean("com.robloxcloner.headless", false) || pkg.startsWith("com.roblox.live")
+            if (!isHeadless) {
+                return Support(reason = "Floating clone. Clone a Live In-App (Hidden) app instead.")
             }
-            if (RobloxInspector.isRootAvailable()) {
-                return Support(uid = info.uid)
-            }
-            if (!meta.containsKey("com.robloxcloner.live_version")) {
-                if (!info.splitSourceDirs.isNullOrEmpty()) return Support(reason = "Update split APK via Cloner.")
-                return Support(reason = "Needs live update", legacy = true)
-            }
-            val liveVer = meta.getInt("com.robloxcloner.live_version")
-            if (liveVer < LIVE_VERSION) {
-                if (!info.splitSourceDirs.isNullOrEmpty()) return Support(reason = "Update split APK via Cloner.")
-                return Support(reason = "Needs live v$LIVE_VERSION update", legacy = true)
-            }
-            if (liveVer > LIVE_VERSION)
-                return Support(reason = "Unsupported live version.")
-            val service = try {
-                pm.getServiceInfo(ComponentName(pkg, SERVICE), 0)
-            } catch (_: PackageManager.NameNotFoundException) {
-                return Support(reason = "Live service unavailable. Refresh via Cloner.")
-            }
-            if (!service.exported || !service.enabled || service.permission != PERMISSION)
-                return Support(reason = "Live service disabled or incompatible.")
-            Support(uid = info.uid)
+            if (RobloxInspector.isRootAvailable()) Support(uid = info.uid)
+            else Support(reason = "Grant root (su) for Live In-App clones.")
         }.getOrElse { Support(reason = "Could not verify this clone.") }
     }
 
@@ -211,6 +190,7 @@ object LiveDashboard {
         worker.execute {
             val rows = runCatching {
                 RobloxInspector.listInstalledClonesWithLiveTelemetry(app, forceMemRefresh = moveRunning)
+                    .filter { row -> row["isHeadless"] == true || row["pkg"].toString().startsWith("com.roblox.live") }
                     .associate { row ->
                         val pkg = row["pkg"].toString()
                         pkg to (support(app, pkg) to (row["isRunning"] == true))
@@ -348,7 +328,7 @@ object LiveDashboard {
         return true
     }
 
-    private fun isHeadlessClone(pkg: String): Boolean = runCatching {
+    private fun isHeadlessClone(pkg: String): Boolean = pkg.startsWith("com.roblox.live") || runCatching {
         app.packageManager.getApplicationInfo(pkg, PackageManager.GET_META_DATA)
             .metaData?.getBoolean("com.robloxcloner.headless", false) == true
     }.getOrDefault(false)

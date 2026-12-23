@@ -677,7 +677,12 @@ object RejoinerEngine {
             sendWebhookAsync(cfg, detailMsg)
         }
 
-        val clones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx, includeBounds = false, forceMemRefresh = false)
+        val allClones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx, includeBounds = false, forceMemRefresh = false)
+        val liveMode = LiveDashboard.enabled()
+        val clones = allClones.filter { c ->
+            val headless = c["isHeadless"] == true || c["pkg"].toString().startsWith("com.roblox.live")
+            if (liveMode) headless else !headless
+        }
         // New clones create storage only after their first game launch.
         val storage = if (root) DeltaCloneStorage.sync(ctx, installed = clones) else DeltaCloneStorage.Result()
         val missingKeys = storage.missingKeys
@@ -1313,6 +1318,7 @@ object RejoinerEngine {
                 "pingMs" to (st?.pingMs ?: 0),
                 "isRunning" to (live && !loggedOut),
                 "isLoggedOut" to loggedOut,
+                "isHeadless" to (c["isHeadless"] == true || pkg.startsWith("com.roblox.live")),
                 "state" to effectiveState,
                 "detail" to effectiveDetail,
                 "relaunchCount" to (st?.relaunchCount ?: 0),

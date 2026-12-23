@@ -747,67 +747,97 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
           .toList();
       final finalTargets = targets.isNotEmpty ? targets : latestClones.map((c) => c.pkg).toList();
       await _updateOutdatedClonesFromApk(info, finalTargets);
-    } else if (latestClones.isNotEmpty) {
-      final action = await showDialog<String>(
+    } else {
+      final action = await showModalBottomSheet<String>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: CyberColors.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-            side: const BorderSide(color: CyberColors.border),
-          ),
-          title: Text(
-            'Downloaded ${info.label}',
-            style: const TextStyle(color: CyberColors.textPrimary, fontWeight: FontWeight.w800, fontSize: 16),
-          ),
-          content: const Text(
-            'Do you want to create new clones (Floating or Live In-App Hidden) without touching your old clones, or update your existing clones in-place?',
-            style: TextStyle(color: CyberColors.textSecondary, fontSize: 13),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, 'update'),
-              child: const Text('Update Existing', style: TextStyle(color: CyberColors.amber, fontWeight: FontWeight.w700)),
+        backgroundColor: Colors.transparent,
+        builder: (ctx) => SafeArea(
+          top: false,
+          child: Container(
+            margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+            padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
+            decoration: BoxDecoration(
+              color: CyberColors.surface,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: CyberColors.cyan, width: 1.2),
             ),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(ctx, 'clone_new'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: CyberColors.emerald,
-                foregroundColor: CyberColors.bg,
-              ),
-              child: const Text('Clone New', style: TextStyle(fontWeight: FontWeight.w900)),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Downloaded ${info.label}',
+                  style: const TextStyle(color: CyberColors.textPrimary, fontWeight: FontWeight.w900, fontSize: 16),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Choose what to create (your old clones stay untouched unless you tap Update Existing):',
+                  style: TextStyle(color: CyberColors.textSecondary, fontSize: 12.5),
+                ),
+                const SizedBox(height: 14),
+                ElevatedButton.icon(
+                  onPressed: () => Navigator.pop(ctx, 'clone_hidden'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: CyberColors.emerald,
+                    foregroundColor: CyberColors.bg,
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  icon: const Icon(Icons.visibility_off_rounded, size: 19),
+                  label: const Text('CLONE LIVE IN-APP (HIDDEN)', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13)),
+                ),
+                const SizedBox(height: 8),
+                ElevatedButton.icon(
+                  onPressed: () => Navigator.pop(ctx, 'clone_floating'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: CyberColors.violet,
+                    foregroundColor: CyberColors.bg,
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  icon: const Icon(Icons.open_in_new_rounded, size: 19),
+                  label: const Text('CLONE FLOATING WINDOWS', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13)),
+                ),
+                if (latestClones.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () => Navigator.pop(ctx, 'update'),
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(color: CyberColors.amber.withValues(alpha: 0.7)),
+                      foregroundColor: CyberColors.amber,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                    icon: const Icon(Icons.system_update_alt_rounded, size: 18),
+                    label: const Text('Update Existing Clones In-Place', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5)),
+                  ),
+                ],
+              ],
             ),
-          ],
+          ),
         ),
       );
-      if (action == 'update' && mounted) {
+      if (!mounted || action == null) return;
+      if (action == 'update') {
         await _updateOutdatedClonesFromApk(info, latestClones.map((c) => c.pkg).toList());
-      } else if (action == 'clone_new' && mounted) {
+      } else {
+        final startHidden = action == 'clone_hidden';
         final maxAllowed = (_license?.maxClones ?? 4).clamp(1, 9);
         final picked = await showModalBottomSheet<Map<String, dynamic>>(
           context: context,
           isScrollControlled: true,
           backgroundColor: Colors.transparent,
-          builder: (ctx) => _PickCountSheet(app: info, maxAllowed: maxAllowed),
+          builder: (ctx) => _PickCountSheet(
+            app: info,
+            maxAllowed: maxAllowed,
+            initialHeadless: startHidden,
+          ),
         );
         final count = picked?['count'] as int?;
         final headless = picked?['headless'] == true;
         if (count != null && count >= 1 && count <= 9 && mounted) {
           await _runCloningBatch(info, count, headless: headless);
         }
-      }
-    } else {
-      final maxAllowed = (_license?.maxClones ?? 4).clamp(1, 9);
-      final picked = await showModalBottomSheet<Map<String, dynamic>>(
-        context: context,
-        isScrollControlled: true,
-        backgroundColor: Colors.transparent,
-        builder: (ctx) => _PickCountSheet(app: info, maxAllowed: maxAllowed),
-      );
-      final count = picked?['count'] as int?;
-      final headless = picked?['headless'] == true;
-      if (count != null && count >= 1 && count <= 9 && mounted) {
-        await _runCloningBatch(info, count, headless: headless);
       }
     }
   }
@@ -2013,7 +2043,8 @@ class _PickAppSheetState extends State<_PickAppSheet> {
 class _PickCountSheet extends StatefulWidget {
   final SourceApkInfo app;
   final int maxAllowed;
-  const _PickCountSheet({required this.app, this.maxAllowed = 9});
+  final bool initialHeadless;
+  const _PickCountSheet({required this.app, this.maxAllowed = 9, this.initialHeadless = false});
 
   @override
   State<_PickCountSheet> createState() => _PickCountSheetState();
@@ -2021,7 +2052,13 @@ class _PickCountSheet extends StatefulWidget {
 
 class _PickCountSheetState extends State<_PickCountSheet> {
   int _selected = 1;
-  bool _headless = false;
+  late bool _headless;
+
+  @override
+  void initState() {
+    super.initState();
+    _headless = widget.initialHeadless;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2078,6 +2115,58 @@ class _PickCountSheetState extends State<_PickCountSheet> {
                   ],
                 ),
                 const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () => setState(() => _headless = true),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          decoration: BoxDecoration(
+                            color: _headless ? CyberColors.emerald.withValues(alpha: 0.18) : CyberColors.surfaceElevated,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: _headless ? CyberColors.emerald : CyberColors.border, width: 1.4),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            'Live In-App (Hidden)',
+                            style: TextStyle(
+                              color: _headless ? CyberColors.emerald : CyberColors.textSecondary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () => setState(() => _headless = false),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          decoration: BoxDecoration(
+                            color: !_headless ? CyberColors.violet.withValues(alpha: 0.18) : CyberColors.surfaceElevated,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: !_headless ? CyberColors.violet : CyberColors.border, width: 1.4),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            'Floating Clones',
+                            style: TextStyle(
+                              color: !_headless ? CyberColors.violet : CyberColors.textSecondary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
                 Wrap(
                   spacing: 10,
                   runSpacing: 10,
@@ -2085,11 +2174,12 @@ class _PickCountSheetState extends State<_PickCountSheet> {
                   children: List.generate(maxAllowed, (idx) {
                     final num = idx + 1;
                     final active = _selected == num;
+                    final accent = _headless ? CyberColors.emerald : CyberColors.violet;
                     return SizedBox(
                       width: maxAllowed <= 4 ? 120 : 88,
                       height: 52,
                       child: Material(
-                        color: active ? CyberColors.cyan : CyberColors.surfaceElevated,
+                        color: active ? accent : CyberColors.surfaceElevated,
                         borderRadius: BorderRadius.circular(12),
                         child: InkWell(
                           onTap: () => setState(() => _selected = num),
@@ -2098,7 +2188,7 @@ class _PickCountSheetState extends State<_PickCountSheet> {
                             decoration: BoxDecoration(
                               borderRadius: BorderRadius.circular(12),
                               border: Border.all(
-                                color: active ? CyberColors.cyan : CyberColors.border,
+                                color: active ? accent : CyberColors.border,
                                 width: 1.5,
                               ),
                             ),
@@ -2118,65 +2208,13 @@ class _PickCountSheetState extends State<_PickCountSheet> {
                     );
                   }),
                 ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: () => setState(() => _headless = false),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 9),
-                          decoration: BoxDecoration(
-                            color: !_headless ? CyberColors.cyan.withValues(alpha: 0.16) : CyberColors.surfaceElevated,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: !_headless ? CyberColors.cyan : CyberColors.border),
-                          ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            'Floating Clones',
-                            style: TextStyle(
-                              color: !_headless ? CyberColors.cyan : CyberColors.textSecondary,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: () => setState(() => _headless = true),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 9),
-                          decoration: BoxDecoration(
-                            color: _headless ? CyberColors.emerald.withValues(alpha: 0.16) : CyberColors.surfaceElevated,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: _headless ? CyberColors.emerald : CyberColors.border),
-                          ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            'Live In-App (Hidden)',
-                            style: TextStyle(
-                              color: _headless ? CyberColors.emerald : CyberColors.textSecondary,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
                 const SizedBox(height: 16),
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton.icon(
                     onPressed: () => Navigator.pop(context, {'count': _selected, 'headless': _headless}),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: _headless ? CyberColors.emerald : CyberColors.cyan,
+                      backgroundColor: _headless ? CyberColors.emerald : CyberColors.violet,
                       foregroundColor: CyberColors.bg,
                       padding: const EdgeInsets.symmetric(vertical: 14),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),

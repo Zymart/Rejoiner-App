@@ -49,7 +49,10 @@ class RejoinerTab extends StatelessWidget {
   Widget _buildTab(LiveState mode) {
     final running = status.running;
     final paused = status.paused;
-    final clones = status.clones;
+    final liveActive = isOwner && mode.enabled;
+    final clones = status.clones
+        .where((c) => liveActive ? c.isHeadless : !c.isHeadless)
+        .toList();
     final onlineCount = clones.where((c) => c.isRunning).length;
 
     return ListView(
@@ -154,10 +157,12 @@ class RejoinerTab extends StatelessWidget {
               borderRadius: BorderRadius.circular(18),
               border: Border.all(color: CyberColors.border),
             ),
-            child: const Text(
-              'No Roblox clones found yet.\nGo to the Cloner tab to create clones first.',
+            child: Text(
+              liveActive
+                  ? 'No Live In-App (Hidden) clones installed yet.\nGo to Cloner → Download Delta Auto (or Clone App) → pick Live In-App (Hidden).'
+                  : 'No Roblox clones found yet.\nGo to the Cloner tab to create clones first.',
               textAlign: TextAlign.center,
-              style: TextStyle(color: CyberColors.textSecondary, fontSize: 12.5, height: 1.5),
+              style: const TextStyle(color: CyberColors.textSecondary, fontSize: 12.5, height: 1.5),
             ),
           )
         else if (isOwner && mode.enabled)

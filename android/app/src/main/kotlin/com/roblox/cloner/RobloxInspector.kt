@@ -261,6 +261,7 @@ object RobloxInspector {
         val isAppCloner: Boolean,
         val slotNumber: Int,
         val floatingEnabled: Boolean,
+        val isHeadless: Boolean,
         val iconB64: String?
     )
 
@@ -297,6 +298,8 @@ object RobloxInspector {
                 val slot = meta?.getInt("com.robloxcloner.slot_number", guessSlotNumber(pkg)) ?: guessSlotNumber(pkg)
                 val label = runCatching { ai.loadLabel(pm).toString() }.getOrDefault(pkg)
                 val iconB64 = drawableToBase64(runCatching { ai.loadIcon(pm) }.getOrNull())
+                val isHeadless = meta?.getBoolean("com.robloxcloner.headless", false) == true ||
+                    pkg.startsWith("com.roblox.live")
                 val fresh = CachedCloneMeta(
                     sourceDir = srcDir,
                     lastUpdateTime = updatedAt,
@@ -307,7 +310,8 @@ object RobloxInspector {
                     isClonedByUs = isClonedByUs,
                     isAppCloner = isAppCloner,
                     slotNumber = slot,
-                    floatingEnabled = meta?.getBoolean("com.robloxcloner.floating", isClonedByUs || isAppCloner) ?: false,
+                    floatingEnabled = !isHeadless && (meta?.getBoolean("com.robloxcloner.floating", isClonedByUs || isAppCloner) ?: false),
+                    isHeadless = isHeadless,
                     iconB64 = iconB64
                 )
                 cloneMetaCache[pkg] = fresh
@@ -325,6 +329,7 @@ object RobloxInspector {
                     "isAppCloner" to entry.isAppCloner,
                     "slotNumber" to entry.slotNumber,
                     "floatingEnabled" to entry.floatingEnabled,
+                    "isHeadless" to entry.isHeadless,
                     "iconB64" to entry.iconB64
                 )
             )

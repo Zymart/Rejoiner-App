@@ -334,7 +334,10 @@ public final class RootDisplayDaemon {
         VirtualDisplay vd = createTrustedVirtualDisplay("ReLife-" + pkg, width, height, dpi, surface);
         if (vd == null) {
             surface.release();
-            sendEvent(reply, EV_ERROR, pkg, -1, "Could not create root VirtualDisplay");
+            String errDetail = (lastVdError != null && !lastVdError.isEmpty())
+                    ? ("VD failed: " + lastVdError)
+                    : "Could not create root VirtualDisplay";
+            sendEvent(reply, EV_ERROR, pkg, -1, errDetail);
             return;
         }
         Display disp = vd.getDisplay();
@@ -359,94 +362,175 @@ public final class RootDisplayDaemon {
         sendEvent(reply, EV_READY, pkg, displayId, "");
     }
 
-    private Object getSystemContext() {
-        try {
-            Class<?> atClass = Class.forName("android.app.ActivityThread");
-            Object at = null;
-            try {
-                at = atClass.getMethod("currentActivityThread").invoke(null);
-            } catch (Throwable ignored) {}
-            if (at == null) {
-                at = atClass.getMethod("systemMain").invoke(null);
-            }
-            if (at != null) {
-                return atClass.getMethod("getSystemContext").invoke(at);
-            }
-        } catch (Throwable t) {
-            System.err.println(TAG + " getSystemContext failed: " + t);
+    private String lastVdError = "";
+
+    private class FakeContext extends android.content.ContextWrapper {
+        final String pkgName;
+
+        FakeContext(String pkgName) {
+            super(null);
+            this.pkgName = pkgName;
         }
-        return null;
+
+        @Override
+        public String getPackageName() {
+            return pkgName;
+        }
+
+        @Override
+        public String getOpPackageName() {
+            return pkgName;
+        }
+
+        @Override
+        public android.content.Context getApplicationContext() {
+            return this;
+        }
+
+        @Override
+        public String getAttributionTag() {
+            return null;
+        }
+    }
+
+    @android.annotation.TargetApi(31)
+    private final class FakeContextApi31 extends FakeContext {
+        FakeContextApi31(String pkgName) {
+            super(pkgName);
+        }
+
+        @Override
+        public android.content.AttributionSource getAttributionSource() {
+            Object attr = buildAttributionSource(android.os.Process.myUid(), pkgName);
+            return (attr instanceof android.content.AttributionSource)
+                    ? (android.content.AttributionSource) attr
+                    : null;
+        }
+    }
+
+    private FakeContext makeFakeContext(String pkgName) {
+        return Build.VERSION.SDK_INT >= 31 ? new FakeContextApi31(pkgName) : new FakeContext(pkgName);
     }
 
     private VirtualDisplay createTrustedVirtualDisplay(String name, int width, int height, int dpi, Surface surface) {
+        lastVdError = "";
         int[] flagSets = new int[]{
                 FLAG_PUBLIC | FLAG_PRESENTATION | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_TRUSTED,
                 FLAG_PUBLIC | FLAG_PRESENTATION | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH,
                 FLAG_PUBLIC | FLAG_PRESENTATION | FLAG_OWN_CONTENT_ONLY,
                 FLAG_OWN_CONTENT_ONLY | FLAG_PRESENTATION
         };
-        Object sysCtx = getSystemContext();
-        // Fast path: standard DisplayManager.createVirtualDisplay using root systemContext
-        if (sysCtx instanceof android.content.Context) {
-            try {
-                DisplayManager dm = (DisplayManager) ((android.content.Context) sysCtx)
-                        .getSystemService(android.content.Context.DISPLAY_SERVICE);
-                if (dm != null) {
-                    for (int flags : flagSets) {
-                        try {
-                            VirtualDisplay vd = dm.createVirtualDisplay(name, width, height, dpi, surface, flags);
-                            if (vd != null) {
-                                System.out.println(TAG + " created VirtualDisplay via DisplayManager flags=" + flags + " id=" + vd.getDisplay().getDisplayId());
-                                return vd;
-                            }
-                        } catch (Throwable inner) {
-                            System.err.println(TAG + " dm.createVirtualDisplay flags=" + flags + " failed: " + inner);
-                        }
-                    }
-                }
-            } catch (Throwable t) {
-                System.err.println(TAG + " DisplayManager service unavailable: " + t);
-            }
-        }
-        // Fallback path: DisplayManagerGlobal reflection (Android 9–15)
+
+        // Path 1: DisplayManager(FakeContext) -> createVirtualDisplay (scrcpy-proven across Android 9–15)
         try {
-            Class<?> dmgClass = Class.forName("android.hardware.display.DisplayManagerGlobal");
-            Object dmg = dmgClass.getMethod("getInstance").invoke(null);
+            FakeContext ctx = makeFakeContext("android");
+            java.lang.reflect.Constructor<DisplayManager> ctor = DisplayManager.class.getDeclaredConstructor(android.content.Context.class);
+            ctor.setAccessible(true);
+            DisplayManager dm = ctor.newInstance(ctx);
             for (int flags : flagSets) {
                 try {
-                    if (Build.VERSION.SDK_INT >= 30) {
-                        Class<?> cfgBuilderCls = Class.forName("android.hardware.display.VirtualDisplayConfig$Builder");
-                        Object builder = cfgBuilderCls.getConstructor(String.class, int.class, int.class, int.class)
-                                .newInstance(name, width, height, dpi);
-                        cfgBuilderCls.getMethod("setFlags", int.class).invoke(builder, flags);
-                        cfgBuilderCls.getMethod("setSurface", Surface.class).invoke(builder, surface);
-                        Object cfg = cfgBuilderCls.getMethod("build").invoke(builder);
-                        for (Method m : dmgClass.getMethods()) {
-                            if (!"createVirtualDisplay".equals(m.getName())) continue;
-                            Class<?>[] pt = m.getParameterTypes();
-                            if (pt.length == 5 && pt[1].getName().endsWith("VirtualDisplayConfig")) {
-                                Object vd = m.invoke(dmg, sysCtx, cfg, null, null, null);
-                                if (vd instanceof VirtualDisplay) return (VirtualDisplay) vd;
-                            } else if (pt.length == 4 && pt[1].getName().endsWith("VirtualDisplayConfig")) {
-                                Object vd = m.invoke(dmg, sysCtx, cfg, null, null);
-                                if (vd instanceof VirtualDisplay) return (VirtualDisplay) vd;
-                            }
-                        }
-                    }
-                    for (Method m : dmgClass.getMethods()) {
-                        if (!"createVirtualDisplay".equals(m.getName())) continue;
-                        Class<?>[] pt = m.getParameterTypes();
-                        if (pt.length == 7 && pt[1] == String.class) {
-                            Object vd = m.invoke(dmg, sysCtx, name, width, height, dpi, surface, flags);
-                            if (vd instanceof VirtualDisplay) return (VirtualDisplay) vd;
-                        }
+                    VirtualDisplay vd = dm.createVirtualDisplay(name, width, height, dpi, surface, flags);
+                    if (vd != null) {
+                        System.err.println(TAG + " created VD via FakeContext DisplayManager flags=" + flags + " id=" + vd.getDisplay().getDisplayId());
+                        return vd;
                     }
                 } catch (Throwable inner) {
-                    System.err.println(TAG + " dmg.createVirtualDisplay flags=" + flags + " failed: " + inner);
+                    Throwable c = inner.getCause() != null ? inner.getCause() : inner;
+                    lastVdError = "dm(" + flags + "): " + c.getClass().getSimpleName() + ": " + c.getMessage();
+                    System.err.println(TAG + " " + lastVdError);
+                }
+            }
+            // Try shell package name as well on ROMs enforcing op-package match
+            DisplayManager dmShell = ctor.newInstance(makeFakeContext("com.android.shell"));
+            for (int flags : flagSets) {
+                try {
+                    VirtualDisplay vd = dmShell.createVirtualDisplay(name, width, height, dpi, surface, flags);
+                    if (vd != null) {
+                        System.err.println(TAG + " created VD via shell DisplayManager flags=" + flags + " id=" + vd.getDisplay().getDisplayId());
+                        return vd;
+                    }
+                } catch (Throwable inner) {
+                    Throwable c = inner.getCause() != null ? inner.getCause() : inner;
+                    lastVdError = "dmShell(" + flags + "): " + c.getClass().getSimpleName() + ": " + c.getMessage();
+                    System.err.println(TAG + " " + lastVdError);
                 }
             }
         } catch (Throwable t) {
-            System.err.println(TAG + " DisplayManagerGlobal failed: " + t);
+            Throwable c = t.getCause() != null ? t.getCause() : t;
+            lastVdError = "dmCtor: " + c.getClass().getSimpleName() + ": " + c.getMessage();
+            System.err.println(TAG + " " + lastVdError);
+        }
+
+        // Path 2: DisplayManagerGlobal reflection with exact parameter matching (Android 9–15)
+        try {
+            Class<?> dmgClass = Class.forName("android.hardware.display.DisplayManagerGlobal");
+            Object dmg = dmgClass.getMethod("getInstance").invoke(null);
+            FakeContext[] contexts = new FakeContext[]{makeFakeContext("android"), makeFakeContext("com.android.shell")};
+            for (FakeContext ctx : contexts) {
+                for (int flags : flagSets) {
+                    try {
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            Class<?> cfgBuilderCls = Class.forName("android.hardware.display.VirtualDisplayConfig$Builder");
+                            Object builder = cfgBuilderCls.getConstructor(String.class, int.class, int.class, int.class)
+                                    .newInstance(name, width, height, dpi);
+                            cfgBuilderCls.getMethod("setFlags", int.class).invoke(builder, flags);
+                            cfgBuilderCls.getMethod("setSurface", Surface.class).invoke(builder, surface);
+                            Object cfg = cfgBuilderCls.getMethod("build").invoke(builder);
+                            for (Method m : dmgClass.getMethods()) {
+                                if (!"createVirtualDisplay".equals(m.getName())) continue;
+                                Class<?>[] pt = m.getParameterTypes();
+                                // (Context, MediaProjection, VirtualDisplayConfig, Callback, Executor, [Context?])
+                                int cfgIdx = -1;
+                                for (int i = 0; i < pt.length; i++) {
+                                    if (pt[i].getName().endsWith("VirtualDisplayConfig")) {
+                                        cfgIdx = i;
+                                        break;
+                                    }
+                                }
+                                if (cfgIdx >= 0) {
+                                    Object[] args = new Object[pt.length];
+                                    args[0] = ctx;
+                                    args[cfgIdx] = cfg;
+                                    Object vd = m.invoke(dmg, args);
+                                    if (vd instanceof VirtualDisplay) {
+                                        System.err.println(TAG + " created VD via DMG(cfg) id=" + ((VirtualDisplay) vd).getDisplay().getDisplayId());
+                                        return (VirtualDisplay) vd;
+                                    }
+                                }
+                            }
+                        }
+                        // Legacy Android 9–10 overloads: (Context, MediaProjection, String, int, int, int, Surface, int, ...)
+                        for (Method m : dmgClass.getMethods()) {
+                            if (!"createVirtualDisplay".equals(m.getName())) continue;
+                            Class<?>[] pt = m.getParameterTypes();
+                            if (pt.length >= 8 && pt[2] == String.class && pt[3] == int.class && pt[6] == Surface.class) {
+                                Object[] args = new Object[pt.length];
+                                args[0] = ctx;
+                                args[1] = null;
+                                args[2] = name;
+                                args[3] = width;
+                                args[4] = height;
+                                args[5] = dpi;
+                                args[6] = surface;
+                                args[7] = flags;
+                                Object vd = m.invoke(dmg, args);
+                                if (vd instanceof VirtualDisplay) {
+                                    System.err.println(TAG + " created VD via DMG(legacy) id=" + ((VirtualDisplay) vd).getDisplay().getDisplayId());
+                                    return (VirtualDisplay) vd;
+                                }
+                            }
+                        }
+                    } catch (Throwable inner) {
+                        Throwable c = inner.getCause() != null ? inner.getCause() : inner;
+                        lastVdError = "dmg(" + ctx.pkgName + "," + flags + "): " + c.getClass().getSimpleName() + ": " + c.getMessage();
+                        System.err.println(TAG + " " + lastVdError);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            Throwable c = t.getCause() != null ? t.getCause() : t;
+            lastVdError = "dmgInit: " + c.getClass().getSimpleName() + ": " + c.getMessage();
+            System.err.println(TAG + " " + lastVdError);
         }
         return null;
     }

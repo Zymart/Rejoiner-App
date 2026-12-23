@@ -167,6 +167,7 @@ class InstalledClone {
   final bool isAppCloner;
   final int slotNumber;
   final bool floatingEnabled;
+  final bool isHeadless;
   final int ramMb;
   final bool isRunning;
   final Rect? bounds;
@@ -182,6 +183,7 @@ class InstalledClone {
     required this.isAppCloner,
     required this.slotNumber,
     required this.floatingEnabled,
+    this.isHeadless = false,
     required this.ramMb,
     required this.isRunning,
     this.bounds,
@@ -210,6 +212,7 @@ class InstalledClone {
       isAppCloner: m['isAppCloner'] == true,
       slotNumber: (m['slotNumber'] as num?)?.toInt() ?? 1,
       floatingEnabled: m['floatingEnabled'] == true,
+      isHeadless: m['isHeadless'] == true || (m['pkg']?.toString().startsWith('com.roblox.live') ?? false),
       ramMb: (m['ramMb'] as num?)?.toInt() ?? 0,
       isRunning: m['isRunning'] == true,
       bounds: rect,
@@ -731,6 +734,7 @@ class RejoinerCloneStatus {
   final int pingMs;
   final bool isRunning;
   final bool isLoggedOut;
+  final bool isHeadless;
   final String state; // RUNNING | STARTING | FROZEN | LOGGED OUT | PAUSED | STOPPED
   final String detail;
   final int relaunchCount;
@@ -750,6 +754,7 @@ class RejoinerCloneStatus {
     this.pingMs = 0,
     required this.isRunning,
     this.isLoggedOut = false,
+    this.isHeadless = false,
     required this.state,
     required this.detail,
     required this.relaunchCount,
@@ -772,6 +777,7 @@ class RejoinerCloneStatus {
       pingMs: (m['pingMs'] as num?)?.toInt() ?? 0,
       isRunning: m['isRunning'] == true,
       isLoggedOut: m['isLoggedOut'] == true,
+      isHeadless: m['isHeadless'] == true || (m['pkg']?.toString().startsWith('com.roblox.live') ?? false),
       state: m['state']?.toString() ?? 'STOPPED',
       detail: m['detail']?.toString() ?? 'Not running',
       relaunchCount: (m['relaunchCount'] as num?)?.toInt() ?? 0,
