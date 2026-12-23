@@ -275,10 +275,25 @@ object AxmlBinaryEditor {
         fun named(tag: String, name: String) = tags.count { t ->
             t.name == tag && t.attrs.any { it.name == "name" && it.ns == ANDROID_NS && it.strData == name }
         }
+        val hasService = named("service", "com.robloxcloner.runtime.LiveSessionService") == 1
+        val hasMeta = named("meta-data", "com.robloxcloner.live_version") == 1
         require(named("provider", "com.robloxcloner.runtime.CloneBootstrapProvider") == 1 &&
                 named("meta-data", "com.robloxcloner.slot_number") == 1 &&
-                named("service", "com.robloxcloner.runtime.LiveSessionService") == 0 &&
-                named("meta-data", "com.robloxcloner.live_version") == 0) { "Use Cloner to refresh this clone." }
+                ((!hasService && !hasMeta) || (hasService && hasMeta))) { "Use Cloner to refresh this clone." }
+        if (hasService && hasMeta) {
+            for (ev in doc.events) {
+                if (ev is XmlEvent.StartTag && ev.name == "meta-data" &&
+                    ev.attrs.any { it.name == "name" && it.ns == ANDROID_NS && it.strData == "com.robloxcloner.live_version" }
+                ) {
+                    val valAttr = ev.attrs.firstOrNull { it.name == "value" && it.ns == ANDROID_NS }
+                    if (valAttr != null) {
+                        valAttr.valueType = TYPE_INT_DEC
+                        valAttr.intData = 2
+                    }
+                }
+            }
+            return serialize(doc)
+        }
         return withLiveSession(doc)
     }
 
@@ -315,7 +330,7 @@ object AxmlBinaryEditor {
                 )
                 patchedEvents.add(XmlEvent.StartTag(ev.line, null, null, "service", liveAttrs))
                 patchedEvents.add(XmlEvent.EndTag(ev.line, null, null, "service"))
-                patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.live_version", TYPE_INT_DEC, intVal = 1))
+                patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.live_version", TYPE_INT_DEC, intVal = 2))
             }
             patchedEvents.add(ev)
             if (ev is XmlEvent.StartTag && ev.name == "queries" && !hostQueryAdded) addLiveHostQuery(ev.line)

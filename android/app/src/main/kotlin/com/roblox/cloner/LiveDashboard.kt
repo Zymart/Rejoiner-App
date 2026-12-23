@@ -21,6 +21,9 @@ import java.util.concurrent.Executors
 /** The clone owns its display. ReLife owns only the output texture and the authorized binding.
  * Session and Flutter operations run on the main thread. Launch requests arrive from the monitor. */
 object LiveDashboard {
+    private const val PREF_LIVE = "relife_live_mode"
+    private const val KEY_LIVE_ENABLED = "live_enabled"
+    private const val LIVE_VERSION = 2
     private const val SERVICE = "com.robloxcloner.runtime.LiveSessionService"
     private const val PERMISSION = "com.roblox.cloner.permission.LIVE_SESSION"
     private const val WIDTH = 640
@@ -60,6 +63,11 @@ object LiveDashboard {
         app = ctx.applicationContext
         engine = flutter
         channel = MethodChannel(flutter.dartExecutor.binaryMessenger, "com.roblox.cloner/live").also {
+            // Restore persisted Live Dashboard choice so reopening/updating ReLife never resets to floating mode.
+            if (!selected && LicenseManager.isOwnerInSession() &&
+                app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE).getBoolean(KEY_LIVE_ENABLED, false)) {
+                main.post { if (!selected && LicenseManager.isOwnerInSession()) enable() }
+            }
             it.setMethodCallHandler { call, result ->
                 if (!LicenseManager.isOwnerInSession()) {
                     if (selected) disable(false)
@@ -67,7 +75,12 @@ object LiveDashboard {
                     return@setMethodCallHandler
                 }
                 when (call.method) {
-                    "state" -> result.success(snapshot())
+                    "state" -> {
+                        if (!selected && app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE).getBoolean(KEY_LIVE_ENABLED, false)) {
+                            enable()
+                        }
+                        result.success(snapshot())
+                    }
                     "upgrade" -> {
                         upgrade(call.argument<List<String>>("packages").orEmpty())
                         result.success(null)
@@ -117,6 +130,7 @@ object LiveDashboard {
         val version = ++generation
         message = ""
         selected = true
+        app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE).edit().putBoolean(KEY_LIVE_ENABLED, true).apply()
         RejoinerEngine.liveModeChanged(app, true)
         scan(version, moveRunning = true)
     }
@@ -140,7 +154,12 @@ object LiveDashboard {
                 if (!info.splitSourceDirs.isNullOrEmpty()) return Support(reason = "Update split APK via Cloner.")
                 return Support(reason = "Needs live update", legacy = true)
             }
-            if (meta.getInt("com.robloxcloner.live_version") != 1)
+            val liveVer = meta.getInt("com.robloxcloner.live_version")
+            if (liveVer < LIVE_VERSION) {
+                if (!info.splitSourceDirs.isNullOrEmpty()) return Support(reason = "Update split APK via Cloner.")
+                return Support(reason = "Needs live v$LIVE_VERSION update", legacy = true)
+            }
+            if (liveVer > LIVE_VERSION)
                 return Support(reason = "Unsupported live version.")
             val service = try {
                 pm.getServiceInfo(ComponentName(pkg, SERVICE), 0)
@@ -266,6 +285,9 @@ object LiveDashboard {
         generation++
         val wasLive = selected
         selected = false
+        if (restore) {
+            app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE).edit().putBoolean(KEY_LIVE_ENABLED, false).apply()
+        }
         active.clear()
         blocked.clear()
         legacy.clear()

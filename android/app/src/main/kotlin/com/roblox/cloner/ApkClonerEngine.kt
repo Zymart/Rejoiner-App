@@ -390,8 +390,9 @@ object ApkClonerEngine {
             val old = zip.getInputStream(dex).use { it.readBytes().toString(Charsets.ISO_8859_1) }
             val prefix = "Lcom/robloxcloner/runtime/"
             require(old.startsWith("dex\n") &&
-                (prefix + "CloneBootstrapProvider;") in old && (prefix + "FloatingWindowController;") in old &&
-                (prefix + "LiveSessionService;") !in old) { "Unexpected clone runtime. Use Cloner." }
+                (prefix + "CloneBootstrapProvider;") in old && (prefix + "FloatingWindowController;") in old) {
+                "Unexpected clone runtime. Use Cloner."
+            }
             require(runtime.toString(Charsets.ISO_8859_1).contains(prefix + "LiveSessionService;"))
             val manifest = zip.getEntry("AndroidManifest.xml") ?: error("Missing manifest")
             val patched = AxmlBinaryEditor.upgradeLiveManifest(zip.getInputStream(manifest).use { it.readBytes() }, pkg)
