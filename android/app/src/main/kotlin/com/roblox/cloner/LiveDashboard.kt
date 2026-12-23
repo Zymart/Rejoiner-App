@@ -469,9 +469,9 @@ object LiveDashboard {
                                     } else {
                                         "am start --display $dId -n '$comp' -f 0x10000000 2>&1"
                                     }
-                                    val wmPrefix = "wm set-ignore-orientation-request -d $displayId true >/dev/null 2>&1; " +
-                        "wm fixed-to-user-rotation -d $displayId enabled >/dev/null 2>&1; "
-                    val out = RobloxInspector.execRoot(wmPrefix + cmd, timeoutSec = 15L)
+                                    val wmPrefix = "wm set-ignore-orientation-request -d $dId true >/dev/null 2>&1; " +
+                                        "wm fixed-to-user-rotation -d $dId enabled >/dev/null 2>&1; "
+                                    val out = RobloxInspector.execRoot(wmPrefix + cmd, timeoutSec = 15L)
                                     if (out.contains("Error", true) || out.contains("Exception", true)) {
                                         main.post { failed("Display #$dId launch failed: ${out.take(80)}") }
                                     }
