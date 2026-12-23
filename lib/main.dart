@@ -1118,6 +1118,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
                     busy: _togglingRejoiner,
                     onToggleRejoiner: _toggleRejoiner,
                     onTogglePause: _togglePauseRejoiner,
+                    onConfigure: () => setState(() => _tabIndex = 2),
                   ),
                   ConfigureTab(
                     initialConfig: _rejoinerConfig,

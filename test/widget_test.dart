@@ -155,16 +155,21 @@ void main() {
       ),
     );
     expect(find.text('REJOINER CONSOLE'), findsOneWidget);
-    expect(find.text('PAUSE REJOIN'), findsOneWidget);
-    expect(find.text('STOP REJOINER'), findsOneWidget);
+    expect(find.text('Pause'), findsOneWidget);
+    expect(find.text('Stop'), findsOneWidget);
     expect(find.text('1/2 ONLINE'), findsOneWidget);
     expect(find.text('@ghab32145'), findsOneWidget);
     expect(find.text('@Rey_0027'), findsOneWidget);
     expect(find.text('RUNNING'), findsOneWidget);
-    await tester.tap(find.text('PAUSE REJOIN'));
+    await tester.tap(find.text('Pause'));
     expect(paused, true);
-    await tester.tap(find.text('STOP REJOINER'));
+    await tester.tap(find.text('Stop'));
     expect(stopped, true);
+    await tester.tap(find.text('@ghab32145'));
+    await tester.pumpAndSettle();
+    expect(find.text('1420 MB'), findsOneWidget);
+    expect(find.text('com.roblox.clienv'), findsOneWidget);
+    expect(find.text('Relaunches'), findsOneWidget);
   });
 
   testWidgets('BadgedCloneIcon renders slot badge number', (WidgetTester tester) async {
