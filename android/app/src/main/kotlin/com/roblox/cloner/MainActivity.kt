@@ -66,6 +66,26 @@ class MainActivity : FlutterActivity() {
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
+    override fun popSystemNavigator(): Boolean {
+        if (LiveDashboard.enabled() || RejoinerEngine.isRunning()) {
+            // Keep ReLife + Live VirtualDisplay sessions + RejoinerService alive when backing out.
+            // Sessions only end when the app is actually killed / force-stopped.
+            moveTaskToBack(true)
+            return true
+        }
+        return super.popSystemNavigator()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (LiveDashboard.enabled() || RejoinerEngine.isRunning()) {
+            moveTaskToBack(true)
+            return
+        }
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
+    }
+
     private fun handleMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "getLicenseStatus" -> {
