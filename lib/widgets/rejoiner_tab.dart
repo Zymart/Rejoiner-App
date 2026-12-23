@@ -43,7 +43,7 @@ class RejoinerTab extends StatelessWidget {
               label: const Text('Game and script settings'),
               style: TextButton.styleFrom(foregroundColor: CyberColors.violet),
             ),
-        ] else [
+        ] else ...[
           Row(
             children: [
               Expanded(
