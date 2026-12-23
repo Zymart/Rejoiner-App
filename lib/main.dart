@@ -188,7 +188,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
 
   Future<void> _saveSetupAndStartRejoiner(RejoinerConfig cfg) async {
     try {
-      final saved = await ClonerBridge.saveRejoinerConfig(cfg);
+      String? warning;
+      final saved = await ClonerBridge.saveRejoinerConfig(cfg, onWarning: (msg) => warning = msg);
       if (!mounted) return;
       setState(() {
         _rejoinerConfig = saved;
@@ -198,13 +199,13 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       if (!_rejoinerStatus.running) {
         final res = await ClonerBridge.startRejoiner();
         if (res['ok'] == true) {
-          _snack('Setup saved — Rejoiner started!');
+          _snack(warning == null ? 'Setup saved — Rejoiner started!' : 'Setup saved — Rejoiner started! $warning', error: warning != null);
         } else {
           _snack(res['message']?.toString() ?? 'Setup saved, could not start.', error: true);
         }
       } else {
         await ClonerBridge.resumeRejoiner();
-        _snack('Setup updated!');
+        _snack(warning == null ? 'Setup updated!' : 'Setup updated! $warning', error: warning != null);
       }
       await Future.delayed(const Duration(milliseconds: 300));
       await _pollRejoinerStatus();
@@ -215,7 +216,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
 
   Future<void> _saveConfigureSettings(RejoinerConfig cfg, String driveUrl) async {
     try {
-      final saved = await ClonerBridge.saveRejoinerConfig(cfg);
+      String? warning;
+      final saved = await ClonerBridge.saveRejoinerConfig(cfg, onWarning: (msg) => warning = msg);
       if (driveUrl != _driveSourceUrl) {
         await ClonerBridge.setDriveSource(driveUrl);
       }
@@ -225,7 +227,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         _autoUpdateClones = saved.autoUpdateClones;
         _driveSourceUrl = driveUrl;
       });
-      _snack('Configuration saved!');
+      _snack(warning == null ? 'Configuration saved!' : 'Configuration saved! $warning', error: warning != null);
     } catch (e) {
       if (mounted) _snack('Save failed: $e', error: true);
     }

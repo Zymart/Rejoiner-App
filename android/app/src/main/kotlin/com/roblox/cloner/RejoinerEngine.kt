@@ -60,15 +60,49 @@ object RejoinerEngine {
         }
     }
 
+    data class CloneScript(
+        val scriptId: String = "none", // "none" | "nousigi" | "buang" | "bigfroot" | "hinahub"
+        val autoExecute: Boolean = false,
+        val scriptKey: String = ""
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("scriptId", scriptId.ifBlank { "none" })
+            put("autoExecute", autoExecute)
+            put("scriptKey", scriptKey)
+        }
+
+        fun toMap(): Map<String, Any?> = mapOf(
+            "scriptId" to scriptId.ifBlank { "none" },
+            "autoExecute" to autoExecute,
+            "scriptKey" to scriptKey
+        )
+
+        companion object {
+            fun fromJson(obj: JSONObject): CloneScript = CloneScript(
+                scriptId = obj.optString("scriptId", "none").trim().lowercase().ifBlank { "none" },
+                autoExecute = obj.optBoolean("autoExecute", false),
+                scriptKey = obj.optString("scriptKey", "").replace(Regex("\\s+"), "")
+            )
+
+            fun fromMap(m: Map<*, *>): CloneScript = CloneScript(
+                scriptId = m["scriptId"]?.toString()?.trim()?.lowercase()?.ifBlank { "none" } ?: "none",
+                autoExecute = m["autoExecute"] == true,
+                scriptKey = m["scriptKey"]?.toString()?.replace(Regex("\\s+"), "").orEmpty()
+            )
+        }
+    }
+
     data class Config(
         val gameMode: String = "same", // "same" | "different"
         val targetPlaceId: String = "",
         val targetGameName: String = "",
         val privateServerUrl: String = "",
         val perCloneTargets: Map<String, CloneTarget> = emptyMap(),
+        val scriptMode: String = "same", // "same" | "different"
         val selectedScript: String = "none", // "none" | "nousigi" | "buang" | "bigfroot" | "hinahub"
         val scriptAutoExecute: Boolean = false,
         val scriptKey: String = "",
+        val perCloneScripts: Map<String, CloneScript> = emptyMap(),
         val autoStartOnBoot: Boolean = true,
         val autoTileOnLaunch: Boolean = true,
         val antiFreezeEnabled: Boolean = true,
@@ -90,9 +124,13 @@ object RejoinerEngine {
             val targetsObj = JSONObject()
             perCloneTargets.forEach { (k, v) -> targetsObj.put(k, v.toJson()) }
             put("perCloneTargets", targetsObj)
+            put("scriptMode", if (scriptMode == "different") "different" else "same")
             put("selectedScript", selectedScript)
             put("scriptAutoExecute", scriptAutoExecute)
             put("scriptKey", scriptKey)
+            val scriptsObj = JSONObject()
+            perCloneScripts.forEach { (k, v) -> scriptsObj.put(k, v.toJson()) }
+            put("perCloneScripts", scriptsObj)
             put("autoStartOnBoot", autoStartOnBoot)
             put("autoTileOnLaunch", autoTileOnLaunch)
             put("antiFreezeEnabled", antiFreezeEnabled)
@@ -113,9 +151,11 @@ object RejoinerEngine {
             "targetGameName" to targetGameName,
             "privateServerUrl" to privateServerUrl,
             "perCloneTargets" to perCloneTargets.mapValues { it.value.toMap() },
+            "scriptMode" to (if (scriptMode == "different") "different" else "same"),
             "selectedScript" to selectedScript,
             "scriptAutoExecute" to scriptAutoExecute,
             "scriptKey" to scriptKey,
+            "perCloneScripts" to perCloneScripts.mapValues { it.value.toMap() },
             "autoStartOnBoot" to autoStartOnBoot,
             "autoTileOnLaunch" to autoTileOnLaunch,
             "antiFreezeEnabled" to antiFreezeEnabled,
@@ -142,15 +182,27 @@ object RejoinerEngine {
                         targetsMap[k] = CloneTarget.fromJson(v)
                     }
                 }
+                val scriptsMap = mutableMapOf<String, CloneScript>()
+                val sObj = obj.optJSONObject("perCloneScripts")
+                if (sObj != null) {
+                    val keys = sObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = sObj.optJSONObject(k) ?: continue
+                        scriptsMap[k] = CloneScript.fromJson(v)
+                    }
+                }
                 return Config(
                     gameMode = if (obj.optString("gameMode", "same") == "different") "different" else "same",
                     targetPlaceId = obj.optString("targetPlaceId", "").trim(),
                     targetGameName = obj.optString("targetGameName", "").trim(),
                     privateServerUrl = obj.optString("privateServerUrl", "").trim(),
                     perCloneTargets = targetsMap,
+                    scriptMode = if (obj.optString("scriptMode", "same") == "different") "different" else "same",
                     selectedScript = obj.optString("selectedScript", "none").trim().ifBlank { "none" },
                     scriptAutoExecute = obj.optBoolean("scriptAutoExecute", false),
                     scriptKey = obj.optString("scriptKey", "").replace(Regex("\\s+"), ""),
+                    perCloneScripts = scriptsMap,
                     autoStartOnBoot = obj.optBoolean("autoStartOnBoot", true),
                     autoTileOnLaunch = obj.optBoolean("autoTileOnLaunch", true),
                     antiFreezeEnabled = obj.optBoolean("antiFreezeEnabled", true),
@@ -192,6 +244,7 @@ object RejoinerEngine {
     private val running = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
     private val pendingInitialPurge = AtomicBoolean(false)
+    private val pendingScriptSync = AtomicBoolean(false)
     private val pendingDisplaySetup = AtomicBoolean(false)
     private val purgingNow = AtomicBoolean(false)
     private val slotStates = ConcurrentHashMap<String, SlotRuntime>()
@@ -226,7 +279,7 @@ object RejoinerEngine {
         }.getOrDefault(Config())
     }
 
-    fun saveConfig(ctx: Context, map: Map<*, *>): Config {
+    fun saveConfig(ctx: Context, map: Map<*, *>): Pair<Config, String> {
         val cur = loadConfig(ctx)
         val rawTargets = map["perCloneTargets"] as? Map<*, *>
         val nextTargets = if (rawTargets != null) {
@@ -240,16 +293,31 @@ object RejoinerEngine {
             built
         } else cur.perCloneTargets
 
+        val rawScripts = map["perCloneScripts"] as? Map<*, *>
+        val nextScripts = if (rawScripts != null) {
+            val built = mutableMapOf<String, CloneScript>()
+            rawScripts.forEach { (k, v) ->
+                val pkgKey = k?.toString()?.trim().orEmpty()
+                if (pkgKey.isNotEmpty() && v is Map<*, *>) {
+                    built[pkgKey] = CloneScript.fromMap(v)
+                }
+            }
+            built
+        } else cur.perCloneScripts
+
         val rawMode = map["gameMode"]?.toString()?.trim()
+        val rawScriptMode = map["scriptMode"]?.toString()?.trim()
         val cfg = Config(
             gameMode = if (rawMode == "different") "different" else if (rawMode == "same") "same" else cur.gameMode,
             targetPlaceId = map["targetPlaceId"]?.toString()?.trim() ?: cur.targetPlaceId,
             targetGameName = map["targetGameName"]?.toString()?.trim() ?: cur.targetGameName,
             privateServerUrl = map["privateServerUrl"]?.toString()?.trim() ?: cur.privateServerUrl,
             perCloneTargets = nextTargets,
+            scriptMode = if (rawScriptMode == "different") "different" else if (rawScriptMode == "same") "same" else cur.scriptMode,
             selectedScript = map["selectedScript"]?.toString()?.trim()?.lowercase()?.ifBlank { "none" } ?: cur.selectedScript,
             scriptAutoExecute = (map["scriptAutoExecute"] as? Boolean) ?: cur.scriptAutoExecute,
             scriptKey = map["scriptKey"]?.toString()?.replace(Regex("\\s+"), "") ?: cur.scriptKey,
+            perCloneScripts = nextScripts,
             autoStartOnBoot = (map["autoStartOnBoot"] as? Boolean) ?: cur.autoStartOnBoot,
             autoTileOnLaunch = (map["autoTileOnLaunch"] as? Boolean) ?: cur.autoTileOnLaunch,
             antiFreezeEnabled = (map["antiFreezeEnabled"] as? Boolean) ?: cur.antiFreezeEnabled,
@@ -267,20 +335,15 @@ object RejoinerEngine {
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_CONFIG_JSON, serialized).apply()
         LicenseManager.writeVaultField("rejoinerConfig", serialized)
-        runCatching {
-            DeltaHeartbeatManager.syncSelectedScript(
-                ctx.applicationContext,
-                cfg.selectedScript,
-                cfg.scriptAutoExecute,
-                cfg.scriptKey
-            )
-        }
+        val warning = runCatching {
+            DeltaHeartbeatManager.syncScriptsForConfig(ctx.applicationContext, cfg)
+        }.getOrDefault("AutoExecute sync failed.")
 
         // Apply running interval changes cleanly without interrupting clones
         if (running.get()) {
             restartSchedulerLoop(ctx.applicationContext, cfg)
         }
-        return cfg
+        return cfg to warning
     }
 
     private fun persistRuntimeState(ctx: Context) {
@@ -401,10 +464,7 @@ object RejoinerEngine {
             }
         }
         persistRuntimeState(appCtx)
-        runCatching {
-            DeltaHeartbeatManager.ensureScriptInstalled(appCtx)
-            DeltaHeartbeatManager.syncSelectedScript(appCtx, cfg.selectedScript, cfg.scriptAutoExecute, cfg.scriptKey)
-        }
+        pendingScriptSync.set(true)
         MainActivity.syncRejoinerOrientation(true)
         RejoinerOverlayController.showOrUpdate(appCtx, paused.get())
         // Run root display lock + 720dp on the background scheduler thread (never block UI thread
@@ -589,6 +649,10 @@ object RejoinerEngine {
     private fun monitorTick(ctx: Context) {
         val cfg = loadConfig(ctx)
         val root = RobloxInspector.isRootAvailable()
+        if (pendingScriptSync.getAndSet(false)) {
+            runCatching { DeltaHeartbeatManager.ensureScriptInstalled(ctx) }
+            runCatching { DeltaHeartbeatManager.syncScriptsForConfig(ctx, cfg) }
+        }
         if (pendingDisplaySetup.getAndSet(false) && root) {
             MainActivity.syncRejoinerOrientation(true)
             runCatching { ensureLandscapeAnd720Dp(ctx, cfg.fpsOptimization) }

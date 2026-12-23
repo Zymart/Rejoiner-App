@@ -507,7 +507,8 @@ class MainActivity : FlutterActivity() {
             "saveRejoinerConfig" -> {
                 val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
                 ioExec.execute {
-                    val saved = RejoinerEngine.saveConfig(this, args).toMap()
+                    val (config, warning) = RejoinerEngine.saveConfig(this, args)
+                    val saved = config.toMap() + ("scriptWarning" to warning)
                     mainHandler.post { result.success(saved) }
                 }
             }

@@ -58,6 +58,9 @@ class _ConfigureTabState extends State<ConfigureTab> {
     }
     if (oldWidget.initialConfig.targetPlaceId != widget.initialConfig.targetPlaceId ||
         oldWidget.initialConfig.gameMode != widget.initialConfig.gameMode ||
+        oldWidget.initialConfig.scriptMode != widget.initialConfig.scriptMode ||
+        oldWidget.initialConfig.perCloneScripts != widget.initialConfig.perCloneScripts ||
+        oldWidget.initialConfig.scriptKey != widget.initialConfig.scriptKey ||
         oldWidget.initialConfig.selectedScript != widget.initialConfig.selectedScript ||
         oldWidget.initialConfig.scriptAutoExecute != widget.initialConfig.scriptAutoExecute) {
       _cfg = widget.initialConfig;
@@ -109,9 +112,11 @@ class _ConfigureTabState extends State<ConfigureTab> {
         : (_cfg.targetGameName.isNotEmpty
             ? _cfg.targetGameName
             : (_cfg.targetPlaceId.isNotEmpty ? 'Place ${_cfg.targetPlaceId}' : 'Pick game'));
-    final scriptPart = _cfg.selectedScript == 'none'
-        ? ''
-        : ' • ${_cfg.selectedScript.toUpperCase()}${_cfg.scriptAutoExecute ? " (AutoExec)" : ""}';
+    final scriptPart = _cfg.scriptMode == 'different'
+        ? ' • Per-clone scripts (${widget.clones.length})'
+        : (_cfg.selectedScript == 'none'
+            ? ''
+            : ' • ${_cfg.selectedScript.toUpperCase()}${_cfg.scriptAutoExecute ? " (AutoExec)" : ""}');
     return '$gamePart$scriptPart';
   }
 

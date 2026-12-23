@@ -514,15 +514,55 @@ class CloneTargetConfig {
   }
 }
 
+class CloneScriptConfig {
+  final String scriptId; // "none" | "nousigi" | "buang" | "bigfroot" | "hinahub"
+  final bool autoExecute;
+  final String scriptKey;
+
+  const CloneScriptConfig({
+    this.scriptId = 'none',
+    this.autoExecute = false,
+    this.scriptKey = '',
+  });
+
+  CloneScriptConfig copyWith({
+    String? scriptId,
+    bool? autoExecute,
+    String? scriptKey,
+  }) {
+    return CloneScriptConfig(
+      scriptId: scriptId ?? this.scriptId,
+      autoExecute: autoExecute ?? this.autoExecute,
+      scriptKey: scriptKey ?? this.scriptKey,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'scriptId': scriptId,
+        'autoExecute': autoExecute,
+        'scriptKey': scriptKey,
+      };
+
+  factory CloneScriptConfig.fromMap(Map<dynamic, dynamic> m) {
+    return CloneScriptConfig(
+      scriptId: m['scriptId']?.toString() ?? 'none',
+      autoExecute: m['autoExecute'] == true,
+      scriptKey: m['scriptKey']?.toString() ?? '',
+    );
+  }
+}
+
 class RejoinerConfig {
   final String gameMode; // "same" | "different"
   final String targetPlaceId;
   final String targetGameName;
   final String privateServerUrl;
   final Map<String, CloneTargetConfig> perCloneTargets;
+  final String scriptMode; // "same" | "different"
   final String selectedScript; // "none" | "nousigi" | "buang" | "bigfroot" | "hinahub"
   final bool scriptAutoExecute;
   final String scriptKey;
+  final Map<String, CloneScriptConfig> perCloneScripts;
   final bool autoStartOnBoot;
   final bool autoTileOnLaunch;
   final bool antiFreezeEnabled;
@@ -542,9 +582,11 @@ class RejoinerConfig {
     this.targetGameName = '',
     this.privateServerUrl = '',
     this.perCloneTargets = const {},
+    this.scriptMode = 'same',
     this.selectedScript = 'none',
     this.scriptAutoExecute = false,
     this.scriptKey = '',
+    this.perCloneScripts = const {},
     this.autoStartOnBoot = true,
     this.autoTileOnLaunch = true,
     this.antiFreezeEnabled = true,
@@ -565,9 +607,11 @@ class RejoinerConfig {
     String? targetGameName,
     String? privateServerUrl,
     Map<String, CloneTargetConfig>? perCloneTargets,
+    String? scriptMode,
     String? selectedScript,
     bool? scriptAutoExecute,
     String? scriptKey,
+    Map<String, CloneScriptConfig>? perCloneScripts,
     bool? autoStartOnBoot,
     bool? autoTileOnLaunch,
     bool? antiFreezeEnabled,
@@ -587,9 +631,11 @@ class RejoinerConfig {
       targetGameName: targetGameName ?? this.targetGameName,
       privateServerUrl: privateServerUrl ?? this.privateServerUrl,
       perCloneTargets: perCloneTargets ?? this.perCloneTargets,
+      scriptMode: scriptMode ?? this.scriptMode,
       selectedScript: selectedScript ?? this.selectedScript,
       scriptAutoExecute: scriptAutoExecute ?? this.scriptAutoExecute,
       scriptKey: scriptKey ?? this.scriptKey,
+      perCloneScripts: perCloneScripts ?? this.perCloneScripts,
       autoStartOnBoot: autoStartOnBoot ?? this.autoStartOnBoot,
       autoTileOnLaunch: autoTileOnLaunch ?? this.autoTileOnLaunch,
       antiFreezeEnabled: antiFreezeEnabled ?? this.antiFreezeEnabled,
@@ -611,9 +657,11 @@ class RejoinerConfig {
         'targetGameName': targetGameName,
         'privateServerUrl': privateServerUrl,
         'perCloneTargets': perCloneTargets.map((k, v) => MapEntry(k, v.toMap())),
+        'scriptMode': scriptMode,
         'selectedScript': selectedScript,
         'scriptAutoExecute': scriptAutoExecute,
         'scriptKey': scriptKey,
+        'perCloneScripts': perCloneScripts.map((k, v) => MapEntry(k, v.toMap())),
         'autoStartOnBoot': autoStartOnBoot,
         'autoTileOnLaunch': autoTileOnLaunch,
         'antiFreezeEnabled': antiFreezeEnabled,
@@ -639,15 +687,27 @@ class RejoinerConfig {
         }
       });
     }
+    final rawScripts = m['perCloneScripts'];
+    final scripts = <String, CloneScriptConfig>{};
+    if (rawScripts is Map) {
+      rawScripts.forEach((k, v) {
+        final key = k.toString();
+        if (key.isNotEmpty && v is Map) {
+          scripts[key] = CloneScriptConfig.fromMap(v);
+        }
+      });
+    }
     return RejoinerConfig(
       gameMode: m['gameMode']?.toString() == 'different' ? 'different' : 'same',
       targetPlaceId: m['targetPlaceId']?.toString() ?? '',
       targetGameName: m['targetGameName']?.toString() ?? '',
       privateServerUrl: m['privateServerUrl']?.toString() ?? '',
       perCloneTargets: targets,
+      scriptMode: m['scriptMode']?.toString() == 'different' ? 'different' : 'same',
       selectedScript: m['selectedScript']?.toString() ?? 'none',
       scriptAutoExecute: m['scriptAutoExecute'] == true,
       scriptKey: m['scriptKey']?.toString() ?? '',
+      perCloneScripts: scripts,
       autoStartOnBoot: m['autoStartOnBoot'] != false,
       autoTileOnLaunch: m['autoTileOnLaunch'] != false,
       antiFreezeEnabled: m['antiFreezeEnabled'] != false,

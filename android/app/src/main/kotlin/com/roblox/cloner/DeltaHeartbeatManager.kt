@@ -131,65 +131,79 @@ end)
         }.getOrDefault(false)
     }
 
-    /**
-     * Syncs the user-chosen script loader into `/storage/emulated/0/Delta/Autoexecute/relife_selected_script.lua`
-     * ONLY when the folder already exists. Removes it if disabled or set to none/buang.
-     */
-    fun syncSelectedScript(
-        ctx: Context,
-        scriptId: String,
-        autoExecute: Boolean,
-        rawKey: String
-    ): Boolean {
+    private fun buildScriptLua(scriptId: String, autoExecute: Boolean, rawKey: String): String? {
+        if (!autoExecute) return null
         val cleanKey = rawKey.replace(Regex("\\s+"), "").replace("\\", "").replace("\"", "")
-        val content: String? = if (!autoExecute) null else when (scriptId.lowercase()) {
+        return when (scriptId.lowercase()) {
             "nousigi" -> "getgenv().Key = \"$cleanKey\"\nloadstring(game:HttpGet(\"https://nousigi.com/loader.lua\"))()\n"
             "bigfroot" -> "loadstring(game:HttpGet(\"https://raw.githubusercontent.com/hanniii1/Loader/refs/heads/main/BFLoader.lua\"))()\n"
             "hinahub" -> "getgenv().Key = \"$cleanKey\"\nloadstring(game:HttpGet(\"https://raw.githubusercontent.com/Threeeps/acc/refs/heads/main/HINAHUB\"))()\n"
             else -> null // "none", "buang" (autoexecute not supported)
         }
+    }
 
-        // Remove file if disabled
-        if (content == null) {
-            runCatching {
-                val f = File(AUTOEXEC_DIR, USER_SCRIPT_NAME)
-                if (f.exists()) f.delete()
-            }
-            if (RobloxInspector.isRootAvailable()) {
-                RobloxInspector.execRoot("rm -f '/storage/emulated/0/Delta/Autoexecute/$USER_SCRIPT_NAME' 2>/dev/null", timeoutSec = 5L)
-            }
-            return true
+    // Pass discovered paths as arguments, never interpolate them into shell code.
+    private val syncFunction = """
+        sync_clone() {
+            base="/storage/emulated/0/Android/data/${'$'}1"
+            [ -d "${'$'}base" ] && [ ! -L "${'$'}base" ] || return 0
+            find "${'$'}base" -type d -iname autoexecute -exec sh -c '
+                pkg=${'$'}1
+                src=${'$'}2
+                shift 2
+                for dir do
+                    dst="${'$'}dir/$USER_SCRIPT_NAME"
+                    if [ -z "${'$'}src" ]; then
+                        rm -f "${'$'}dst" || echo "failed:${'$'}pkg"
+                    elif [ ! -L "${'$'}dst" ] && [ -d "${'$'}dir" ] &&
+                         cat "${'$'}src" > "${'$'}dst" && cmp -s "${'$'}src" "${'$'}dst"; then
+                        chmod 644 "${'$'}dst" 2>/dev/null
+                        echo "written:${'$'}pkg"
+                    else
+                        echo "failed:${'$'}pkg"
+                    fi
+                done
+            ' sh "${'$'}1" "${'$'}2" {} + || echo "failed:${'$'}1"
         }
+    """.trimIndent()
 
-        // Never create the Autoexecute folder if missing
-        if (AUTOEXEC_DIR.exists() && AUTOEXEC_DIR.isDirectory) {
-            val out = File(AUTOEXEC_DIR, USER_SCRIPT_NAME)
-            val ok = runCatching {
-                out.writeText(content)
-                true
-            }.getOrDefault(false)
-            if (ok) return true
+    @Synchronized
+    fun syncScriptsForConfig(ctx: Context, cfg: RejoinerEngine.Config): String {
+        if (!RobloxInspector.isRootAvailable()) return "AutoExecute sync requires root."
+        val packages = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx, includeBounds = false)
+            .mapNotNull { it["pkg"] as? String }
+            .filter { it.matches(Regex("[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+")) }
+            .distinct()
+        val shared = RejoinerEngine.CloneScript(cfg.selectedScript, cfg.scriptAutoExecute, cfg.scriptKey)
+        val staged = mutableMapOf<String, File>()
+        val expected = mutableSetOf<String>()
+        try {
+            val cmd = StringBuilder(syncFunction).appendLine()
+            // Remove only our legacy global loader. Leave the heartbeat alone.
+            cmd.appendLine("rm -f '$AUTOEXEC_DIR/$USER_SCRIPT_NAME' || echo legacy_failed")
+            for (pkg in packages) {
+                val sc = if (cfg.scriptMode == "different") cfg.perCloneScripts[pkg] else shared
+                val content = sc?.let { buildScriptLua(it.scriptId, it.autoExecute, it.scriptKey) }
+                val src = if (content == null) "" else {
+                    expected.add(pkg)
+                    staged.getOrPut(content) {
+                        File.createTempFile("relife_", ".lua", ctx.cacheDir)
+                    }.absolutePath
+                }
+                cmd.appendLine("sync_clone '$pkg' '$src'")
+            }
+            staged.forEach { (content, file) -> file.writeText(content) }
+            cmd.appendLine("echo sync_done")
+            val output = RobloxInspector.execRoot(cmd.toString(), timeoutSec = 15L).lines().toSet()
+            if ("sync_done" !in output) return "AutoExecute sync did not finish."
+            val skipped = packages.filter { "failed:$it" in output || (it in expected && "written:$it" !in output) }
+            return listOfNotNull(
+                if ("legacy_failed" in output) "Could not remove the old shared loader." else null,
+                if (skipped.isNotEmpty()) "AutoExecute missing or inaccessible for ${skipped.joinToString()}." else null
+            ).joinToString(" ")
+        } finally {
+            staged.values.forEach { it.delete() }
         }
-
-        if (!RobloxInspector.isRootAvailable()) return false
-        val existsOut = RobloxInspector.execRoot(
-            "[ -d '/storage/emulated/0/Delta/Autoexecute' ] && echo EXISTS || echo MISSING",
-            timeoutSec = 5L
-        )
-        if (!existsOut.contains("EXISTS")) return false
-
-        val staged = File(ctx.cacheDir, USER_SCRIPT_NAME)
-        return runCatching {
-            staged.writeText(content)
-            staged.setReadable(true, false)
-            val res = RobloxInspector.execRoot(
-                "cat '${staged.absolutePath}' > '/storage/emulated/0/Delta/Autoexecute/$USER_SCRIPT_NAME' && " +
-                    "chmod 644 '/storage/emulated/0/Delta/Autoexecute/$USER_SCRIPT_NAME' && echo OK",
-                timeoutSec = 8L
-            )
-            staged.delete()
-            res.contains("OK")
-        }.getOrDefault(false)
     }
 
     @Volatile

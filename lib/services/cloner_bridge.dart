@@ -286,8 +286,10 @@ class ClonerBridge {
     return RejoinerConfig.fromMap(res ?? const {});
   }
 
-  static Future<RejoinerConfig> saveRejoinerConfig(RejoinerConfig cfg) async {
+  static Future<RejoinerConfig> saveRejoinerConfig(RejoinerConfig cfg, {void Function(String)? onWarning}) async {
     final res = await _method.invokeMethod<Map<dynamic, dynamic>>('saveRejoinerConfig', cfg.toMap());
+    final warning = res?['scriptWarning'];
+    if (warning is String && warning.isNotEmpty) onWarning?.call(warning);
     return RejoinerConfig.fromMap(res ?? cfg.toMap());
   }
 

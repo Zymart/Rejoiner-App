@@ -6,6 +6,26 @@ import 'package:delta_cloner/widgets/rejoiner_tab.dart';
 import 'package:delta_cloner/theme/cyber_theme.dart';
 
 void main() {
+  test('Script choices survive mode switches independently of game mode', () {
+    const config = RejoinerConfig(
+      selectedScript: 'bigfroot',
+      scriptAutoExecute: true,
+      perCloneScripts: {
+        'com.example.one': CloneScriptConfig(scriptId: 'nousigi', autoExecute: true, scriptKey: 'one'),
+        'com.example.two': CloneScriptConfig(scriptId: 'buang'),
+      },
+    );
+    final separate = RejoinerConfig.fromMap(config.copyWith(scriptMode: 'different').toMap());
+    expect(separate.gameMode, 'same');
+    expect(separate.scriptMode, 'different');
+    expect(separate.perCloneScripts['com.example.one']!.scriptKey, 'one');
+    expect(separate.perCloneScripts['com.example.two']!.autoExecute, isFalse);
+    final shared = RejoinerConfig.fromMap(separate.copyWith(scriptMode: 'same').toMap());
+    expect(shared.selectedScript, 'bigfroot');
+    expect(shared.scriptAutoExecute, isTrue);
+    expect(shared.perCloneScripts['com.example.two']!.scriptId, 'buang');
+  });
+
   test('Slot presets support 1 to 9 clones cleanly', () {
     expect(kRobloxSlotPresets.length, 9);
     expect(targetPackageForSlot('com.roblox.client', 1), 'com.roblox.clienv');
