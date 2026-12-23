@@ -133,12 +133,6 @@ object AxmlBinaryEditor {
             if (idx >= 0) tag.attrs[idx] = attr else tag.attrs.add(attr)
         }
 
-        fun setOrReplaceBoolAttr(tag: XmlEvent.StartTag, name: String, resId: Int, value: Boolean, ns: String? = ANDROID_NS) {
-            val idx = tag.attrs.indexOfFirst { it.name == name && (ns == null || it.ns == ns) }
-            val attr = AxmlAttr(ns, name, resId, null, TYPE_INT_BOOLEAN, if (value) -1 else 0, null)
-            if (idx >= 0) tag.attrs[idx] = attr else tag.attrs.add(attr)
-        }
-
         for (ev in doc.events) {
             when (ev) {
                 is XmlEvent.StartTag -> {
@@ -184,13 +178,7 @@ object AxmlBinaryEditor {
                             // Ensure extractNativeLibs isn't breaking page-aligned installs
                             patchedEvents.add(ev)
                         }
-                        "activity" -> {
-                            // Keep headless Live clones completely out of Android Recents ("tabs").
-                            if (cfg.headlessMode) {
-                                setOrReplaceBoolAttr(ev, "excludeFromRecents", 0x01010017, true)
-                            }
-                            patchedEvents.add(ev) // Preserve the game’s orientation policy.
-                        }
+                        "activity" -> patchedEvents.add(ev) // Preserve the game’s orientation policy.
                         "category" -> {
                             val nameAttr = ev.attrs.firstOrNull { it.name == "name" && it.ns == ANDROID_NS }
                             val rawName = nameAttr?.strData ?: nameAttr?.rawValue ?: ""
@@ -203,9 +191,6 @@ object AxmlBinaryEditor {
                         }
                         "activity-alias" -> {
                             setOrReplaceStrAttr(ev, "label", 0x01010001, cfg.newLabel)
-                            if (cfg.headlessMode) {
-                                setOrReplaceBoolAttr(ev, "excludeFromRecents", 0x01010017, true)
-                            }
                             patchedEvents.add(ev)
                         }
                         "provider" -> {

@@ -997,26 +997,8 @@ public final class FloatingWindowController implements Application.ActivityLifec
         removeBubbleOverlay();
     }
 
-    private void excludeFromRecentsIfHeadless(Activity activity) {
-        if (Build.VERSION.SDK_INT < 21) return;
-        if (!CloneBootstrapProvider.headlessMode && onPhoneDisplay(activity)) return;
-        try {
-            android.app.ActivityManager am = (android.app.ActivityManager) app.getSystemService(Context.ACTIVITY_SERVICE);
-            if (am != null) {
-                java.util.List<android.app.ActivityManager.AppTask> tasks = am.getAppTasks();
-                if (tasks != null) {
-                    for (android.app.ActivityManager.AppTask task : tasks) {
-                        task.setExcludeFromRecents(true);
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
     @Override
     public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
-        excludeFromRecentsIfHeadless(activity);
         if (!CloneBootstrapProvider.floatingEnabled) return;
         activeActivity = activity;
         mainHandler.post(new Runnable() {
@@ -1042,7 +1024,6 @@ public final class FloatingWindowController implements Application.ActivityLifec
 
     @Override
     public void onActivityResumed(Activity activity) {
-        excludeFromRecentsIfHeadless(activity);
         if (!CloneBootstrapProvider.floatingEnabled) return;
         mainHandler.removeCallbacks(hideOverlaysRunnable);
         resumedCount++;
