@@ -33,6 +33,7 @@ object LiveDashboard {
     private const val STATUS = 12
     private const val CLOSED = 13
     private const val RESTORED = 14
+    private const val NEED_ROOT_LAUNCH = 15
 
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
@@ -107,8 +108,9 @@ object LiveDashboard {
     private fun enable() {
         if (selected || !LicenseManager.isOwnerInSession()) return
         if (Build.VERSION.SDK_INT < 28 ||
-            !app.packageManager.hasSystemFeature(PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS)) {
-            message = "This phone cannot host private game displays. Floating windows are still active."
+            (!app.packageManager.hasSystemFeature(PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS) &&
+                !RobloxInspector.isRootAvailable())) {
+            message = "This phone cannot host private game displays (requires Android 9+ or root)."
             publish()
             return
         }
@@ -324,14 +326,11 @@ object LiveDashboard {
     }
 
     private fun fallback(pkg: String, uri: String, reason: String) {
-        val version = generation
-        notices[pkg] = "$reason Using floating windows."
+        // In Live Dashboard mode, NEVER silently pop a floating window onto the phone screen!
+        // Keep the real error visible on the card so clones stay strictly inside ReLife.
+        notices[pkg] = reason.ifBlank { "Live display failed." }
+        blocked.add(pkg)
         publish()
-        worker.execute {
-            if (generation == version && enabled() && !hosting(pkg)) {
-                runCatching { RejoinerEngine.launchFloating(app, pkg, uri) }
-            }
-        }
     }
 
     private fun snapshot(): Map<String, Any> {
@@ -373,6 +372,32 @@ object LiveDashboard {
                             publish()
                         }
                         ERROR -> failed(event.data.getString("message").orEmpty().take(120))
+                        NEED_ROOT_LAUNCH -> {
+                            val dId = event.data.getInt("displayId", -1)
+                            val comp = event.data.getString("component").orEmpty().replace("'", "")
+                            val deepUri = event.data.getString("uri").orEmpty().replace("'", "")
+                            if (dId > 0 && comp.isNotBlank()) {
+                                detail = "Starting on display #$dId…"
+                                publish()
+                                worker.execute {
+                                    if (!RobloxInspector.isRootAvailable()) {
+                                        main.post { failed("Android blocked private display launch (grant root su).") }
+                                        return@execute
+                                    }
+                                    val cmd = if (deepUri.isNotBlank()) {
+                                        "am start --display $dId -n '$comp' -a android.intent.action.VIEW -d '$deepUri' -f 0x10000000 2>&1"
+                                    } else {
+                                        "am start --display $dId -n '$comp' -f 0x10000000 2>&1"
+                                    }
+                                    val out = RobloxInspector.execRoot(cmd, timeoutSec = 15L)
+                                    if (out.contains("Error", true) || out.contains("Exception", true)) {
+                                        main.post { failed("Display #$dId launch failed: ${out.take(80)}") }
+                                    }
+                                }
+                            } else {
+                                failed("Invalid private display launch request.")
+                            }
+                        }
                         STATUS -> {
                             detail = event.data.getString("message").orEmpty().take(120)
                             publish()

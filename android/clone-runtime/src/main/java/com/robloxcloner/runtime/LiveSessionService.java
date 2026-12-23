@@ -30,7 +30,7 @@ public final class LiveSessionService extends Service implements Application.Act
     private static final String HOST_SHA256 =
             "3be9f30a8efd6fde29e80ba6d3e1897bd454aa22601501d5016af65c42a4da36";
     private static final int START = 1, TOUCH = 2, END = 3;
-    private static final int READY = 10, ERROR = 11, CLOSED = 13, RESTORED = 14;
+    private static final int READY = 10, ERROR = 11, CLOSED = 13, RESTORED = 14, NEED_ROOT_LAUNCH = 15;
 
     // Both IPC and Activity callbacks use the main looper. No shell input or screen capture.
     private final Handler handler = new Handler(Looper.getMainLooper(), this::handle);
@@ -146,10 +146,6 @@ public final class LiveSessionService extends Service implements Application.Act
         boolean first = display == null;
         try {
             if (first) {
-                if (!getPackageManager().hasSystemFeature(PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS)) {
-                    fail("This Android device does not support secondary activities.");
-                    return;
-                }
                 int width = data.getInt("width"), height = data.getInt("height"), dpi = data.getInt("dpi");
                 if (width < height || width > 1920 || height < 240 || dpi < 80 || dpi > 480) {
                     fail("Invalid live display size.");
@@ -157,7 +153,8 @@ public final class LiveSessionService extends Service implements Application.Act
                 }
                 display = getSystemService(DisplayManager.class).createVirtualDisplay(
                         "ReLife-" + getPackageName(), width, height, dpi, output,
-                        DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY);
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+                                | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION);
                 if (display == null) {
                     fail("Private displays are unavailable on this device.");
                     return;
@@ -182,13 +179,42 @@ public final class LiveSessionService extends Service implements Application.Act
             fail("No game activity can handle this launch.");
             return;
         }
-        if (!launchOn(launch, display.getDisplay().getDisplayId())) {
-            fail("Android blocked the game on its private display.");
-            return;
+        if (first) {
+            // Note: on rooted cloud phones (Seaphone/Redfinger/UGPhone) `FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS`
+            // may be omitted from XML even when `am start --display <id>` works cleanly!
+        }
+        int displayId = display.getDisplay().getDisplayId();
+        boolean launchedDirect = false;
+        try {
+            launchedDirect = launchOn(launch, displayId);
+        } catch (RuntimeException ignored) {
+            launchedDirect = false;
+        }
+        if (!launchedDirect) {
+            // Ask ReLife host (which holds root su) to run `am start --display <displayId>` directly
+            // so the clone opens strictly inside its private VirtualDisplay — NEVER on the main phone screen!
+            requestRootLaunch(displayId, launch, uri);
         }
         handler.removeCallbacks(checkMovedTask);
         if (onDisplay(target)) select(target);
         else handler.post(checkMovedTask);
+    }
+
+    private void requestRootLaunch(int displayId, Intent launch, String uri) {
+        if (host == null) {
+            fail("Display launch blocked by Android.");
+            return;
+        }
+        Message event = Message.obtain(null, NEED_ROOT_LAUNCH);
+        Bundle b = event.getData();
+        b.putInt("displayId", displayId);
+        b.putString("component", launch.getComponent() != null ? launch.getComponent().flattenToShortString() : "");
+        b.putString("uri", uri == null ? "" : uri);
+        try {
+            host.send(event);
+        } catch (RemoteException e) {
+            releaseSession();
+        }
     }
 
     private boolean launchOn(Intent launch, int id) {
