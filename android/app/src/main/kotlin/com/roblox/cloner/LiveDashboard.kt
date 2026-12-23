@@ -27,14 +27,14 @@ object LiveDashboard {
     private const val LIVE_VERSION = 2
     private const val SERVICE = "com.robloxcloner.runtime.LiveSessionService"
     private const val PERMISSION = "com.roblox.cloner.permission.LIVE_SESSION"
-    // Portrait: 720x1280 @ 240dpi (standard HDPI -> 480x853dp normal phone scale, crisp & never zoomed in!)
-    // Landscape: 1280x720 @ 160dpi (standard MDPI -> 1280x720dp full 720dp tablet landscape!)
-    private const val LAND_WIDTH = 1280
-    private const val LAND_HEIGHT = 720
-    private const val LAND_DPI = 160
-    private const val PORT_WIDTH = 720
-    private const val PORT_HEIGHT = 1280
-    private const val PORT_DPI = 240
+    // Portrait: 600x1066 @ 200dpi (480x853dp normal phone scale, 31% lighter GPU load for smooth Seaphone streaming!)
+    // Landscape: 1066x600 @ 133dpi (720dp tablet landscape, 31% lighter GPU load!)
+    private const val LAND_WIDTH = 1066
+    private const val LAND_HEIGHT = 600
+    private const val LAND_DPI = 133
+    private const val PORT_WIDTH = 600
+    private const val PORT_HEIGHT = 1066
+    private const val PORT_DPI = 200
     private const val START = 1
     private const val TOUCH = 2
     private const val END = 3

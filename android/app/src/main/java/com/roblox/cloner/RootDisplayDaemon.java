@@ -66,6 +66,7 @@ public final class RootDisplayDaemon {
         Surface surface;
         Messenger replyTo;
         long downTime = 0L;
+        long lastEventTime = 0L;
         final LinkedHashMap<Integer, PointerState> pointers = new LinkedHashMap<>();
 
         Entry(String pkg, VirtualDisplay vd, int displayId, int width, int height, Surface surface, Messenger replyTo) {
@@ -82,6 +83,9 @@ public final class RootDisplayDaemon {
     private static final class PointerState {
         final MotionEvent.PointerProperties props = new MotionEvent.PointerProperties();
         final MotionEvent.PointerCoords coords = new MotionEvent.PointerCoords();
+        float lastX = Float.NaN;
+        float lastY = Float.NaN;
+        int moveCount = 0;
 
         PointerState(int id) {
             props.id = id;
@@ -654,17 +658,35 @@ public final class RootDisplayDaemon {
         int evAction;
         if ("down".equals(action)) {
             if (ps != null || e.pointers.size() >= 10) return;
-            if (e.pointers.isEmpty()) e.downTime = SystemClock.uptimeMillis();
+            if (e.pointers.isEmpty()) {
+                e.downTime = SystemClock.uptimeMillis();
+                e.lastEventTime = e.downTime - 1;
+            }
             int used = 0;
             for (PointerState p : e.pointers.values()) used |= 1 << p.props.id;
             ps = new PointerState(Integer.numberOfTrailingZeros(~used));
+            ps.lastX = px;
+            ps.lastY = py;
             e.pointers.put(pointer, ps);
             evAction = e.pointers.size() == 1 ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_POINTER_DOWN;
         } else if (ps == null) {
             return;
         } else if ("move".equals(action)) {
             evAction = MotionEvent.ACTION_MOVE;
+            ps.moveCount++;
+            ps.lastX = px;
+            ps.lastY = py;
         } else if ("up".equals(action)) {
+            // If finger moved since last event (fast swipe/flick), synthesize a final ACTION_MOVE
+            // before ACTION_UP so Android VelocityTracker / ScrollView never misfires a swipe as a click!
+            float dx = Float.isNaN(ps.lastX) ? 0f : (px - ps.lastX);
+            float dy = Float.isNaN(ps.lastY) ? 0f : (py - ps.lastY);
+            if ((dx * dx + dy * dy) > 16f || (ps.moveCount == 0 && (dx * dx + dy * dy) > 4f)) {
+                ps.coords.x = px;
+                ps.coords.y = py;
+                ps.coords.pressure = 1f;
+                injectMotion(e, MotionEvent.ACTION_MOVE, ps);
+            }
             evAction = e.pointers.size() == 1 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_POINTER_UP;
             ps.coords.pressure = 0f;
         } else {
@@ -689,7 +711,9 @@ public final class RootDisplayDaemon {
             props[i] = p.props;
             coords[i++] = p.coords;
         }
-        long now = Math.max(e.downTime, SystemClock.uptimeMillis());
+        // Strictly monotonic eventTime (+1ms floor) so VelocityTracker never sees dt=0 on queued swipes
+        long now = Math.max(Math.max(e.downTime, e.lastEventTime + 1), SystemClock.uptimeMillis());
+        e.lastEventTime = now;
         MotionEvent ev = MotionEvent.obtain(
                 e.downTime, now, action,
                 count, props, coords, 0, 0, 1f, 1f, -1, 0,

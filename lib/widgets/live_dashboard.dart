@@ -525,9 +525,9 @@ class _LiveDashboardState extends State<LiveDashboard> {
                         final toPortrait = feed.width > feed.height;
                         widget.onResize!(
                           clone.pkg,
-                          toPortrait ? 720 : 1280,
-                          toPortrait ? 1280 : 720,
-                          toPortrait ? 240 : 160,
+                          toPortrait ? 600 : 1066,
+                          toPortrait ? 1066 : 600,
+                          toPortrait ? 200 : 133,
                         );
                       },
                       icon: Icon(
@@ -774,6 +774,7 @@ class _InteractiveFeed extends StatefulWidget {
 
 class _InteractiveFeedState extends State<_InteractiveFeed> with WidgetsBindingObserver {
   final _pointers = <int, Offset>{};
+  final _lastMoveAtMs = <int, int>{};
 
   @override
   void initState() {
@@ -786,6 +787,7 @@ class _InteractiveFeedState extends State<_InteractiveFeed> with WidgetsBindingO
       target.onTouch?.call(target.pkg, 'cancel', entry.key, entry.value.dx, entry.value.dy);
     }
     _pointers.clear();
+    _lastMoveAtMs.clear();
   }
 
   @override
@@ -822,8 +824,21 @@ class _InteractiveFeedState extends State<_InteractiveFeed> with WidgetsBindingO
           if (widget.onTouch == null || (action != 'down' && !_pointers.containsKey(event.pointer))) return;
           final x = (event.localPosition.dx / constraints.maxWidth).clamp(0.0, 1.0).toDouble();
           final y = (event.localPosition.dy / constraints.maxHeight).clamp(0.0, 1.0).toDouble();
+          if (action == 'move') {
+            final prev = _pointers[event.pointer];
+            final nowMs = DateTime.now().millisecondsSinceEpoch;
+            final lastMs = _lastMoveAtMs[event.pointer];
+            if (prev != null && lastMs != null) {
+              final dx = x - prev.dx;
+              final dy = y - prev.dy;
+              // Drop sub-pixel jitter flooding the MethodChannel while preserving every real swipe move
+              if ((nowMs - lastMs) < 12 && (dx * dx + dy * dy) < 0.000016) return;
+            }
+            _lastMoveAtMs[event.pointer] = nowMs;
+          }
           if (action == 'up' || action == 'cancel') {
             _pointers.remove(event.pointer);
+            _lastMoveAtMs.remove(event.pointer);
           } else {
             _pointers[event.pointer] = Offset(x, y);
           }
@@ -836,7 +851,7 @@ class _InteractiveFeedState extends State<_InteractiveFeed> with WidgetsBindingO
           onPointerMove: (e) => send('move', e),
           onPointerUp: (e) => send('up', e),
           onPointerCancel: (e) => send('cancel', e),
-          child: Texture(textureId: widget.feed.textureId),
+          child: Texture(textureId: widget.feed.textureId, filterQuality: FilterQuality.low),
         );
       }),
     );
