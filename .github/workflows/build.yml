@@ -30,6 +30,11 @@ jobs:
           javac -d build/grid-test android/shared/src/main/java/com/robloxcloner/runtime/CloneGrid.java test/CloneGridTest.java
           java -cp build/grid-test CloneGridTest
 
+      - name: Test ReLife APK links and update checks
+        run: |
+          javac -d build/update-test android/app/src/main/java/com/roblox/cloner/ReLifeUpdate.java test/ReLifeUpdateTest.java
+          java -cp build/update-test ReLifeUpdateTest
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable

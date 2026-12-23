@@ -1,6 +1,8 @@
 package com.roblox.cloner
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Environment
 import android.util.Base64
 import org.json.JSONArray
@@ -746,6 +748,7 @@ object LicenseManager {
             val remoteEpoch = appUpdObj?.optInt("updateEpoch", 0) ?: 0
 
             val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            confirmSelfUpdate(ctx)
             if (!prefs.contains(KEY_SEEN_UPDATE_EPOCH)) {
                 prefs.edit().putInt(KEY_SEEN_UPDATE_EPOCH, remoteEpoch).apply()
             }
@@ -826,189 +829,106 @@ object LicenseManager {
         }
         try {
             return installSelfUpdateLocked(ctx, customUrl, onProgress)
+        } catch (e: Exception) {
+            return mapOf("ok" to false, "message" to (e.message ?: "ReLife update failed."))
         } finally {
             selfUpdateInFlight.set(false)
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun android.content.pm.PackageInfo.buildCode() =
+        if (Build.VERSION.SDK_INT >= 28) longVersionCode else versionCode.toLong()
+
+    @Suppress("DEPRECATION")
+    private fun android.content.pm.PackageInfo.signers() =
+        (if (Build.VERSION.SDK_INT >= 28) signingInfo?.apkContentsSigners else signatures)?.toSet().orEmpty()
+
+    // An install request can be cancelled, rejected or interrupted. Confirm the
+    // installed build on the replacement broadcast or the next app verification.
+    fun confirmSelfUpdate(ctx: Context) {
+        val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val pending = prefs.getInt("pending_update_epoch", 0)
+        if (pending <= 0) return
+        val installed = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+        if (installed.buildCode() < prefs.getLong("pending_update_code", Long.MAX_VALUE) ||
+            installed.lastUpdateTime <= prefs.getLong("pending_update_time", Long.MAX_VALUE)) return
+        prefs.edit().putInt(KEY_SEEN_UPDATE_EPOCH, maxOf(pending, prefs.getInt(KEY_SEEN_UPDATE_EPOCH, 0)))
+            .remove("pending_update_epoch").remove("pending_update_code").remove("pending_update_time").apply()
+    }
+
+    @Suppress("DEPRECATION")
     private fun installSelfUpdateLocked(
         ctx: Context,
         customUrl: String?,
         onProgress: (Int, String) -> Unit
     ): Map<String, Any?> {
-        val ghFallback = "https://github.com/Zymart/Rejoiner-App/releases/download/latest/DeltaCloner.apk"
-        val rawUrl = customUrl?.trim()?.takeIf { it.isNotBlank() }
-            ?: activeSession?.clonerApkUrl?.takeIf { it.isNotBlank() }
-            ?: ""
-        val isHtmlShareHost = rawUrl.contains("mediafire.com", ignoreCase = true) ||
-            rawUrl.contains("drive.google.com", ignoreCase = true)
-        val primaryUrl = if (rawUrl.isBlank() || isHtmlShareHost) ghFallback else rawUrl
-
-        onProgress(5, "Downloading ReLife update...")
-        var dl = DeltaDriveDownloader.downloadApkPrivate(ctx, primaryUrl, onProgress)
-        if ((!dl.ok || dl.apkPath.isBlank()) && primaryUrl != ghFallback) {
-            onProgress(5, "Retrying from direct ReLife release...")
-            dl = DeltaDriveDownloader.downloadApkPrivate(ctx, ghFallback, onProgress)
-        }
-        if (!dl.ok || dl.apkPath.isBlank()) {
-            return mapOf("ok" to false, "message" to dl.message.ifBlank { "Download failed" })
-        }
-
-        val apkFile = File(dl.apkPath)
-        val zipOk = runCatching {
-            java.util.zip.ZipFile(apkFile).use { z ->
-                z.getEntry("AndroidManifest.xml") != null && z.getEntry("classes.dex") != null
+        val github = "https://github.com/Zymart/Rejoiner-App/releases/download/latest/DeltaCloner.apk"
+        val primary = customUrl?.trim().orEmpty().ifBlank { activeSession?.clonerApkUrl.orEmpty() }
+        val sources = listOf(primary, github).filter { it.isNotBlank() }.distinct()
+        val pm = ctx.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val installed = pm.getPackageInfo(ctx.packageName, flags)
+        val target = activeSession?.latestAppVersion.orEmpty()
+        val minVersion = activeSession?.minAppVersion.orEmpty()
+        var failure = "ReLife download failed."
+        for ((index, url) in sources.withIndex()) {
+            onProgress(5, if (index == 0) "Downloading ReLife update..." else "Trying the official GitHub release...")
+            val dl = DeltaDriveDownloader.downloadApkPrivate(ctx, url, onProgress)
+            if (!dl.ok || dl.apkPath.isBlank()) {
+                failure = dl.message.ifBlank { "ReLife download failed." }
+                continue
             }
-        }.getOrDefault(false)
-        val pkgInfo = runCatching { ctx.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0) }.getOrNull()
-        val pkgName = pkgInfo?.packageName.orEmpty()
-        if (!zipOk || (pkgName.isNotEmpty() && pkgName != ctx.packageName)) {
-            runCatching { apkFile.delete() }
-            return mapOf(
-                "ok" to false,
-                "message" to "Downloaded file is not a valid ReLife APK (${pkgName.ifBlank { "zip=${zipOk}, size=${apkFile.length()}" }})."
-            )
-        }
-
-        val curEpoch = activeSession?.updateEpoch ?: 0
-        val installedVer = runCatching {
-            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "1.0"
-        }.getOrDefault("1.0")
-        val downloadedVer = pkgInfo?.versionName.orEmpty()
-        val targetVer = activeSession?.latestAppVersion.orEmpty()
-        val isStaleBuild = downloadedVer.isNotBlank() &&
-            DeltaUpdateDetector.compareVersions(downloadedVer, installedVer) <= 0 &&
-            (targetVer.isBlank() || DeltaUpdateDetector.compareVersions(downloadedVer, targetVer) < 0)
-        if (isStaleBuild) {
-            runCatching { apkFile.delete() }
-            return mapOf(
-                "ok" to false,
-                "alreadyLatest" to true,
-                "message" to "v$targetVer is still building (latest APK is v$downloadedVer). Skipped reinstall to prevent loop."
-            )
-        }
-        if (curEpoch > 0) {
-            ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                .edit().putInt(KEY_SEEN_UPDATE_EPOCH, curEpoch).apply()
-        }
-
-        if (RobloxInspector.isRootAvailable(forceRecheck = true)) {
-            onProgress(90, "Staging silent terminal update...")
-            val apkSize = apkFile.length()
-            val tmpPath = "/data/local/tmp/relife_self_upd.apk"
-            val scriptPath = "/data/local/tmp/relife_do_install.sh"
-            val logPath = "/data/local/tmp/relife_upd.log"
-
-            // Ensure apkFile is readable by root even across Android scoped mount namespaces
-            runCatching { apkFile.setReadable(true, false) }
-            val stageOut = RobloxInspector.execRoot(
-                "settings put global verifier_verify_adb_installs 0 >/dev/null 2>&1; " +
-                    "settings put global package_verifier_enable 0 >/dev/null 2>&1; " +
-                    "rm -f '$tmpPath'; " +
-                    "cat '${apkFile.absolutePath}' > '$tmpPath' 2>/dev/null || cp -f '${apkFile.absolutePath}' '$tmpPath' 2>/dev/null; " +
-                    "chmod 644 '$tmpPath' 2>/dev/null; " +
-                    "chcon u:object_r:shell_data_file:s0 '$tmpPath' 2>/dev/null; " +
-                    "[ -s '$tmpPath' ] && echo READY || echo STAGE_FAIL",
-                timeoutSec = 40L
-            )
-            if (!stageOut.contains("READY")) {
-                return mapOf(
-                    "ok" to false,
-                    "installedViaRoot" to true,
-                    "message" to "Root stage failed (will NOT show popup): $stageOut"
-                )
+            val apk = File(dl.apkPath)
+            val info = runCatching { pm.getPackageArchiveInfo(apk.absolutePath, flags) }.getOrNull()
+            if (info == null) {
+                failure = "Android could not read the downloaded APK. Check the update link."
+                apk.delete()
+                continue
             }
-
-            apkFile.delete()
-            onProgress(94, "Creating silent install session...")
-            val createOut = RobloxInspector.execRoot(
-                "cmd package install-create -r -S $apkSize 2>&1 || cmd package install-create -r 2>&1"
-            )
-            val sessionId = Regex("""\[(\d+)\]""").find(createOut)?.groupValues?.get(1).orEmpty()
-            var writeOk = false
-            if (sessionId.isNotEmpty()) {
-                var writeOut = RobloxInspector.execRoot(
-                    "cmd package install-write -S $apkSize $sessionId base.apk '$tmpPath' 2>&1",
-                    timeoutSec = 45L
-                )
-                if (!writeOut.contains("Success", ignoreCase = true)) {
-                    writeOut = RobloxInspector.execRoot(
-                        "cat '$tmpPath' | cmd package install-write -S $apkSize $sessionId base.apk - 2>&1",
-                        timeoutSec = 45L
-                    )
-                }
-                writeOk = writeOut.contains("Success", ignoreCase = true)
+            val candidate = info.versionName.orEmpty()
+            val behind = listOf(target, minVersion, installed.versionName.orEmpty()).any {
+                it.isNotBlank() && DeltaUpdateDetector.compareVersions(candidate, it) < 0
             }
+            val problem = ReLifeUpdate.check(ctx.packageName, info.packageName,
+                installed.signers().isNotEmpty() && installed.signers() == info.signers(),
+                installed.buildCode(), info.buildCode(), behind)
+            if (problem.isNotEmpty()) {
+                failure = problem
+                apk.delete()
+                continue
+            }
+            ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+                .putInt("pending_update_epoch", activeSession?.updateEpoch ?: 0)
+                .putLong("pending_update_code", info.buildCode())
+                .putLong("pending_update_time", installed.lastUpdateTime).commit()
 
-            val commitBlock = if (writeOk && sessionId.isNotEmpty()) {
-                """
-                out=${'$'}(cmd package install-commit $sessionId 2>&1)
-                echo "[UPD] commit: ${'$'}out"
-                case "${'$'}out" in *Success*) install_ok=1;; esac
+            if (RobloxInspector.isRootAvailable(forceRecheck = true)) {
+                onProgress(94, "Installing verified ReLife v$candidate...")
+                // Stream directly to Package Manager. It verifies this update against
+                // the installed package without a second public copy of the APK.
+                val install = """
+                    out=${'$'}(pm install -r -S ${apk.length()} < '${apk.absolutePath}' 2>&1)
+                    echo "${'$'}out"
+                    case "${'$'}out" in
+                        *Success*) am start -n '${ctx.packageName}/.MainActivity' >/dev/null 2>&1 ;;
+                    esac
                 """.trimIndent()
-            } else {
-                ""
+                val result = RobloxInspector.execRoot(install, timeoutSec = 150L)
+                if (result.lineSequence().any { it.trim() == "Success" }) {
+                    apk.delete()
+                    return mapOf("ok" to true, "installedViaRoot" to true, "message" to "ReLife v$candidate installed.")
+                }
+                val code = Regex("INSTALL_[A-Z_]+").find(result)?.value
+                if (code != null) return mapOf("ok" to false, "message" to "Android refused the ReLife update ($code).")
             }
-
-            val pkg = ctx.packageName
-            val swapScript = """
-                #!/system/bin/sh
-                trap '' HUP PIPE INT TERM
-                exec >"$logPath" 2>&1
-                echo "[UPD] ReLife silent install started ${'$'}(date)"
-                sleep 1
-                install_ok=0
-                $commitBlock
-                if [ "${'$'}install_ok" -eq 0 ]; then
-                  for attempt in 1 2; do
-                    out=${'$'}(pm install -r "$tmpPath" 2>&1)
-                    echo "[UPD] pm -r (${'$'}attempt): ${'$'}out"
-                    case "${'$'}out" in *Success*) install_ok=1; break;; esac
-                    out2=${'$'}(cmd package install -r -S "$apkSize" < "$tmpPath" 2>&1)
-                    echo "[UPD] cmd -r (${'$'}attempt): ${'$'}out2"
-                    case "${'$'}out2" in *Success*) install_ok=1; break;; esac
-                    out3=${'$'}(pm install -r -t -d "$tmpPath" 2>&1)
-                    echo "[UPD] pm -r -t -d (${'$'}attempt): ${'$'}out3"
-                    case "${'$'}out3" in *Success*) install_ok=1; break;; esac
-                    sleep 2
-                  done
-                fi
-                rm -f "$tmpPath" "$scriptPath"
-                cmd appops set '$pkg' SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1
-                cmd appops set '$pkg' MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1
-                dumpsys deviceidle whitelist +'$pkg' >/dev/null 2>&1
-                echo "[UPD] install_ok=${'$'}install_ok"
-                if [ "${'$'}install_ok" -eq 1 ]; then
-                  am force-stop '$pkg' >/dev/null 2>&1
-                  sleep 1
-                fi
-                am start -n '$pkg/.MainActivity' --activity-no-animation >/dev/null 2>&1
-            """.trimIndent()
-
-            val localSh = File(ctx.cacheDir, "relife_do_install.sh")
-            localSh.writeText(swapScript)
-            runCatching { localSh.setReadable(true, false) }
-            RobloxInspector.execRoot("cat '${localSh.absolutePath}' > '$scriptPath' && chmod 755 '$scriptPath' && rm -f '$logPath'")
-            localSh.delete()
-
-            val detachCmd = "if command -v setsid >/dev/null 2>&1; then setsid /system/bin/sh '$scriptPath' </dev/null >/dev/null 2>&1 & else nohup /system/bin/sh '$scriptPath' </dev/null >/dev/null 2>&1 & fi"
-            RobloxInspector.execRoot(detachCmd)
-            onProgress(100, "Silent install running — ReLife will restart automatically!")
-            return mapOf(
-                "ok" to true,
-                "installedViaRoot" to true,
-                "message" to "Silent root install started — ReLife will restart automatically in a few seconds!"
-            )
+            if (Build.VERSION.SDK_INT >= 26 && !pm.canRequestPackageInstalls()) {
+                return mapOf("needsPermission" to true, "path" to apk.absolutePath)
+            }
+            onProgress(96, "Waiting for Android install confirmation...")
+            return ReLifeInstallReceiver.requestInstall(ctx, apk)
         }
-
-        // Non-rooted fallback only
-        onProgress(95, "No root detected — opening Android Installer...")
-        val launched = ApkClonerEngine.launchPackageInstaller(ctx, apkFile)
-        return mapOf(
-            "ok" to launched,
-            "installedViaRoot" to false,
-            "message" to if (launched) "Root not granted — tap Update in Android installer." else "Could not open package installer."
-        )
+        return mapOf("ok" to false, "message" to failure)
     }
 
     private fun fetchWebsiteConfig(baseUrl: String): JSONObject? {

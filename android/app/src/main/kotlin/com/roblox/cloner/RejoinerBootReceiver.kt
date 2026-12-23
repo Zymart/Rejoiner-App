@@ -11,6 +11,7 @@ class RejoinerBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                LicenseManager.confirmSelfUpdate(context)
                 // ReLife just updated itself — restore running/paused state without killing active clones!
                 RejoinerEngine.restoreIfPersisted(context)
             }

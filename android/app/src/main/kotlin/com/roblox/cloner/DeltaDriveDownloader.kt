@@ -152,7 +152,11 @@ object DeltaDriveDownloader {
             }
 
             onProgress(3, "Checking Drive / update link...")
-            val probe = probeSource(url)
+            // MediaFire links and signed URLs can reject HEAD or expire between requests.
+            val probe = if (!allowPublicMove && extractDriveFileId(url) == null && extractDriveFolderId(url) == null) {
+                require(URL(url).protocol == "https") { "ReLife updates require HTTPS." }
+                RemoteApkProbe(ok = true, sourceKind = "direct", fileName = "ReLife.apk", downloadUrl = url)
+            } else probeSource(url)
             if (!probe.ok || probe.downloadUrl.isBlank()) {
                 return DownloadResult(ok = false, message = probe.error.ifBlank { "Could not resolve APK from link." })
             }
@@ -168,10 +172,6 @@ object DeltaDriveDownloader {
             } else {
                 File(ctx.filesDir, "relife_updates").apply { mkdirs() }
             }
-            val partFile = File(targetDir, "$dlName.part")
-            val finalFile = File(targetDir, dlName)
-            partFile.delete()
-
             val ua = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
             val cookies = LinkedHashMap<String, String>()
             var activeConn = openFollowingRedirects(probe.downloadUrl, ua, cookies)
@@ -187,6 +187,28 @@ object DeltaDriveDownloader {
                 activeConn = openFollowingRedirects(confirmUrl, ua, cookies)
             }
 
+            if (!allowPublicMove && ReLifeUpdate.isMediaFire(activeConn.url) &&
+                activeConn.contentType.orEmpty().contains("text/html", ignoreCase = true)) {
+                val page = try {
+                    activeConn.inputStream.bufferedReader().use { reader ->
+                        val buffer = CharArray(8192)
+                        val html = StringBuilder()
+                        while (html.length < 1024 * 1024) {
+                            val read = reader.read(buffer)
+                            if (read < 0) break
+                            html.append(buffer, 0, read)
+                        }
+                        html.toString()
+                    }
+                } finally {
+                    activeConn.disconnect()
+                }
+                val direct = ReLifeUpdate.downloadLink(page)
+                    ?: throw IllegalStateException("No public APK download button on the MediaFire page.")
+                onProgress(6, "Downloading ReLife from MediaFire...")
+                activeConn = openFollowingRedirects(direct, ua, cookies)
+            }
+
             val code = activeConn.responseCode
             if (code !in 200..299) {
                 activeConn.disconnect()
@@ -194,7 +216,7 @@ object DeltaDriveDownloader {
             }
 
             val hdrName = extractFileNameFromHeader(activeConn.getHeaderField("Content-Disposition"))
-            val resolvedName = hdrName?.takeIf { it.lowercase().endsWith(".apk") } ?: dlName
+            val resolvedName = if (!allowPublicMove) "ReLife.apk" else hdrName?.takeIf { it.lowercase().endsWith(".apk") } ?: dlName
             val totalLen = activeConn.contentLengthLong.takeIf { it > 0L } ?: probe.contentLength
             val etag = activeConn.getHeaderField("ETag")?.trim().orEmpty().ifBlank { probe.etag }
 
@@ -248,7 +270,7 @@ object DeltaDriveDownloader {
             activeConn.disconnect()
 
             val diskSize = if (hdrPartFile.exists()) hdrPartFile.length() else -1L
-            if (diskSize < 5L * 1024L * 1024L) {
+            if (diskSize < 5L * 1024L * 1024L || (!allowPublicMove && totalLen > 0 && diskSize != totalLen)) {
                 hdrPartFile.delete()
                 throw IllegalStateException("Downloaded APK is incomplete (stream=$downloaded bytes, disk=$diskSize bytes)")
             }
@@ -265,9 +287,9 @@ object DeltaDriveDownloader {
                 .ifBlank { probe.version }
                 .ifBlank { extractVersionFromText(outFile.name) }
 
-            saveDownloadedMeta(ctx, probe.fileId, outFile.name, parsedVer, outFile.length(), etag)
-            if (parsedVer.isNotBlank()) {
-                DeltaUpdateDetector.recordSeenOnlineVersion(ctx, parsedVer)
+            if (allowPublicMove) {
+                saveDownloadedMeta(ctx, probe.fileId, outFile.name, parsedVer, outFile.length(), etag)
+                if (parsedVer.isNotBlank()) DeltaUpdateDetector.recordSeenOnlineVersion(ctx, parsedVer)
             }
 
             onProgress(100, "Downloaded ${outFile.name} (v${parsedVer.ifBlank { "?" }})")
@@ -450,6 +472,7 @@ object DeltaDriveDownloader {
         for (i in 0 until 8) {
             val conn = (URL(cur).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
+                useCaches = false
                 instanceFollowRedirects = false
                 connectTimeout = 20_000
                 readTimeout = 45_000
@@ -468,7 +491,12 @@ object DeltaDriveDownloader {
                 val loc = conn.getHeaderField("Location")
                 conn.disconnect()
                 if (loc.isNullOrBlank()) throw IllegalStateException("Redirect missing Location")
-                cur = URL(URL(cur), loc).toString()
+                val next = URL(URL(cur), loc)
+                if (URL(cur).protocol == "https" && next.protocol != "https") {
+                    throw IllegalStateException("Refusing an insecure download redirect.")
+                }
+                if (!next.host.equals(URL(cur).host, true)) cookies.clear()
+                cur = next.toString()
                 continue
             }
             return conn

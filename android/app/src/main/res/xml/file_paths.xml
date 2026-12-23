@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <files-path name="cloned_apks" path="cloned_apks/" />
+    <files-path name="relife_updates" path="relife_updates/" />
     <cache-path name="cache" path="." />
     <external-path name="external_files" path="." />
 </paths>

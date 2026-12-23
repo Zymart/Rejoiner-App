@@ -21,12 +21,14 @@ class MainActivity : FlutterActivity() {
         private const val PROGRESS_CHANNEL = "com.roblox.cloner/progress"
         private const val REQ_PICK_APK = 4109
         private const val REQ_DELTA_DOWNLOAD = 4110
+        private const val REQ_UPDATE_PERMISSION = 4111
     }
 
     private val ioExec = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
     private var progressSink: EventChannel.EventSink? = null
+    private var pendingUpdate: Pair<java.io.File, MethodChannel.Result>? = null
     private var pendingPickResult: MethodChannel.Result? = null
     private var pendingDeltaDownloadResult: MethodChannel.Result? = null
 
@@ -155,7 +157,24 @@ class MainActivity : FlutterActivity() {
                             )
                         }
                     }
-                    mainHandler.post { result.success(res) }
+                    mainHandler.post {
+                        if (res["needsPermission"] != true) {
+                            result.success(res)
+                        } else if (pendingUpdate != null) {
+                            result.success(mapOf("ok" to false, "message" to "An update is waiting for install permission."))
+                        } else {
+                            pendingUpdate = java.io.File(res["path"] as String) to result
+                            runCatching {
+                                startActivityForResult(
+                                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")),
+                                    REQ_UPDATE_PERMISSION
+                                )
+                            }.onFailure {
+                                pendingUpdate = null
+                                result.success(mapOf("ok" to false, "message" to "Allow ReLife under Install unknown apps in Android settings, then retry."))
+                            }
+                        }
+                    }
                 }
             }
 
@@ -529,6 +548,19 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_UPDATE_PERMISSION) {
+            val (apk, result) = pendingUpdate ?: return
+            pendingUpdate = null
+            if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+                result.success(mapOf("ok" to false, "message" to "Install permission denied. Allow ReLife to install unknown apps, then retry."))
+                return
+            }
+            ioExec.execute {
+                val response = ReLifeInstallReceiver.requestInstall(this, apk)
+                mainHandler.post { result.success(response) }
+            }
+            return
+        }
         if (requestCode == REQ_DELTA_DOWNLOAD) {
             val res = pendingDeltaDownloadResult
             pendingDeltaDownloadResult = null

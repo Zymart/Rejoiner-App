@@ -68,6 +68,8 @@
             android:stopWithTask="false"
             android:foregroundServiceType="dataSync" />
 
+        <receiver android:name=".ReLifeInstallReceiver" android:exported="false" />
+
         <receiver
             android:name=".RejoinerBootReceiver"
             android:enabled="true"

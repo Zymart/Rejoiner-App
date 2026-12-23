@@ -44,6 +44,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
   bool _requestedRoot = false;
   int _autoSelfUpdateTriggeredEpoch = -1;
   String _autoSelfUpdateTriggeredVer = '';
+  String _autoSelfUpdateTriggeredUrl = '';
   int _tabIndex = 0;
   String _lastAutoSignature = '';
   Timer? _autoCheckTimer;
@@ -103,20 +104,23 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
           _license?.latestAppVersion != lic.latestAppVersion ||
           _license?.forceUpdateRequired != lic.forceUpdateRequired ||
           _license?.updateEpoch != lic.updateEpoch ||
+          _license?.clonerApkUrl != lic.clonerApkUrl ||
           _license?.valid != lic.valid;
       if (changed) {
         setState(() => _license = lic);
       }
-      // Auto-download & silently install whenever ReLife detects it is outdated (or owner pushed Update All)!
+      // Begin the update once per release or changed source URL.
       if (lic.valid &&
           (lic.hasAppUpdate || lic.forceUpdateRequired) &&
           !_downloading &&
           !_cloning &&
           (lic.updateEpoch != _autoSelfUpdateTriggeredEpoch ||
-              lic.latestAppVersion != _autoSelfUpdateTriggeredVer)) {
+              lic.latestAppVersion != _autoSelfUpdateTriggeredVer ||
+              lic.clonerApkUrl != _autoSelfUpdateTriggeredUrl)) {
         _autoSelfUpdateTriggeredEpoch = lic.updateEpoch;
         _autoSelfUpdateTriggeredVer = lic.latestAppVersion;
-        _snack('New ReLife update detected — auto-downloading & installing...');
+        _autoSelfUpdateTriggeredUrl = lic.clonerApkUrl;
+        _snack('Downloading the ReLife update…');
         unawaited(_runSelfUpdate());
       }
     } catch (_) {
@@ -278,15 +282,17 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         _rejoinerStatus = results[4] as RejoinerStatusInfo;
         _loading = false;
       });
-      // Immediately start silent self-update whenever ReLife detects it is outdated — NO tap needed!
+      // Android may require user confirmation on unrooted devices.
       if ((lic.hasAppUpdate || lic.forceUpdateRequired) &&
           !_downloading &&
           !_cloning &&
           (lic.updateEpoch != _autoSelfUpdateTriggeredEpoch ||
-              lic.latestAppVersion != _autoSelfUpdateTriggeredVer)) {
+              lic.latestAppVersion != _autoSelfUpdateTriggeredVer ||
+              lic.clonerApkUrl != _autoSelfUpdateTriggeredUrl)) {
         _autoSelfUpdateTriggeredEpoch = lic.updateEpoch;
         _autoSelfUpdateTriggeredVer = lic.latestAppVersion;
-        _snack('New ReLife update detected — auto-downloading & installing...');
+        _autoSelfUpdateTriggeredUrl = lic.clonerApkUrl;
+        _snack('Downloading the ReLife update…');
         unawaited(_runSelfUpdate());
         return;
       }
@@ -495,7 +501,6 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       _statusText = msg;
     });
     _snack(msg.isNotEmpty ? msg : (ok ? 'Update ready!' : 'Update failed'), error: !ok);
-    if (ok) _refresh();
   }
 
   void _snack(String msg, {bool error = false}) {
