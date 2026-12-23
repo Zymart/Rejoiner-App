@@ -97,12 +97,17 @@ public final class RootDisplayDaemon {
 
     public static void main(String[] args) {
         try {
+            System.err.println(TAG + " starting uid=" + android.os.Process.myUid() + " sdk=" + Build.VERSION.SDK_INT);
             Looper.prepareMainLooper();
             RootDisplayDaemon daemon = new RootDisplayDaemon();
             daemon.registerWithHost();
             Looper.loop();
         } catch (Throwable t) {
+            Throwable cause = t.getCause() != null ? t.getCause() : t;
+            System.err.println(TAG + " FATAL: " + cause.getClass().getSimpleName() + ": " + cause.getMessage());
+            t.printStackTrace(System.err);
             Log.e(TAG, "Daemon fatal", t);
+            System.err.flush();
             System.exit(1);
         }
     }
@@ -169,52 +174,92 @@ public final class RootDisplayDaemon {
 
         // Support Android 9–15 IContentProvider.call signatures
         boolean called = false;
+        String lastErr = "";
         for (Method m : provider.getClass().getMethods()) {
             if (!"call".equals(m.getName())) continue;
             Class<?>[] pt = m.getParameterTypes();
             try {
                 if (pt.length == 4) {
-                    m.invoke(provider, "com.android.shell", "register", null, extras);
-                    called = true;
-                    break;
-                } else if (pt.length == 5) {
-                    // Android 10/11: (callingPkg, authority, method, arg, extras)
-                    m.invoke(provider, "com.android.shell", AUTHORITY, "register", null, extras);
+                    m.invoke(provider, "android", "register", null, extras);
                     called = true;
                     break;
                 } else if (pt.length == 5 && pt[0].getName().endsWith("AttributionSource")) {
-                    // Android 12–15: (AttributionSource, authority, method, arg, extras)
-                    Object attr = buildShellAttributionSource();
-                    if (attr != null) {
-                        m.invoke(provider, attr, AUTHORITY, "register", null, extras);
-                        called = true;
-                        break;
+                    // Android 12–15: UID 0 owns "android" (not "com.android.shell" which is UID 2000!)
+                    String[] pkgs = new String[]{"android", "com.android.shell", null};
+                    for (String pkgName : pkgs) {
+                        try {
+                            Object attr = buildAttributionSource(android.os.Process.myUid(), pkgName);
+                            if (attr != null) {
+                                m.invoke(provider, attr, AUTHORITY, "register", null, extras);
+                                called = true;
+                                break;
+                            }
+                        } catch (Throwable inner) {
+                            Throwable c = inner.getCause() != null ? inner.getCause() : inner;
+                            lastErr = c.getClass().getSimpleName() + "(" + pkgName + "): " + c.getMessage();
+                            System.err.println(TAG + " call5-attr failed: " + lastErr);
+                        }
                     }
+                    if (called) break;
+                } else if (pt.length == 5 && pt[0] == String.class) {
+                    // Android 10: (callingPkg, authority, method, arg, extras)
+                    for (String pkgName : new String[]{"android", "com.android.shell"}) {
+                        try {
+                            m.invoke(provider, pkgName, AUTHORITY, "register", null, extras);
+                            called = true;
+                            break;
+                        } catch (Throwable inner) {
+                            Throwable c = inner.getCause() != null ? inner.getCause() : inner;
+                            lastErr = c.getClass().getSimpleName() + "(" + pkgName + "): " + c.getMessage();
+                            System.err.println(TAG + " call5-str failed: " + lastErr);
+                        }
+                    }
+                    if (called) break;
                 } else if (pt.length == 6 && pt[0] == String.class) {
                     // Android 11: (callingPkg, attributionTag, authority, method, arg, extras)
-                    m.invoke(provider, "com.android.shell", null, AUTHORITY, "register", null, extras);
-                    called = true;
-                    break;
+                    for (String pkgName : new String[]{"android", "com.android.shell"}) {
+                        try {
+                            m.invoke(provider, pkgName, null, AUTHORITY, "register", null, extras);
+                            called = true;
+                            break;
+                        } catch (Throwable inner) {
+                            Throwable c = inner.getCause() != null ? inner.getCause() : inner;
+                            lastErr = c.getClass().getSimpleName() + "(" + pkgName + "): " + c.getMessage();
+                            System.err.println(TAG + " call6 failed: " + lastErr);
+                        }
+                    }
+                    if (called) break;
                 }
             } catch (Throwable inner) {
-                System.err.println(TAG + " call(" + pt.length + ") failed: " + inner);
+                Throwable c = inner.getCause() != null ? inner.getCause() : inner;
+                lastErr = c.getClass().getSimpleName() + ": " + c.getMessage();
+                System.err.println(TAG + " call(" + pt.length + ") failed: " + lastErr);
             }
         }
         if (!called) {
-            throw new IllegalStateException("Failed to call DisplayBridgeProvider.register");
+            throw new IllegalStateException("register call failed: " + lastErr);
         }
         Log.i(TAG, "Registered RootDisplayDaemon with ReLife host");
-        System.out.println(TAG + " registered successfully");
+        System.err.println(TAG + " registered successfully");
     }
 
-    private Object buildShellAttributionSource() {
+    private Object buildAttributionSource(int uid, String pkgName) {
         try {
             if (Build.VERSION.SDK_INT >= 31) {
-                Class<?> cls = Class.forName("android.content.AttributionSource");
-                return cls.getConstructor(int.class, String.class, String.class)
-                        .newInstance(0, "com.android.shell", null);
+                Class<?> builderCls = Class.forName("android.content.AttributionSource$Builder");
+                Object b = builderCls.getConstructor(int.class).newInstance(uid);
+                if (pkgName != null) {
+                    builderCls.getMethod("setPackageName", String.class).invoke(b, pkgName);
+                }
+                return builderCls.getMethod("build").invoke(b);
             }
         } catch (Throwable ignored) {
+            try {
+                Class<?> cls = Class.forName("android.content.AttributionSource");
+                return cls.getConstructor(int.class, String.class, String.class)
+                        .newInstance(uid, pkgName, null);
+            } catch (Throwable ignored2) {
+            }
         }
         return null;
     }

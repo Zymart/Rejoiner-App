@@ -28,6 +28,8 @@ object RootDisplayClient {
     @Volatile private var listener: Listener? = null
     @Volatile private var regLatch: CountDownLatch? = null
     private val starting = AtomicBoolean(false)
+    @Volatile var lastError: String = ""
+        private set
     val displayIds = ConcurrentHashMap<String, Int>()
 
     private val replyMessenger = Messenger(Handler(Looper.getMainLooper()) { msg ->
@@ -66,21 +68,39 @@ object RootDisplayClient {
 
     fun ensureStarted(ctx: Context): Boolean {
         if (isConnected()) return true
-        if (!RobloxInspector.isRootAvailable()) return false
+        if (!RobloxInspector.isRootAvailable()) {
+            lastError = "Root (su) not available."
+            return false
+        }
         if (!starting.compareAndSet(false, true)) {
-            runCatching { regLatch?.await(5, TimeUnit.SECONDS) }
+            runCatching { regLatch?.await(10, TimeUnit.SECONDS) }
             return isConnected()
         }
         return try {
+            lastError = ""
             val latch = CountDownLatch(1)
             regLatch = latch
             val apkPath = ctx.applicationInfo.sourceDir.replace("'", "")
-            val cmd = "pkill -f 'com\\.roblox\\.cloner\\.[R]ootDisplayDaemon' >/dev/null 2>&1; " +
-                "(nohup env CLASSPATH='$apkPath' app_process /system/bin com.roblox.cloner.RootDisplayDaemon </dev/null >/data/local/tmp/relife_vdisp.log 2>&1 &)"
-            RobloxInspector.execRoot(cmd, timeoutSec = 8L)
-            latch.await(6, TimeUnit.SECONDS)
-            isConnected()
-        } catch (_: Throwable) {
+            val cmd = "rm -f /data/local/tmp/relife_vdisp.log; " +
+                "pkill -f 'com\\.roblox\\.cloner\\.[R]ootDisplayDaemon' >/dev/null 2>&1; " +
+                "APP_PROC=/system/bin/app_process; [ -x /system/bin/app_process64 ] && APP_PROC=/system/bin/app_process64; " +
+                "CLASSPATH='$apkPath' \$APP_PROC /system/bin com.roblox.cloner.RootDisplayDaemon </dev/null >/data/local/tmp/relife_vdisp.log 2>&1 &"
+            val spawnOut = RobloxInspector.execRoot(cmd, timeoutSec = 8L).trim()
+            val ok = latch.await(10, TimeUnit.SECONDS) && isConnected()
+            if (!ok) {
+                val logTail = RobloxInspector.execRoot(
+                    "tail -n 4 /data/local/tmp/relife_vdisp.log 2>/dev/null",
+                    timeoutSec = 4L
+                ).trim()
+                lastError = when {
+                    logTail.isNotBlank() -> logTail.replace('\n', ' ').take(120)
+                    spawnOut.isNotBlank() -> spawnOut.replace('\n', ' ').take(120)
+                    else -> "Daemon did not register within 10s."
+                }
+            }
+            ok
+        } catch (t: Throwable) {
+            lastError = t.message?.take(120) ?: "Daemon start error."
             false
         } finally {
             starting.set(false)

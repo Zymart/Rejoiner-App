@@ -596,6 +596,10 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       builder: (ctx) => _PickAppSheet(installed: installed, storageApks: storage),
     );
     if (chosenApp == null || !mounted) return;
+    if (chosenApp.pkg == 'com.roblox.cloner') {
+      _snack('Pick Roblox / Delta APK — not ReLife itself.', error: true);
+      return;
+    }
 
     final maxAllowed = (_license?.maxClones ?? 4).clamp(1, 9);
     final picked = await showModalBottomSheet<Map<String, dynamic>>(
@@ -1903,8 +1907,13 @@ class _PickAppSheetState extends State<_PickAppSheet> {
   Widget build(BuildContext context) {
     final q = _query.trim().toLowerCase();
     final combined = [...widget.installed, ...widget.storageApks].where((a) {
+      final pkgLo = a.pkg.toLowerCase();
+      final labelLo = a.label.toLowerCase();
+      if (pkgLo == 'com.roblox.cloner' || labelLo.contains('deltacloner') || labelLo == 'relife') {
+        return false;
+      }
       if (q.isEmpty) return true;
-      return a.label.toLowerCase().contains(q) || a.pkg.toLowerCase().contains(q);
+      return labelLo.contains(q) || pkgLo.contains(q);
     }).toList();
 
     return Container(

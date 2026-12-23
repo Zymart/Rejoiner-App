@@ -539,9 +539,10 @@ object LiveDashboard {
                 val comp = resolveEntryComponent(pkg, link)
                 val ok = RootDisplayClient.open(app, pkg, comp, link, surface, WIDTH, HEIGHT, 160, launch)
                 if (!ok) {
-                    main.post {
-                        failed("Root display daemon failed to start. Check su & relife_vdisp.log.")
+                    val reason = RootDisplayClient.lastError.ifBlank {
+                        "Root display daemon failed to start. Check su & relife_vdisp.log."
                     }
+                    main.post { failed(reason) }
                 }
             }
         }
