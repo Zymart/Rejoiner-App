@@ -49,7 +49,10 @@ void main() {
       await tester.pumpAndSettle();
     }
     expect(find.text('✓ Buang'), findsNWidgets(2));
-    await tester.tap(find.text('Nousigi').last);
+    final secondNousigi = find.text('Nousigi').last;
+    await tester.ensureVisible(secondNousigi);
+    await tester.pumpAndSettle();
+    await tester.tap(secondNousigi);
     await tester.pumpAndSettle();
     await tester.tap(find.text('SAVE & START REJOIN'));
     await tester.pumpAndSettle();

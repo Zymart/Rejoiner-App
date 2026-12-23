@@ -1,7 +1,7 @@
 # Loaded by DeltaCloneStorage and run as one batch. No directory creation.
 # A successful comparison leaves the existing inode and modification time alone.
 replace_if_changed() {
-    local src="$1" dst="$2" tmp
+    local src="$1" dst="$2" tmp owner
     [ -f "$src" ] && [ ! -L "$dst" ] || return 1
     if [ -e "$dst" ]; then
         [ -f "$dst" ] || return 1
@@ -9,7 +9,10 @@ replace_if_changed() {
     fi
     tmp=$(mktemp "$dst.tmp.XXXXXX") || return 1
     if cat "$src" > "$tmp" && cmp -s "$src" "$tmp"; then
-        # Existing Android/data storage policy governs clone access.
+        # Some cloud devices use ordinary filesystems instead of emulated
+        # storage. Give the clone ownership before restricting its license.
+        owner=$(stat -c '%u:%g' "/data/data/$pkg" 2>/dev/null) || owner=""
+        if [ -n "$owner" ]; then chown "$owner" "$tmp" 2>/dev/null || :; fi
         if [ "${dst##*/}" = license ]; then
             chmod 600 "$tmp" 2>/dev/null || :
         else

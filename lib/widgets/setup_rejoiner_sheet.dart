@@ -774,16 +774,19 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                         style: const TextStyle(color: CyberColors.textSecondary, fontSize: 12)),
                   ),
                 if (choice.id != 'none' && choice.supportsAutoExecute)
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    activeColor: choice.accent,
-                    title: const Text(
-                      'Enable AutoExecute',
-                      style: TextStyle(color: CyberColors.textPrimary, fontSize: 11.5, fontWeight: FontWeight.w700),
+                  Material(
+                    type: MaterialType.transparency,
+                    child: SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      activeColor: choice.accent,
+                      title: const Text(
+                        'Enable AutoExecute',
+                        style: TextStyle(color: CyberColors.textPrimary, fontSize: 11.5, fontWeight: FontWeight.w700),
+                      ),
+                      value: autoExec,
+                      onChanged: (v) => setState(() => _cloneScriptAutoExec[c.pkg] = v),
                     ),
-                    value: autoExec,
-                    onChanged: (v) => setState(() => _cloneScriptAutoExec[c.pkg] = v),
                   ),
                 if (choice.loader.isNotEmpty) ...[
                   const SizedBox(height: 8),
@@ -895,23 +898,26 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                     children: [
                       const Divider(color: CyberColors.border, height: 14),
                       if (s.supportsAutoExecute)
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          dense: true,
-                          activeColor: s.accent,
-                          title: Text(
-                            'Enable AutoExecute',
-                            style: const TextStyle(color: CyberColors.textPrimary, fontSize: 12.5, fontWeight: FontWeight.w700),
+                        Material(
+                          type: MaterialType.transparency,
+                          child: SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            dense: true,
+                            activeColor: s.accent,
+                            title: Text(
+                              'Enable AutoExecute',
+                              style: const TextStyle(color: CyberColors.textPrimary, fontSize: 12.5, fontWeight: FontWeight.w700),
+                            ),
+                            subtitle: const Text(
+                              'Use this loader for all installed clones',
+                              style: TextStyle(color: CyberColors.textMuted, fontSize: 10.5),
+                            ),
+                            value: _scriptAutoExecute,
+                            onChanged: (v) => setState(() {
+                              _scriptAutoExecute = v;
+                              _hasIndividualChoices = false;
+                            }),
                           ),
-                          subtitle: const Text(
-                            'Use this loader for all installed clones',
-                            style: TextStyle(color: CyberColors.textMuted, fontSize: 10.5),
-                          ),
-                          value: _scriptAutoExecute,
-                          onChanged: (v) => setState(() {
-                            _scriptAutoExecute = v;
-                            _hasIndividualChoices = false;
-                          }),
                         ),
                       const SizedBox(height: 8),
                       Wrap(
