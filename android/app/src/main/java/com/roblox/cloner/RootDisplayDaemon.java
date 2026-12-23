@@ -449,8 +449,40 @@ public final class RootDisplayDaemon {
 
         Entry entry = new Entry(pkg, vd, displayId, width, height, surface, reply);
         entries.put(pkg, entry);
+        forceFullscreenDisplay(displayId);
         // Host (ReLife) launches the clone on displayId via UID 0 `am start --display <id>` upon EV_READY.
         sendEvent(reply, EV_READY, pkg, displayId, "");
+    }
+
+    /**
+     * Explicitly locks our VirtualDisplay to WINDOWING_MODE_FULLSCREEN (1) and disables
+     * secondary-display system decors/Desktop Mode launcher so Android NEVER draws a grey
+     * freeform `[□] [X]` caption bar or secondary desktop wallpaper inside the Live view.
+     */
+    private void forceFullscreenDisplay(int displayId) {
+        try {
+            Class<?> smClass = Class.forName("android.os.ServiceManager");
+            IBinder binder = (IBinder) smClass.getMethod("getService", String.class).invoke(null, "window");
+            if (binder == null) return;
+            Class<?> stubClass = Class.forName("android.view.IWindowManager$Stub");
+            Object iwm = stubClass.getMethod("asInterface", IBinder.class).invoke(null, binder);
+            if (iwm == null) return;
+            try {
+                iwm.getClass().getMethod("setShouldShowSystemDecors", int.class, boolean.class)
+                        .invoke(iwm, displayId, false);
+            } catch (Throwable ignored) {}
+            try {
+                iwm.getClass().getMethod("setWindowingMode", int.class, int.class)
+                        .invoke(iwm, displayId, 1 /* WINDOWING_MODE_FULLSCREEN */);
+            } catch (Throwable ignored) {}
+            try {
+                iwm.getClass().getMethod("setShouldShowIme", int.class, boolean.class)
+                        .invoke(iwm, displayId, false);
+            } catch (Throwable ignored) {}
+            System.err.println(TAG + " locked display #" + displayId + " to fullscreen (no desktop decors)");
+        } catch (Throwable t) {
+            System.err.println(TAG + " forceFullscreenDisplay warning: " + t.getMessage());
+        }
     }
 
     private String lastVdError = "";

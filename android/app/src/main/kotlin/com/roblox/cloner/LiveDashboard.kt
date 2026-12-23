@@ -232,7 +232,29 @@ object LiveDashboard {
         selected = true
         app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE).edit().putBoolean(KEY_LIVE_ENABLED, true).apply()
         RejoinerEngine.liveModeChanged(app, true)
+        worker.execute { ensureCleanLiveDisplaySettings() }
         scan(version, moveRunning = true)
+    }
+
+    @Volatile private var cleanedLiveSettings = false
+
+    /**
+     * MUST run BEFORE creating any VirtualDisplay!
+     * Resets Floating Mode's 720dp tablet density and disables Android Desktop Mode / Freeform
+     * so secondary VirtualDisplays NEVER spawn the grey `[□] [X]` freeform bar or Desktop Launcher.
+     */
+    private fun ensureCleanLiveDisplaySettings() {
+        if (cleanedLiveSettings || !RobloxInspector.isRootAvailable()) return
+        cleanedLiveSettings = true
+        RobloxInspector.execRoot(
+            "settings put global force_desktop_mode_on_external_displays 0 >/dev/null 2>&1; " +
+                "settings put global enable_freeform_support 0 >/dev/null 2>&1; " +
+                "wm density reset >/dev/null 2>&1; " +
+                "cmd window density reset >/dev/null 2>&1; " +
+                "settings delete secure display_density_forced >/dev/null 2>&1; " +
+                "settings delete global display_density_forced >/dev/null 2>&1",
+            timeoutSec = 6L
+        )
     }
 
     private data class Support(val uid: Int? = null, val reason: String = "", val legacy: Boolean = false)
@@ -853,6 +875,7 @@ object LiveDashboard {
             val d = dpi
             publish()
             worker.execute {
+                ensureCleanLiveDisplaySettings()
                 val comp = resolveEntryComponent(pkg, link)
                 val ok = RootDisplayClient.open(app, pkg, comp, link, surface, w, h, d, launch)
                 if (!ok) {
