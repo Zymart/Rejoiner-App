@@ -63,31 +63,26 @@ object RejoinerEngine {
     data class CloneScript(
         val scriptId: String = "none", // "none" | "nousigi" | "buang" | "bigfroot" | "hinahub"
         val autoExecute: Boolean = false,
-        val scriptKey: String = ""
     ) {
         fun toJson(): JSONObject = JSONObject().apply {
             put("scriptId", scriptId.ifBlank { "none" })
             put("autoExecute", autoExecute)
-            put("scriptKey", scriptKey)
         }
 
         fun toMap(): Map<String, Any?> = mapOf(
             "scriptId" to scriptId.ifBlank { "none" },
             "autoExecute" to autoExecute,
-            "scriptKey" to scriptKey
         )
 
         companion object {
             fun fromJson(obj: JSONObject): CloneScript = CloneScript(
                 scriptId = obj.optString("scriptId", "none").trim().lowercase().ifBlank { "none" },
                 autoExecute = obj.optBoolean("autoExecute", false),
-                scriptKey = obj.optString("scriptKey", "").replace(Regex("\\s+"), "")
             )
 
             fun fromMap(m: Map<*, *>): CloneScript = CloneScript(
                 scriptId = m["scriptId"]?.toString()?.trim()?.lowercase()?.ifBlank { "none" } ?: "none",
                 autoExecute = m["autoExecute"] == true,
-                scriptKey = m["scriptKey"]?.toString()?.replace(Regex("\\s+"), "").orEmpty()
             )
         }
     }
@@ -101,7 +96,6 @@ object RejoinerEngine {
         val scriptMode: String = "same", // "same" | "different"
         val selectedScript: String = "none", // "none" | "nousigi" | "buang" | "bigfroot" | "hinahub"
         val scriptAutoExecute: Boolean = false,
-        val scriptKey: String = "",
         val perCloneScripts: Map<String, CloneScript> = emptyMap(),
         val autoStartOnBoot: Boolean = true,
         val autoTileOnLaunch: Boolean = true,
@@ -127,7 +121,6 @@ object RejoinerEngine {
             put("scriptMode", if (scriptMode == "different") "different" else "same")
             put("selectedScript", selectedScript)
             put("scriptAutoExecute", scriptAutoExecute)
-            put("scriptKey", scriptKey)
             val scriptsObj = JSONObject()
             perCloneScripts.forEach { (k, v) -> scriptsObj.put(k, v.toJson()) }
             put("perCloneScripts", scriptsObj)
@@ -154,7 +147,6 @@ object RejoinerEngine {
             "scriptMode" to (if (scriptMode == "different") "different" else "same"),
             "selectedScript" to selectedScript,
             "scriptAutoExecute" to scriptAutoExecute,
-            "scriptKey" to scriptKey,
             "perCloneScripts" to perCloneScripts.mapValues { it.value.toMap() },
             "autoStartOnBoot" to autoStartOnBoot,
             "autoTileOnLaunch" to autoTileOnLaunch,
@@ -201,7 +193,6 @@ object RejoinerEngine {
                     scriptMode = if (obj.optString("scriptMode", "same") == "different") "different" else "same",
                     selectedScript = obj.optString("selectedScript", "none").trim().ifBlank { "none" },
                     scriptAutoExecute = obj.optBoolean("scriptAutoExecute", false),
-                    scriptKey = obj.optString("scriptKey", "").replace(Regex("\\s+"), ""),
                     perCloneScripts = scriptsMap,
                     autoStartOnBoot = obj.optBoolean("autoStartOnBoot", true),
                     autoTileOnLaunch = obj.optBoolean("autoTileOnLaunch", true),
@@ -316,7 +307,6 @@ object RejoinerEngine {
             scriptMode = if (rawScriptMode == "different") "different" else if (rawScriptMode == "same") "same" else cur.scriptMode,
             selectedScript = map["selectedScript"]?.toString()?.trim()?.lowercase()?.ifBlank { "none" } ?: cur.selectedScript,
             scriptAutoExecute = (map["scriptAutoExecute"] as? Boolean) ?: cur.scriptAutoExecute,
-            scriptKey = map["scriptKey"]?.toString()?.replace(Regex("\\s+"), "") ?: cur.scriptKey,
             perCloneScripts = nextScripts,
             autoStartOnBoot = (map["autoStartOnBoot"] as? Boolean) ?: cur.autoStartOnBoot,
             autoTileOnLaunch = (map["autoTileOnLaunch"] as? Boolean) ?: cur.autoTileOnLaunch,

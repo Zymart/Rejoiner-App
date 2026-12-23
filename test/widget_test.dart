@@ -3,23 +3,34 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:delta_cloner/models/clone_models.dart';
 import 'package:delta_cloner/widgets/cyber_chrome.dart';
 import 'package:delta_cloner/widgets/rejoiner_tab.dart';
+import 'package:delta_cloner/widgets/setup_rejoiner_sheet.dart';
 import 'package:delta_cloner/theme/cyber_theme.dart';
 
 void main() {
+  test('Every script loader supports AutoExecute without a prefilled key', () {
+    final loaders = kScriptChoices.where((item) => item.loader.isNotEmpty);
+    expect(loaders.map((item) => item.id), containsAll(['nousigi', 'buang', 'bigfroot', 'hinahub']));
+    for (final item in loaders) {
+      expect(item.supportsAutoExecute, isTrue);
+      expect(item.loader, isNot(contains('getgenv().Key')));
+    }
+    expect(kScriptChoices.singleWhere((item) => item.id == 'none').supportsAutoExecute, isFalse);
+  });
+
   test('Script choices survive mode switches independently of game mode', () {
     const config = RejoinerConfig(
       selectedScript: 'bigfroot',
       scriptAutoExecute: true,
       perCloneScripts: {
-        'com.example.one': CloneScriptConfig(scriptId: 'nousigi', autoExecute: true, scriptKey: 'one'),
-        'com.example.two': CloneScriptConfig(scriptId: 'buang'),
+        'com.example.one': CloneScriptConfig(scriptId: 'nousigi', autoExecute: true),
+        'com.example.two': CloneScriptConfig(scriptId: 'buang', autoExecute: true),
       },
     );
     final separate = RejoinerConfig.fromMap(config.copyWith(scriptMode: 'different').toMap());
     expect(separate.gameMode, 'same');
     expect(separate.scriptMode, 'different');
-    expect(separate.perCloneScripts['com.example.one']!.scriptKey, 'one');
-    expect(separate.perCloneScripts['com.example.two']!.autoExecute, isFalse);
+    expect(separate.perCloneScripts['com.example.one']!.scriptId, 'nousigi');
+    expect(separate.perCloneScripts['com.example.two']!.autoExecute, isTrue);
     final shared = RejoinerConfig.fromMap(separate.copyWith(scriptMode: 'same').toMap());
     expect(shared.selectedScript, 'bigfroot');
     expect(shared.scriptAutoExecute, isTrue);
@@ -155,21 +166,16 @@ void main() {
       ),
     );
     expect(find.text('REJOINER CONSOLE'), findsOneWidget);
-    expect(find.text('Pause'), findsOneWidget);
-    expect(find.text('Stop'), findsOneWidget);
+    expect(find.text('PAUSE REJOIN'), findsOneWidget);
+    expect(find.text('STOP REJOINER'), findsOneWidget);
     expect(find.text('1/2 ONLINE'), findsOneWidget);
     expect(find.text('@ghab32145'), findsOneWidget);
     expect(find.text('@Rey_0027'), findsOneWidget);
     expect(find.text('RUNNING'), findsOneWidget);
-    await tester.tap(find.text('Pause'));
+    await tester.tap(find.text('PAUSE REJOIN'));
     expect(paused, true);
-    await tester.tap(find.text('Stop'));
+    await tester.tap(find.text('STOP REJOINER'));
     expect(stopped, true);
-    await tester.tap(find.text('@ghab32145'));
-    await tester.pumpAndSettle();
-    expect(find.text('1420 MB'), findsOneWidget);
-    expect(find.text('com.roblox.clienv'), findsOneWidget);
-    expect(find.text('Relaunches'), findsOneWidget);
   });
 
   testWidgets('BadgedCloneIcon renders slot badge number', (WidgetTester tester) async {

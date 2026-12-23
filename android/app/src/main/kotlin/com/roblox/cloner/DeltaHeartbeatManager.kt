@@ -131,14 +131,14 @@ end)
         }.getOrDefault(false)
     }
 
-    private fun buildScriptLua(scriptId: String, autoExecute: Boolean, rawKey: String): String? {
+    private fun buildScriptLua(scriptId: String, autoExecute: Boolean): String? {
         if (!autoExecute) return null
-        val cleanKey = rawKey.replace(Regex("\\s+"), "").replace("\\", "").replace("\"", "")
         return when (scriptId.lowercase()) {
-            "nousigi" -> "getgenv().Key = \"$cleanKey\"\nloadstring(game:HttpGet(\"https://nousigi.com/loader.lua\"))()\n"
+            "nousigi" -> "loadstring(game:HttpGet(\"https://nousigi.com/loader.lua\"))()\n"
+            "buang" -> "loadstring(game:HttpGet(\"https://raw.githubusercontent.com/buang5516/buanghub/main/BUANGHUB.lua\"))()\n"
             "bigfroot" -> "loadstring(game:HttpGet(\"https://raw.githubusercontent.com/hanniii1/Loader/refs/heads/main/BFLoader.lua\"))()\n"
-            "hinahub" -> "getgenv().Key = \"$cleanKey\"\nloadstring(game:HttpGet(\"https://raw.githubusercontent.com/Threeeps/acc/refs/heads/main/HINAHUB\"))()\n"
-            else -> null // "none", "buang" (autoexecute not supported)
+            "hinahub" -> "loadstring(game:HttpGet(\"https://raw.githubusercontent.com/Threeeps/acc/refs/heads/main/HINAHUB\"))()\n"
+            else -> null
         }
     }
 
@@ -174,7 +174,7 @@ end)
             .mapNotNull { it["pkg"] as? String }
             .filter { it.matches(Regex("[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+")) }
             .distinct()
-        val shared = RejoinerEngine.CloneScript(cfg.selectedScript, cfg.scriptAutoExecute, cfg.scriptKey)
+        val shared = RejoinerEngine.CloneScript(cfg.selectedScript, cfg.scriptAutoExecute)
         val staged = mutableMapOf<String, File>()
         val expected = mutableSetOf<String>()
         try {
@@ -183,7 +183,7 @@ end)
             cmd.appendLine("rm -f '$AUTOEXEC_DIR/$USER_SCRIPT_NAME' || echo legacy_failed")
             for (pkg in packages) {
                 val sc = if (cfg.scriptMode == "different") cfg.perCloneScripts[pkg] else shared
-                val content = sc?.let { buildScriptLua(it.scriptId, it.autoExecute, it.scriptKey) }
+                val content = sc?.let { buildScriptLua(it.scriptId, it.autoExecute) }
                 val src = if (content == null) "" else {
                     expected.add(pkg)
                     staged.getOrPut(content) {

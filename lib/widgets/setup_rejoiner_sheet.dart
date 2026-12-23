@@ -11,10 +11,7 @@ class _ScriptChoice {
   final Color accent;
   final String description;
   final bool supportsAutoExecute;
-  final bool requiresKey;
   final String loader;
-  final String? getKeyUrl;
-  final String? getKeyLabel;
 
   const _ScriptChoice({
     required this.id,
@@ -23,10 +20,7 @@ class _ScriptChoice {
     required this.accent,
     required this.description,
     required this.supportsAutoExecute,
-    required this.requiresKey,
     required this.loader,
-    this.getKeyUrl,
-    this.getKeyLabel,
   });
 }
 
@@ -36,21 +30,17 @@ const List<_ScriptChoice> kScriptChoices = [
     name: 'Nousigi',
     badge: 'AUTOEXECUTE READY',
     accent: CyberColors.emerald,
-    description: 'Supports Delta AutoExecute with your Nousigi key.',
+    description: 'Complete the key prompt in Nousigi after launch.',
     supportsAutoExecute: true,
-    requiresKey: true,
     loader: 'loadstring(game:HttpGet("https://nousigi.com/loader.lua"))()',
-    getKeyUrl: 'https://ads.luarmor.net/get_key?for=-dkAHbyOeBCOT',
-    getKeyLabel: 'Get Nousigi Key',
   ),
   _ScriptChoice(
     id: 'buang',
     name: 'Buang',
-    badge: 'MANUAL ONLY',
+    badge: 'AUTOEXECUTE READY',
     accent: CyberColors.amber,
-    description: 'AutoExecute does not work for Buang. Copy loader manually.',
-    supportsAutoExecute: false,
-    requiresKey: false,
+    description: 'Complete the key prompt in Buang after launch.',
+    supportsAutoExecute: true,
     loader: 'loadstring(game:HttpGet("https://raw.githubusercontent.com/buang5516/buanghub/main/BUANGHUB.lua"))()',
   ),
   _ScriptChoice(
@@ -60,17 +50,15 @@ const List<_ScriptChoice> kScriptChoices = [
     accent: CyberColors.cyan,
     description: 'No key required — supports Delta AutoExecute.',
     supportsAutoExecute: true,
-    requiresKey: false,
     loader: 'loadstring(game:HttpGet("https://raw.githubusercontent.com/hanniii1/Loader/refs/heads/main/BFLoader.lua"))()',
   ),
   _ScriptChoice(
     id: 'hinahub',
     name: 'Hina Hub',
-    badge: 'EXPERIMENTAL',
+    badge: 'AUTOEXECUTE READY',
     accent: CyberColors.violet,
-    description: 'Requires key. AutoExecute may vary depending on game.',
+    description: 'Complete the key prompt in Hina Hub after launch.',
     supportsAutoExecute: true,
-    requiresKey: true,
     loader: 'loadstring(game:HttpGet("https://raw.githubusercontent.com/Threeeps/acc/refs/heads/main/HINAHUB"))()',
   ),
   _ScriptChoice(
@@ -80,7 +68,6 @@ const List<_ScriptChoice> kScriptChoices = [
     accent: CyberColors.textSecondary,
     description: 'Do not auto-execute any script.',
     supportsAutoExecute: false,
-    requiresKey: false,
     loader: '',
   ),
 ];
@@ -88,7 +75,7 @@ const List<_ScriptChoice> kScriptChoices = [
 /// Console-style 3-step Setup Rejoiner wizard opened from the Configure tab.
 /// Step 1: Same Game for all clones OR Different Game for each clone.
 /// Step 2: Built-in game presets or custom Place ID / VIP link (shared or per-clone).
-/// Step 3: Script selector (Nousigi / Buang / BigFroot / Hina Hub / None) with AutoExecute & key copy.
+/// Step 3: Script selector (Nousigi / Buang / BigFroot / Hina Hub / None) with optional AutoExecute.
 class SetupRejoinerSheet extends StatefulWidget {
   final RejoinerConfig initialConfig;
   final List<InstalledClone> clones;
@@ -123,10 +110,8 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
   late String _scriptMode; // "same" | "different"
   late String _selectedScript;
   late bool _scriptAutoExecute;
-  late TextEditingController _scriptKeyCtrl;
   late Map<String, String> _cloneScriptIds;
   late Map<String, bool> _cloneScriptAutoExec;
-  late Map<String, TextEditingController> _cloneScriptKeyCtrls;
   String _copiedNotice = '';
 
   @override
@@ -141,11 +126,9 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
     _scriptMode = cfg.scriptMode == 'different' ? 'different' : 'same';
     _selectedScript = cfg.selectedScript.isNotEmpty ? cfg.selectedScript : 'none';
     _scriptAutoExecute = cfg.scriptAutoExecute;
-    _scriptKeyCtrl = TextEditingController(text: cfg.scriptKey);
 
     _cloneScriptIds = {};
     _cloneScriptAutoExec = {};
-    _cloneScriptKeyCtrls = {};
     _clonePlaceCtrls = {};
     _cloneVipCtrls = {};
     _cloneGameNames = {};
@@ -160,9 +143,6 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
           ? existingSc!.scriptId
           : _selectedScript;
       _cloneScriptAutoExec[c.pkg] = existingSc?.autoExecute ?? _scriptAutoExecute;
-      _cloneScriptKeyCtrls[c.pkg] = TextEditingController(
-        text: existingSc?.scriptKey ?? cfg.scriptKey,
-      );
     }
   }
 
@@ -170,14 +150,10 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
   void dispose() {
     _samePlaceCtrl.dispose();
     _sameVipCtrl.dispose();
-    _scriptKeyCtrl.dispose();
     for (final ctrl in _clonePlaceCtrls.values) {
       ctrl.dispose();
     }
     for (final ctrl in _cloneVipCtrls.values) {
-      ctrl.dispose();
-    }
-    for (final ctrl in _cloneScriptKeyCtrls.values) {
       ctrl.dispose();
     }
     super.dispose();
@@ -211,7 +187,6 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
     final samePid = _samePlaceCtrl.text.trim();
     final sameVip = _sameVipCtrl.text.trim();
     final samePreset = kFamousGames.where((g) => g.placeId.isNotEmpty && g.placeId == samePid).firstOrNull;
-    final cleanKey = _scriptKeyCtrl.text.replaceAll(RegExp(r'\s+'), '');
     final choice = kScriptChoices.firstWhere(
       (s) => s.id == _selectedScript,
       orElse: () => kScriptChoices.last,
@@ -224,11 +199,9 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
         (s) => s.id == sid,
         orElse: () => kScriptChoices.last,
       );
-      final scKey = (_cloneScriptKeyCtrls[c.pkg]?.text ?? '').replaceAll(RegExp(r'\s+'), '');
       nextScripts[c.pkg] = CloneScriptConfig(
         scriptId: scChoice.id,
         autoExecute: scChoice.supportsAutoExecute ? (_cloneScriptAutoExec[c.pkg] == true) : false,
-        scriptKey: scKey,
       );
     }
 
@@ -241,7 +214,6 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
       scriptMode: _scriptMode,
       selectedScript: choice.id,
       scriptAutoExecute: choice.supportsAutoExecute ? _scriptAutoExecute : false,
-      scriptKey: cleanKey,
       perCloneScripts: nextScripts,
       autoRelaunchCrashed: true,
     );
@@ -251,17 +223,13 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-    final total = widget.clones.length;
-    final enabled = _scriptMode == 'same'
-        ? (_scriptAutoExecute ? total : 0)
-        : _cloneScriptAutoExec.values.where((on) => on).length;
     final promptText = _step == 0
-        ? 'Should all clones join the same game?'
-        : _step == 1
+        ? '> Choose whether all clones join the same game or separate games.'
+        : (_step == 1
             ? (_gameMode == 'same'
-                ? 'Choose a game or enter a Place ID or VIP link.'
-                : 'Choose a game for each clone.')
-            : 'AutoExecute enabled for $enabled of $total ${total == 1 ? "clone" : "clones"}';
+                ? '> Select a built-in game or paste a custom Place ID / VIP link.'
+                : '> Assign a game / Place ID for each of your ${widget.clones.length} clone(s).')
+            : '> Choose which script to use (AutoExecute uses existing clone folders only).');
 
     return Container(
       constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.90),
@@ -282,15 +250,16 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
           const SizedBox(height: 14),
           Row(
             children: [
-              Icon([Icons.layers_rounded, Icons.sports_esports_rounded, Icons.code_rounded][_step], color: CyberColors.emerald, size: 24),
+              const Icon(Icons.terminal_rounded, color: CyberColors.emerald, size: 22),
               const SizedBox(width: 8),
-              Expanded(
+              const Expanded(
                 child: Text(
-                  ['Game mode', 'Choose games', 'Script setup'][_step],
-                  style: const TextStyle(
+                  'SETUP REJOINER',
+                  style: TextStyle(
                     color: CyberColors.textPrimary,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 1.1,
                   ),
                 ),
               ),
@@ -303,29 +272,18 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
               ),
             ],
           ),
-          Row(
-            children: List.generate(3, (i) => Expanded(
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                margin: EdgeInsets.only(right: i < 2 ? 5 : 0),
-                height: 4,
-                decoration: BoxDecoration(
-                  color: i <= _step ? CyberColors.emerald : CyberColors.border,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-              ),
-            )),
-          ),
-          const SizedBox(height: 12),
-          Align(
-            alignment: Alignment.centerLeft,
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: CyberColors.bg,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: CyberColors.border),
+            ),
             child: Text(
               promptText,
-              style: TextStyle(
-                color: _step == 2 && enabled > 0 ? CyberColors.emerald : CyberColors.textSecondary,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-              ),
+              style: const TextStyle(color: CyberColors.emerald, fontFamily: 'monospace', fontSize: 11.5),
             ),
           ),
           if (_copiedNotice.isNotEmpty) ...[
@@ -348,7 +306,6 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
           const SizedBox(height: 14),
           Flexible(
             child: SingleChildScrollView(
-              key: ValueKey(_step),
               child: _step == 0
                   ? _buildModeStep()
                   : (_step == 1
@@ -393,7 +350,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                   ),
                   icon: Icon(_step < 2 ? Icons.arrow_forward_rounded : Icons.play_arrow_rounded, size: 20),
                   label: Text(
-                    ['Next', 'Choose scripts', 'Save & start'][_step],
+                    _step < 2 ? 'NEXT' : 'SAVE & START REJOIN',
                     style: const TextStyle(fontWeight: FontWeight.w900, letterSpacing: 0.7),
                   ),
                 ),
@@ -687,63 +644,20 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
   }
 
   Widget _buildScriptModeToggle() {
-    Widget option(String id, String title, String detail, IconData icon, Color color) {
-      final selected = _scriptMode == id;
-      return Semantics(
-        selected: selected,
-        button: true,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(14),
-          onTap: () => setState(() => _scriptMode = id),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: selected ? color : CyberColors.border),
-              gradient: LinearGradient(colors: [
-                selected ? color.withValues(alpha: 0.19) : CyberColors.surfaceElevated,
-                CyberColors.bg,
-              ]),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Wrap(
+        spacing: 8,
+        children: [
+          for (final mode in ['same', 'different'])
+            ChoiceChip(
+              label: Text(mode == 'same' ? 'Same script for all' : 'Per clone'),
+              selected: _scriptMode == mode,
+              onSelected: (_) => setState(() => _scriptMode = mode),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Icon(icon, color: color, size: 22),
-                    Icon(selected ? Icons.check_circle_rounded : Icons.circle_outlined,
-                        color: selected ? color : CyberColors.textMuted, size: 19),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Text(title, style: const TextStyle(color: CyberColors.textPrimary,
-                    fontWeight: FontWeight.w800, fontSize: 14)),
-                const SizedBox(height: 3),
-                Text(detail, style: const TextStyle(color: CyberColors.textSecondary, fontSize: 12)),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-
-    final shared = option('same', 'Same script', 'One setup for all clones',
-        Icons.layers_rounded, CyberColors.emerald);
-    final separate = option('different', 'Per clone', 'Pick scripts and keys individually',
-        Icons.tune_rounded, CyberColors.violet);
-    return LayoutBuilder(builder: (context, bounds) {
-      if (bounds.maxWidth < 290 || MediaQuery.textScalerOf(context).scale(14) > 19) {
-        return Column(children: [shared, const SizedBox(height: 8), separate]);
-      }
-      return IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [Expanded(child: shared), const SizedBox(width: 10), Expanded(child: separate)],
-        ),
-      );
-    });
+        ],
+      ),
+    );
   }
 
   Widget _buildPerCloneScripts() {
@@ -772,7 +686,6 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
           );
           final autoExec = _cloneScriptAutoExec[c.pkg] == true;
           final username = widget.knownUsernames[c.pkg] ?? '';
-          final keyCtrl = _cloneScriptKeyCtrls[c.pkg]!;
           return Container(
             margin: const EdgeInsets.only(bottom: 10),
             padding: const EdgeInsets.all(12),
@@ -804,8 +717,6 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                         ],
                       ),
                     ),
-                    if (autoExec)
-                      const Icon(Icons.bolt_rounded, color: CyberColors.emerald, size: 20),
                   ],
                 ),
                 const SizedBox(height: 8),
@@ -862,45 +773,15 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                     value: autoExec,
                     onChanged: (v) => setState(() => _cloneScriptAutoExec[c.pkg] = v),
                   ),
-                if (choice.requiresKey && (autoExec || choice.id == 'hinahub')) ...[
-                  const SizedBox(height: 4),
-                  TextField(
-                    controller: keyCtrl,
-                    style: const TextStyle(color: CyberColors.textPrimary, fontFamily: 'monospace', fontSize: 11.5),
-                    decoration: InputDecoration(
-                      labelText: '${choice.name} Key for ${c.label}',
-                      hintText: 'Paste key (no spaces)',
-                      isDense: true,
-                      prefixIcon: Icon(Icons.key_rounded, color: choice.accent, size: 16),
-                    ),
-                  ),
-                ],
-                if (choice.id != 'none' && ((choice.getKeyUrl != null && autoExec) || choice.loader.isNotEmpty)) ...[
+                if (choice.loader.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
                     runSpacing: 6,
                     children: [
-                      if (choice.getKeyUrl != null && autoExec)
-                        ElevatedButton.icon(
-                          onPressed: () => _copyToClipboard(choice.getKeyUrl!, '${choice.name} Key Link'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: choice.accent,
-                            foregroundColor: CyberColors.bg,
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                          ),
-                          icon: const Icon(Icons.key_rounded, size: 13),
-                          label: Text(choice.getKeyLabel ?? 'Get Key', style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w900)),
-                        ),
-                      if (choice.loader.isNotEmpty)
                         OutlinedButton.icon(
                           onPressed: () {
-                            final cleanKey = keyCtrl.text.replaceAll(RegExp(r'\s+'), '');
-                            final copyText = choice.requiresKey
-                                ? 'getgenv().Key = "$cleanKey" ${choice.loader}'
-                                : choice.loader;
-                            _copyToClipboard(copyText, '${c.label} ${choice.name} Loader');
+                            _copyToClipboard(choice.loader, '${c.label} ${choice.name} Loader');
                           },
                           style: OutlinedButton.styleFrom(
                             side: BorderSide(color: choice.accent.withValues(alpha: 0.55)),
@@ -927,22 +808,6 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildScriptModeToggle(),
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 14),
-          child: Row(
-            children: [
-              Icon(Icons.folder_open_rounded, color: CyberColors.violet, size: 19),
-              SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Root required for AutoExecute. Only existing autoexecute folders '
-                  'under Android/data/<clone>/ are used. Missing folders are skipped.',
-                  style: TextStyle(color: CyberColors.textSecondary, fontSize: 12, height: 1.4),
-                ),
-              ),
-            ],
-          ),
-        ),
         if (_scriptMode == 'different')
           _buildPerCloneScripts()
         else
@@ -1032,47 +897,15 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                           value: _scriptAutoExecute,
                           onChanged: (v) => setState(() => _scriptAutoExecute = v),
                         ),
-                      if (s.requiresKey && (_scriptAutoExecute || s.id == 'hinahub')) ...[
-                        const SizedBox(height: 6),
-                        TextField(
-                          controller: _scriptKeyCtrl,
-                          style: const TextStyle(color: CyberColors.textPrimary, fontFamily: 'monospace', fontSize: 12),
-                          decoration: InputDecoration(
-                            labelText: '${s.name} Key (no spaces)',
-                            hintText: 'Paste your key here',
-                            isDense: true,
-                            prefixIcon: Icon(Icons.key_rounded, color: s.accent, size: 17),
-                          ),
-                        ),
-                      ],
                       const SizedBox(height: 8),
                       Wrap(
                         spacing: 8,
                         runSpacing: 8,
                         children: [
-                          if (s.getKeyUrl != null && _scriptAutoExecute)
-                            ElevatedButton.icon(
-                              onPressed: () => _copyToClipboard(s.getKeyUrl!, '${s.name} Key Link'),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: s.accent,
-                                foregroundColor: CyberColors.bg,
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              ),
-                              icon: const Icon(Icons.key_rounded, size: 15),
-                              label: Text(
-                                s.getKeyLabel ?? 'Get Key Link',
-                                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900),
-                              ),
-                            ),
                           if (s.loader.isNotEmpty)
                             OutlinedButton.icon(
                               onPressed: () {
-                                final cleanKey = _scriptKeyCtrl.text.replaceAll(RegExp(r'\s+'), '');
-                                final copyText = s.requiresKey
-                                    ? 'getgenv().Key = "$cleanKey" ${s.loader}'
-                                    : s.loader;
-                                _copyToClipboard(copyText, '${s.name} Loader');
+                                _copyToClipboard(s.loader, '${s.name} Loader');
                               },
                               style: OutlinedButton.styleFrom(
                                 side: BorderSide(color: s.accent.withValues(alpha: 0.55)),

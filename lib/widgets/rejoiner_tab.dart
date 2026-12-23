@@ -9,7 +9,6 @@ import 'cyber_chrome.dart';
 class RejoinerTab extends StatelessWidget {
   final RejoinerStatusInfo status;
   final bool busy;
-  final VoidCallback? onConfigure;
   final VoidCallback onToggleRejoiner;
   final VoidCallback onTogglePause;
 
@@ -17,7 +16,6 @@ class RejoinerTab extends StatelessWidget {
     super.key,
     required this.status,
     required this.busy,
-    this.onConfigure,
     required this.onToggleRejoiner,
     required this.onTogglePause,
   });
@@ -32,26 +30,43 @@ class RejoinerTab extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
       children: [
-        _overview(onlineCount),
-        const SizedBox(height: 12),
-        if (!running) ...[
-          _buildStartHeroButton(),
-          if (onConfigure != null)
-            TextButton.icon(
-              onPressed: busy ? null : onConfigure,
-              icon: const Icon(Icons.tune_rounded, size: 19),
-              label: const Text('Game and script settings'),
-              style: TextButton.styleFrom(foregroundColor: CyberColors.violet),
-            ),
-        ] else ...[
+        if (!running)
+          _buildStartHeroButton()
+        else ...[
+          Row(
+            children: [
+              const Icon(Icons.terminal_rounded, color: CyberColors.emerald, size: 18),
+              const SizedBox(width: 7),
+              const Text(
+                'REJOINER CONSOLE',
+                style: TextStyle(
+                  color: CyberColors.textPrimary,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 1.1,
+                ),
+              ),
+              const Spacer(),
+              CyberTag(
+                text: paused ? 'PAUSED' : 'LIVE',
+                color: paused ? CyberColors.amber : CyberColors.emerald,
+              ),
+              const SizedBox(width: 6),
+              CyberTag(
+                text: '$onlineCount/${clones.length} ONLINE',
+                color: CyberColors.cyan,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
           Row(
             children: [
               Expanded(
                 child: _buildActionButton(
-                  label: paused ? 'Resume' : 'Pause',
+                  label: paused ? 'RESUME REJOIN' : 'PAUSE REJOIN',
                   icon: paused ? Icons.play_circle_filled_rounded : Icons.pause_circle_filled_rounded,
                   colors: paused
-                      ? [CyberColors.emerald, const Color(0xFF43E4BD)]
+                      ? [CyberColors.emerald, CyberColors.cyan]
                       : [CyberColors.amber, const Color(0xFFD97706)],
                   glow: paused ? CyberColors.emerald : CyberColors.amber,
                   onTap: busy ? null : onTogglePause,
@@ -60,9 +75,9 @@ class RejoinerTab extends StatelessWidget {
               const SizedBox(width: 10),
               Expanded(
                 child: _buildActionButton(
-                  label: 'Stop',
+                  label: 'STOP REJOINER',
                   icon: Icons.stop_circle_rounded,
-                  colors: [const Color(0xFFFB7185), const Color(0xFFF97373)],
+                  colors: [CyberColors.crimson, const Color(0xFFB91C1C)],
                   glow: CyberColors.crimson,
                   onTap: busy ? null : onToggleRejoiner,
                 ),
@@ -71,15 +86,23 @@ class RejoinerTab extends StatelessWidget {
           ),
         ],
         const SizedBox(height: 18),
-        if (clones.isNotEmpty) ...[
-          const Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
+        if (!running) ...[
+          Row(
             children: [
-              Text('Accounts', style: TextStyle(color: CyberColors.textPrimary,
-                  fontSize: 17, fontWeight: FontWeight.w800)),
-              Text('Tap a card for details', style: TextStyle(color: CyberColors.textSecondary, fontSize: 12)),
+              const Text(
+                'ACCOUNTS',
+                style: TextStyle(
+                  color: CyberColors.textSecondary,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.2,
+                ),
+              ),
+              const SizedBox(width: 8),
+              CyberTag(
+                text: '$onlineCount/${clones.length} ONLINE',
+                color: CyberColors.cyan,
+              ),
             ],
           ),
           const SizedBox(height: 10),
@@ -104,78 +127,14 @@ class RejoinerTab extends StatelessWidget {
     );
   }
 
-  Widget _overview(int online) {
-    final total = status.clones.length;
-    final color = !status.running ? CyberColors.violet
-        : status.paused ? CyberColors.amber : CyberColors.emerald;
-    final phase = !status.running ? 'OFF' : status.paused ? 'PAUSED' : 'LIVE';
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withValues(alpha: 0.38)),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color.alphaBlend(color.withValues(alpha: 0.16), CyberColors.surface),
-            CyberColors.surface],
-        ),
-      ),
-      padding: const EdgeInsets.all(18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.radar_rounded, color: color),
-              const SizedBox(width: 8),
-              const Expanded(child: Text('REJOINER CONSOLE',
-                  style: TextStyle(color: CyberColors.textPrimary, fontSize: 12,
-                      fontWeight: FontWeight.w800, letterSpacing: 1))),
-              CyberTag(text: phase, color: color),
-            ],
-          ),
-          const SizedBox(height: 18),
-          Wrap(
-            spacing: 12,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text('$online/$total ONLINE', style: TextStyle(color: color,
-                  fontSize: 21, fontWeight: FontWeight.w900)),
-              if (status.running)
-                Text('${status.totalRelaunches} relaunches',
-                    style: const TextStyle(color: CyberColors.textSecondary, fontSize: 13)),
-            ],
-          ),
-          const SizedBox(height: 10),
-          LinearProgressIndicator(
-            value: total == 0 ? 0 : online / total,
-            color: color,
-            backgroundColor: CyberColors.border,
-            borderRadius: BorderRadius.circular(5),
-            minHeight: 6,
-            semanticsLabel: 'Online accounts',
-          ),
-          if (total > 0) ...[
-            const SizedBox(height: 12),
-            Text(!status.running ? 'Start with your saved game and script settings.'
-                : status.paused ? 'Resume to continue checking accounts.'
-                : 'Monitoring accounts for disconnects.',
-                style: const TextStyle(color: CyberColors.textSecondary, fontSize: 13)),
-          ],
-        ],
-      ),
-    );
-  }
-
   Widget _buildStartHeroButton() {
     return _buildActionButton(
-      label: 'Start Rejoiner',
+      label: 'START REJOINER',
       icon: Icons.play_arrow_rounded,
-      colors: [CyberColors.emerald, const Color(0xFF43E4BD)],
+      colors: [CyberColors.emerald, CyberColors.cyan],
       glow: CyberColors.emerald,
-      verticalPad: 16,
-      fontSize: 17,
+      verticalPad: 24,
+      fontSize: 19,
       onTap: busy ? null : onToggleRejoiner,
     );
   }
@@ -258,9 +217,9 @@ class RejoinerTab extends StatelessWidget {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Expanded(child: _accountCard(left)),
+                Expanded(child: _buildVerticalAccountCard(left)),
                 const SizedBox(width: 12),
-                Expanded(child: right != null ? _accountCard(right) : const SizedBox.shrink()),
+                Expanded(child: right != null ? _buildVerticalAccountCard(right) : const SizedBox.shrink()),
               ],
             ),
           ),
@@ -270,65 +229,6 @@ class RejoinerTab extends StatelessWidget {
     return Column(children: rows);
   }
 
-  void _showDetails(BuildContext context, RejoinerCloneStatus c) {
-    final metrics = {
-      'Game': c.targetGame.isEmpty ? 'Unspecified' : c.targetGame,
-      'Ping': c.pingMs > 0 ? '${c.pingMs} ms' : 'Unavailable',
-      'Memory': c.ramMb > 0 ? '${c.ramMb} MB' : 'Unavailable',
-      'Relaunches': '${c.relaunchCount}',
-      'Package': c.pkg,
-    };
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      backgroundColor: CyberColors.surface,
-      builder: (context) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.fromLTRB(22, 0, 22, 20),
-          children: [
-            Row(children: [
-              Expanded(child: Text(c.username.isEmpty ? c.label : '@${c.username}',
-                  style: const TextStyle(color: CyberColors.textPrimary, fontSize: 18,
-                      fontWeight: FontWeight.w800))),
-              IconButton(tooltip: 'Close', icon: const Icon(Icons.close_rounded),
-                  onPressed: () => Navigator.pop(context)),
-            ]),
-            Text(c.state, style: const TextStyle(color: CyberColors.violet,
-                fontWeight: FontWeight.w800)),
-            const SizedBox(height: 6),
-            Text(c.detail, style: const TextStyle(color: CyberColors.textPrimary, height: 1.4)),
-            const Divider(height: 28, color: CyberColors.border),
-            for (final entry in metrics.entries)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(entry.key, style: const TextStyle(color: CyberColors.textSecondary)),
-                    const SizedBox(width: 16),
-                    Expanded(child: Text(entry.value, textAlign: TextAlign.end,
-                        style: const TextStyle(color: CyberColors.textPrimary, fontWeight: FontWeight.w700))),
-                  ],
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _accountCard(RejoinerCloneStatus c) => Builder(
-    builder: (context) => Semantics(
-      button: true,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(18),
-        onTap: () => _showDetails(context, c),
-        child: _buildVerticalAccountCard(c),
-      ),
-    ),
-  );
-
   Widget _buildVerticalAccountCard(RejoinerCloneStatus c) {
     final paletteColor = CyberColors.slotPalette[(c.slotNumber - 1).clamp(0, CyberColors.slotPalette.length - 1)];
     final Color stateColor;
@@ -337,7 +237,7 @@ class RejoinerTab extends StatelessWidget {
         stateColor = CyberColors.emerald;
         break;
       case 'STARTING':
-        stateColor = CyberColors.violet;
+        stateColor = CyberColors.cyan;
         break;
       case 'PAUSED':
       case 'BACKGROUND':
@@ -360,15 +260,16 @@ class RejoinerTab extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color.alphaBlend(stateColor.withValues(alpha: 0.11), CyberColors.surface),
-            CyberColors.surface],
-        ),
+        color: CyberColors.surface,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: stateColor.withValues(alpha: 0.48),
+          color: (c.state == 'LOGGED OUT' || c.state == 'CRASHED' || c.state == 'DISCONNECTED')
+              ? CyberColors.crimson.withValues(alpha: 0.7)
+              : (c.state == 'RUNNING'
+                  ? CyberColors.emerald.withValues(alpha: 0.55)
+                  : (c.state == 'PAUSED' || c.state == 'BACKGROUND' || c.state == 'LOBBY' || c.state == 'KEY NEEDED' || c.state == 'FROZEN'
+                      ? CyberColors.amber.withValues(alpha: 0.6)
+                      : CyberColors.border)),
           width: 1.2,
         ),
       ),
@@ -443,12 +344,12 @@ class RejoinerTab extends StatelessWidget {
           const SizedBox(height: 6),
           Text(
             c.detail,
-            maxLines: 2,
+            maxLines: 1,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
             style: TextStyle(
-              color: CyberColors.textSecondary,
-              fontSize: 12,
+              color: stateColor,
+              fontSize: 11,
               fontWeight: FontWeight.w600,
             ),
           ),

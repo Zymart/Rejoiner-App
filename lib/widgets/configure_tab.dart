@@ -60,7 +60,6 @@ class _ConfigureTabState extends State<ConfigureTab> {
         oldWidget.initialConfig.gameMode != widget.initialConfig.gameMode ||
         oldWidget.initialConfig.scriptMode != widget.initialConfig.scriptMode ||
         oldWidget.initialConfig.perCloneScripts != widget.initialConfig.perCloneScripts ||
-        oldWidget.initialConfig.scriptKey != widget.initialConfig.scriptKey ||
         oldWidget.initialConfig.selectedScript != widget.initialConfig.selectedScript ||
         oldWidget.initialConfig.scriptAutoExecute != widget.initialConfig.scriptAutoExecute) {
       _cfg = widget.initialConfig;
@@ -108,16 +107,16 @@ class _ConfigureTabState extends State<ConfigureTab> {
 
   String _setupSummaryText() {
     final gamePart = _cfg.gameMode == 'different'
-        ? 'Individual games'
+        ? 'Per-clone games (${widget.clones.length})'
         : (_cfg.targetGameName.isNotEmpty
             ? _cfg.targetGameName
             : (_cfg.targetPlaceId.isNotEmpty ? 'Place ${_cfg.targetPlaceId}' : 'Pick game'));
     final scriptPart = _cfg.scriptMode == 'different'
-        ? 'Scripts by clone'
+        ? ' • Per-clone scripts (${widget.clones.length})'
         : (_cfg.selectedScript == 'none'
-            ? 'No script'
-            : '${_cfg.selectedScript.toUpperCase()} · ${_cfg.scriptAutoExecute ? "AutoExecute" : "Manual"}');
-    return '$gamePart\n$scriptPart';
+            ? ''
+            : ' • ${_cfg.selectedScript.toUpperCase()}${_cfg.scriptAutoExecute ? " (AutoExec)" : ""}');
+    return '$gamePart$scriptPart';
   }
 
   @override
@@ -131,7 +130,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
             gradient: const LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: [const Color(0xFF48E3B0), const Color(0xFF62C7FA)],
+              colors: [CyberColors.emerald, CyberColors.cyan],
             ),
             boxShadow: [
               BoxShadow(
@@ -156,7 +155,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
                         color: CyberColors.bg.withValues(alpha: 0.16),
                         borderRadius: BorderRadius.circular(12),
                       ),
-                      child: const Icon(Icons.tune_rounded, color: CyberColors.bg, size: 24),
+                      child: const Icon(Icons.terminal_rounded, color: CyberColors.bg, size: 24),
                     ),
                     const SizedBox(width: 14),
                     Expanded(
@@ -164,7 +163,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Text(
-                            'Games & scripts',
+                            'SETUP REJOINER',
                             style: TextStyle(
                               color: CyberColors.bg,
                               fontSize: 16,
@@ -175,7 +174,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
                           const SizedBox(height: 2),
                           Text(
                             _setupSummaryText(),
-                            maxLines: 3,
+                            maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: CyberColors.bg.withValues(alpha: 0.85),
@@ -196,18 +195,18 @@ class _ConfigureTabState extends State<ConfigureTab> {
         const SizedBox(height: 16),
         _sectionCard(
           icon: Icons.shield_rounded,
-          title: 'Recovery & timing',
+          title: 'REJOINER PROTECTION & TIMING',
           accent: CyberColors.emerald,
           children: [
             _switchTile(
-              title: 'Restart crashed clones',
-              subtitle: 'Other clones keep running.',
+              title: 'Auto-Relaunch Crashed Clones',
+              subtitle: 'Rejoins only closed/crashed clones without touching healthy ones',
               value: _cfg.autoRelaunchCrashed,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(autoRelaunchCrashed: v)),
             ),
             _switchTile(
-              title: 'Restart frozen clones',
-              subtitle: 'Restarts a clone after three consecutive CPU stalls.',
+              title: 'Anti-Freeze CPU Guard',
+              subtitle: 'Kills & relaunches a clone if its CPU stalls 3 checks in a row',
               value: _cfg.antiFreezeEnabled,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(antiFreezeEnabled: v)),
             ),
@@ -225,7 +224,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
             ),
             const Divider(color: CyberColors.border, height: 22),
             _sliderTile(
-              label: 'Delay between launches',
+              label: 'Launch Stagger Delay (Anti-Lag)',
               valueLabel: '${_cfg.staggerDelaySec}s',
               value: _cfg.staggerDelaySec.toDouble(),
               min: 5,
@@ -234,7 +233,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(staggerDelaySec: v.round())),
             ),
             _sliderTile(
-              label: 'Wait before first check',
+              label: 'Startup Load Grace Period',
               valueLabel: '${_cfg.startupGraceSec}s',
               value: _cfg.startupGraceSec.toDouble(),
               min: 45,
@@ -243,7 +242,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(startupGraceSec: v.round())),
             ),
             _sliderTile(
-              label: 'Time between checks',
+              label: 'Monitor Check Interval',
               valueLabel: '${_cfg.checkIntervalSec}s',
               value: _cfg.checkIntervalSec.toDouble(),
               min: 10,
@@ -256,7 +255,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
         const SizedBox(height: 14),
         _sectionCard(
           icon: Icons.tune_rounded,
-          title: 'Performance & windows',
+          title: 'PERFORMANCE & WINDOW LAYOUT',
           accent: CyberColors.violet,
           children: [
             _switchTile(
@@ -313,7 +312,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
         const SizedBox(height: 14),
         _sectionCard(
           icon: Icons.webhook_rounded,
-          title: 'Discord alerts',
+          title: 'DISCORD WEBHOOK ALERTS',
           accent: CyberColors.magenta,
           children: [
             _switchTile(
