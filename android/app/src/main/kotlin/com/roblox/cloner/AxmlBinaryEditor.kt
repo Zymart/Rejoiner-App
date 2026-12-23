@@ -178,18 +178,7 @@ object AxmlBinaryEditor {
                             // Ensure extractNativeLibs isn't breaking page-aligned installs
                             patchedEvents.add(ev)
                         }
-                        "activity" -> {
-                            if (cfg.headlessMode) {
-                                // Prevent Roblox portrait login screen from pillarboxing into a tiny box inside 16:9 Live VirtualDisplay
-                                val orientAttr = ev.attrs.firstOrNull { it.name == "screenOrientation" && it.ns == ANDROID_NS }
-                                if (orientAttr != null && orientAttr.valueType == TYPE_INT_DEC &&
-                                    orientAttr.intData in setOf(1, 7, 9, 12)
-                                ) {
-                                    orientAttr.intData = 6 // sensorLandscape
-                                }
-                            }
-                            patchedEvents.add(ev)
-                        }
+                        "activity" -> patchedEvents.add(ev) // Preserve the game’s orientation policy.
                         "category" -> {
                             val nameAttr = ev.attrs.firstOrNull { it.name == "name" && it.ns == ANDROID_NS }
                             val rawName = nameAttr?.strData ?: nameAttr?.rawValue ?: ""
