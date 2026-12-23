@@ -463,7 +463,9 @@ object RobloxInspector {
         val density: Float,
         val densityDpi: Int,
         val statusBarH: Int,
-        val navBarH: Int
+        val navBarH: Int,
+        val insetLeft: Int = 0,
+        val insetRight: Int = 0
     )
 
     fun getRealScreenMetrics(ctx: Context): ScreenMetrics {
@@ -503,6 +505,19 @@ object RobloxInspector {
             if (id > 0) ctx.resources.getDimensionPixelSize(id) else (48f * density).roundToInt()
         }.getOrDefault((48f * density).roundToInt()).coerceIn(0, liveH / 5)
 
+        if (Build.VERSION.SDK_INT >= 30) {
+            val metrics = runCatching {
+                val wm = ctx.getSystemService(android.view.WindowManager::class.java) ?: return@runCatching null
+                val display = wm.maximumWindowMetrics
+                if (display.bounds.width() != liveW || display.bounds.height() != liveH) return@runCatching null
+                val bars = display.windowInsets.getInsetsIgnoringVisibility(
+                    android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout()
+                )
+                ScreenMetrics(liveW, liveH, density, dm.densityDpi, bars.top.coerceIn(0, liveH / 6),
+                    bars.bottom.coerceIn(0, liveH / 5), bars.left.coerceIn(0, liveW / 8), bars.right.coerceIn(0, liveW / 8))
+            }.getOrNull()
+            if (metrics != null) return metrics
+        }
         return ScreenMetrics(liveW, liveH, density, dm.densityDpi, statusBarH, navBarH)
     }
 
@@ -512,18 +527,20 @@ object RobloxInspector {
         val top = m.statusBarH + margin
         val bottom = m.height - m.navBarH - max(4, (6f * density).roundToInt())
         val tile = if (columns > 0) {
-            CloneGrid.arrange(margin, top, m.width - margin, bottom, density, slotIndex, totalSlots, columns)
+            CloneGrid.arrange(m.insetLeft + margin, top, m.width - m.insetRight - margin, bottom, density, slotIndex, totalSlots, columns)
         } else {
-            CloneGrid.tile(m.height >= m.width, margin, top, m.width - margin, bottom, density, slotIndex, totalSlots)
+            CloneGrid.tile(m.height >= m.width, m.insetLeft + margin, top, m.width - m.insetRight - margin, bottom, density, slotIndex, totalSlots)
         }
         return Rect(tile.left, tile.top, tile.right, tile.bottom)
     }
 
-    fun writeCloneFloatingBounds(pkg: String, r: Rect, screenW: Int = 0, screenH: Int = 0) {
+    fun writeCloneFloatingBounds(pkg: String, r: Rect, screenW: Int, screenH: Int, index: Int, count: Int) {
         if (!isRootAvailable()) return
         val prefFile = "/data/data/$pkg/shared_prefs/${pkg}_preferences.xml"
         val sizeLines = if (screenW > 0 && screenH > 0) {
             """
+              printf '    <int name="relife_tile_index" value="$index" />\n'
+              printf '    <int name="relife_tile_count" value="$count" />\n'
               printf '    <int name="app_cloner_window_screen_w" value="$screenW" />\n'
               printf '    <int name="app_cloner_window_screen_h" value="$screenH" />\n'
             """.trimIndent()
@@ -535,7 +552,7 @@ object RobloxInspector {
             {
               printf '<?xml version="1.0" encoding="utf-8" standalone="yes" ?>\n<map>\n'
               if [ -f "${'$'}pref" ]; then
-                grep -vE '<\?xml|<map|</map>|name="(app_cloner_(current|original)_window|free_form_window)_(left|top|right|bottom)"|name="app_cloner_window_screen_(w|h)"' "${'$'}pref" 2>/dev/null
+                grep -vE '<\?xml|<map|</map>|name="(app_cloner_(current|original)_window|free_form_window)_(left|top|right|bottom)"|name="app_cloner_window_screen_(w|h)"|name="relife_tile_(index|count)"' "${'$'}pref" 2>/dev/null
               fi
               printf '    <int name="app_cloner_current_window_left" value="${r.left}" />\n'
               printf '    <int name="app_cloner_current_window_top" value="${r.top}" />\n'
@@ -581,7 +598,7 @@ $sizeLines
             val rect = computeSlotBounds(m, idx, total, columns)
             if (isRootAvailable()) {
                 execRoot("am force-stop '$pkg' >/dev/null 2>&1")
-                writeCloneFloatingBounds(pkg, rect, m.width, m.height)
+                writeCloneFloatingBounds(pkg, rect, m.width, m.height, idx, sorted.size)
                 execRoot("appops set '$pkg' SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1")
                 launchPackage(ctx, pkg)
                 applied++

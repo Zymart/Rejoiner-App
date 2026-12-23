@@ -196,18 +196,7 @@ object AxmlBinaryEditor {
                             // Ensure extractNativeLibs isn't breaking page-aligned installs
                             patchedEvents.add(ev)
                         }
-                        "activity" -> {
-                            if (cfg.floatingEnabled) {
-                                // Floating games inherit the host rotation. Their own surface is landscape.
-                                val orientAttr = ev.attrs.firstOrNull { it.name == "screenOrientation" && it.ns == ANDROID_NS }
-                                if (orientAttr != null && orientAttr.valueType == TYPE_INT_DEC &&
-                                    orientAttr.intData in setOf(0, 1, 2, 6, 7, 8, 9, 11, 12)
-                                ) {
-                                    orientAttr.intData = 3 // SCREEN_ORIENTATION_BEHIND
-                                }
-                            }
-                            patchedEvents.add(ev)
-                        }
+                        "activity" -> patchedEvents.add(ev) // Preserve the game’s orientation policy.
                         "activity-alias" -> {
                             setOrReplaceStrAttr(ev, "label", 0x01010001, cfg.newLabel)
                             patchedEvents.add(ev)

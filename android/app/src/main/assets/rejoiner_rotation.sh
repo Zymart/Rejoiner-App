@@ -31,7 +31,3 @@ rotation_policy() {
         settings put system accelerometer_rotation 1
     fi
 }
-
-lock_portrait() {
-    rotation_policy "$1" 0 0 enabled true
-}

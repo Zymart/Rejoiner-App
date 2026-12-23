@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Test portrait rotation commands
+      - name: Test native orientation and legacy settings restore
         run: bash test/rejoiner_rotation_test.sh
 
       - name: Test clone storage

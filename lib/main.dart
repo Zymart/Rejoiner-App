@@ -1141,7 +1141,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
                       final pkgs = _clones.map((c) => c.pkg).toList();
                       final count = await ClonerBridge.applyGridPreset(pkgs, preset);
                       _snack(preset == 'Stack'
-                          ? 'Stacked $count landscape windows.'
+                          ? 'Stacked $count windows.'
                           : 'Arranged $count clone(s) into $preset grid!');
                     },
                     onGrantPermissions: () async {

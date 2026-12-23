@@ -43,7 +43,7 @@ object RejoinerOverlayController {
         }
     }
 
-    // Startup can change both rotation and density after the initial controls were added.
+    // Reposition the controls when Android changes the display geometry.
     fun refreshGeometry(ctx: Context) {
         mainHandler.post {
             if (!RejoinerEngine.isRunning() || !canDraw(ctx)) return@post
@@ -55,7 +55,7 @@ object RejoinerOverlayController {
 
     private fun movePill(view: View, params: WindowManager.LayoutParams, x: Int, y: Int) {
         val screen = RobloxInspector.getRealScreenMetrics(view.context)
-        params.x = x.coerceIn(0, maxOf(0, screen.width - view.width))
+        params.x = x.coerceIn(screen.insetLeft, maxOf(screen.insetLeft, screen.width - screen.insetRight - view.width))
         params.y = y.coerceIn(screen.statusBarH, maxOf(screen.statusBarH, screen.height - screen.navBarH - view.height))
     }
 
@@ -175,7 +175,7 @@ object RejoinerOverlayController {
             val estW = dp(118f)
             val estH = dp(60f)
             // Keep the center of the game stack clear.
-            x = (m.width - estW - dp(8f)).coerceAtLeast(0)
+            x = (m.width - m.insetRight - estW - dp(8f)).coerceAtLeast(m.insetLeft)
             y = (m.height - m.navBarH - estH - dp(8f)).coerceAtLeast(m.statusBarH)
         }
 

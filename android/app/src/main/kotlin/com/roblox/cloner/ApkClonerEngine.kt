@@ -323,7 +323,7 @@ object ApkClonerEngine {
                         if (req.floatingEnabled) {
                             val m = RobloxInspector.getRealScreenMetrics(ctx)
                             val tileBounds = RobloxInspector.computeSlotBounds(m, req.tileIndex, req.tileTotal)
-                            RobloxInspector.writeCloneFloatingBounds(req.targetPkg, tileBounds, m.width, m.height)
+                            RobloxInspector.writeCloneFloatingBounds(req.targetPkg, tileBounds, m.width, m.height, req.tileIndex, req.tileTotal)
                         }
                         // Give PackageManager a brief moment to settle before a back-to-back clone install
                         outApkFile.delete()

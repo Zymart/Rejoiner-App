@@ -9,8 +9,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
-import android.hardware.display.DisplayManager
-import android.view.Display
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -52,22 +50,6 @@ class RejoinerService : Service() {
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
-
-    // A portrait-locked activity can be letterboxed and miss the physical rotation.
-    private val displayListener = object : DisplayManager.DisplayListener {
-        override fun onDisplayAdded(displayId: Int) = Unit
-        override fun onDisplayRemoved(displayId: Int) = Unit
-        override fun onDisplayChanged(displayId: Int) {
-            if (displayId == Display.DEFAULT_DISPLAY) {
-                RejoinerEngine.onLandscapeDetected(this@RejoinerService)
-            }
-        }
-    }
-
-    override fun onCreate() {
-        super.onCreate()
-        getSystemService(DisplayManager::class.java)?.registerDisplayListener(displayListener, null)
-    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -124,9 +106,7 @@ class RejoinerService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-            RejoinerEngine.onLandscapeDetected(this)
-        }
+        RejoinerOverlayController.refreshGeometry(applicationContext)
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -138,7 +118,6 @@ class RejoinerService : Service() {
     }
 
     override fun onDestroy() {
-        getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(displayListener)
         // Keep persisted running/paused state intact when Android updates or restarts the service
         RejoinerEngine.stop(this, clearSavedState = false)
         releaseWakeLock()

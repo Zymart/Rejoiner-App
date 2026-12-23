@@ -218,7 +218,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
             ),
             _switchTile(
               title: 'Pre-Tile Windows on Launch',
-              subtitle: 'Stacks landscape game windows from top to bottom',
+              subtitle: 'Fits each window to the current portrait or landscape layout',
               value: _cfg.autoTileOnLaunch,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(autoTileOnLaunch: v)),
             ),

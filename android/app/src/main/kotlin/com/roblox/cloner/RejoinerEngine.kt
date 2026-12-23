@@ -463,47 +463,21 @@ object RejoinerEngine {
         return true
     }
 
-    private val rotationLock = Any()
-
-    private fun inPortrait(ctx: Context): Boolean {
-        val display = RobloxInspector.getRealScreenMetrics(ctx)
-        return display.height >= display.width
-    }
-
     private fun rotationScript(ctx: Context): String =
         ctx.assets.open("rejoiner_rotation.sh").bufferedReader().use { it.readText() }
             .replace("\r\n", "\n") + "\n"
 
-    private fun portraitCommand(ctx: Context) = rotationScript(ctx) + "lock_portrait ${Build.VERSION.SDK_INT}"
-
-    private fun waitForPortrait(ctx: Context): Boolean {
-        repeat(16) {
-            if (!running.get()) return false
-            if (inPortrait(ctx)) return true
-            Thread.sleep(100L)
-        }
-        return inPortrait(ctx)
-    }
-
-    private fun preparePortraitDisplay(ctx: Context, applyAnimZero: Boolean): Unit = synchronized(rotationLock) {
-        if (!running.get()) return@synchronized
+    private fun prepareDisplay(ctx: Context, applyAnimZero: Boolean) {
+        if (!running.get()) return
         val pathPrefix = "export PATH=/system/bin:/system/xbin:/vendor/bin:/product/bin:/sbin:\$PATH; "
         val out = RobloxInspector.execRoot(
             pathPrefix +
-                "wm size 2>/dev/null; echo '---'; wm density 2>/dev/null; echo '---'; " +
-                "settings get system user_rotation 2>/dev/null; echo '---'; " +
-                "settings get system accelerometer_rotation 2>/dev/null; echo '---'; " +
-                "wm fixed-to-user-rotation 2>/dev/null; echo '---'; wm get-ignore-orientation-request 2>/dev/null",
+                "wm size 2>/dev/null; echo '---'; wm density 2>/dev/null",
             timeoutSec = 15L
         )
         val parts = out.split("---")
         val sizeText = parts.getOrNull(0).orEmpty()
         val densityText = parts.getOrNull(1).orEmpty()
-        val curRot = parts.getOrNull(2)?.trim()?.toIntOrNull()
-            ?: Settings.System.getInt(ctx.contentResolver, Settings.System.USER_ROTATION, 0)
-        val curAccel = parts.getOrNull(3)?.trim()?.toIntOrNull()
-            ?: Settings.System.getInt(ctx.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1)
-
         // Prefer Override size/density if present, else Physical, else Android DisplayMetrics fallback
         val sizeMatch = Regex("""Override size:\s*(\d+)x(\d+)""").find(sizeText)
             ?: Regex("""Physical size:\s*(\d+)x(\d+)""").find(sizeText)
@@ -526,14 +500,6 @@ object RejoinerEngine {
             ?: dm.densityDpi
 
         val cmds = mutableListOf<String>()
-        val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        if (!prefs.contains("original_rotation") && curRot in 0..3 && curAccel in 0..1) {
-            val fixed = parts.getOrNull(4)?.trim()
-                ?.takeIf { it in setOf("enabled", "disabled", "default", "enabled_if_no_auto_rotation") } ?: "default"
-            val ignored = parts.getOrNull(5)?.contains("ignoreOrientationRequest true") == true
-            prefs.edit().putInt("original_rotation", curRot).putInt("original_accel", curAccel)
-                .putString("original_fixed", fixed).putBoolean("original_ignore", ignored).commit()
-        }
         // Keep Developer Options "Smallest width" = 720dp (e.g. 720x1280 -> 160dpi, 1080x1920 -> 240dpi)
         if (w > 0 && h > 0 && currentDpi > 0) {
             val shortSide = minOf(w, h)
@@ -553,15 +519,14 @@ object RejoinerEngine {
             cmds.add("settings put global animator_duration_scale 0 >/dev/null 2>&1 || true")
         }
 
-        if (running.get()) {
-            // Apply the lock after density changes and keep it through game joins.
-            cmds.add(portraitCommand(ctx))
+        if (running.get() && cmds.isNotEmpty()) {
             RobloxInspector.execRoot(pathPrefix + cmds.joinToString("; "), timeoutSec = 15L)
-            waitForPortrait(ctx)
         }
     }
 
-    private fun restoreRotation(ctx: Context) {
+    // An upgrade can interrupt an older session before it releases the device lock.
+    // New sessions never save or enforce rotation settings.
+    private fun restoreLegacyRotation(ctx: Context) {
         val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         if (!prefs.contains("original_rotation")) return
         val rotation = prefs.getInt("original_rotation", -1)
@@ -619,13 +584,6 @@ object RejoinerEngine {
         }
         val appCtx = ctx.applicationContext
         RejoinerOverlayController.hide()
-        if (RobloxInspector.isRootAvailable()) {
-            Thread {
-                synchronized(rotationLock) {
-                    if (!running.get()) restoreRotation(appCtx)
-                }
-            }.apply { isDaemon = true; start() }
-        }
         if (clearSavedState) {
             persistRuntimeState(appCtx)
             val cfg = loadConfig(appCtx)
@@ -650,38 +608,15 @@ object RejoinerEngine {
         )
     }
 
-    private val correctingRotation = AtomicBoolean(false)
-
-    // Joining a game may rotate the display while the regular monitor is busy
-    // launching other clones. Never tie orientation recovery to that queue.
-    fun onLandscapeDetected(ctx: Context) {
-        if (!running.get() || pendingDisplaySetup.get() || inPortrait(ctx)) return
-        if (!correctingRotation.compareAndSet(false, true)) return
-        val app = ctx.applicationContext
-        Thread {
-            try {
-                synchronized(rotationLock) {
-                    if (!running.get() || inPortrait(app) || !RobloxInspector.isRootAvailable()) return@synchronized
-                    RobloxInspector.execRoot(portraitCommand(app), timeoutSec = 6L)
-                    if (waitForPortrait(app)) RejoinerOverlayController.refreshGeometry(app)
-                }
-            } catch (e: Exception) {
-                android.util.Log.w("Rejoiner", "Portrait recovery failed. Will retry during monitoring.", e)
-            } finally {
-                correctingRotation.set(false)
-            }
-        }.apply { name = "RejoinerPortrait"; isDaemon = true; start() }
-    }
-
     private fun monitorTick(ctx: Context) {
         val cfg = loadConfig(ctx)
         val root = RobloxInspector.isRootAvailable()
         if (root && pendingDisplaySetup.getAndSet(false)) {
-            runCatching { preparePortraitDisplay(ctx, cfg.fpsOptimization) }
+            runCatching { restoreLegacyRotation(ctx) }
+            runCatching { prepareDisplay(ctx, cfg.fpsOptimization) }
             if (!running.get()) return
             RejoinerOverlayController.refreshGeometry(ctx)
         }
-        if (root && !inPortrait(ctx)) onLandscapeDetected(ctx)
         if (pendingHeartbeatSetup.getAndSet(false)) {
             runCatching { DeltaHeartbeatManager.ensureScriptInstalled(ctx) }
         }
@@ -1128,13 +1063,10 @@ object RejoinerEngine {
         reason: String
     ) {
         val now = System.currentTimeMillis()
-        val live = RobloxInspector.getRealScreenMetrics(ctx)
-        if (live.width > live.height) onLandscapeDetected(ctx)
         if (cfg.autoTileOnLaunch && RobloxInspector.isRootAvailable()) {
-            // Keep the next slot in the portrait grid during a transient rotation.
-            val m = if (live.width > live.height) live.copy(width = live.height, height = live.width) else live
+            val m = RobloxInspector.getRealScreenMetrics(ctx)
             val rect = RobloxInspector.computeSlotBounds(m, idx, total)
-            RobloxInspector.writeCloneFloatingBounds(pkg, rect, m.width, m.height)
+            RobloxInspector.writeCloneFloatingBounds(pkg, rect, m.width, m.height, idx, total)
         }
         val ok = launchWithTarget(ctx, pkg, cfg)
         st.lastLaunchMs = now

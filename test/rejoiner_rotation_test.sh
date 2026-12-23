@@ -30,19 +30,21 @@ cmd() { [[ "$1" == window ]] && window_command "${@:2}"; }
 
 for api in 29 30 31 34; do
     for frontend in wm cmd; do
-        selected=1 automatic=1 pinned=default ignored=false angle=1 lock_mode=free
-        lock_portrait "$api"
-        [[ "$selected:$automatic:$pinned:$angle:$lock_mode" == '0:0:enabled:0:lock' ]]
-        if [[ "$api" -gt 30 ]]; then [[ "$ignored" == true ]]; fi
-
-        # A late game request must not release the lock. Also exercise reapplication.
-        if [[ "$pinned" != enabled && "$ignored" != true ]]; then angle=1; fi
-        [[ "$angle" == 0 ]]
-        angle=1 pinned=disabled ignored=false
-        lock_portrait "$api"
-        [[ "$angle:$pinned" == '0:enabled' ]]
+        # Only interrupted upgrades have saved settings. Restore both user modes.
+        selected=0 automatic=0 pinned=enabled ignored=false angle=0 lock_mode=lock
         rotation_policy "$api" 3 1 default false
         [[ "$selected:$automatic:$pinned:$ignored:$lock_mode" == '3:1:default:false:free' ]]
+        rotation_policy "$api" 1 0 disabled false
+        [[ "$selected:$automatic:$pinned:$angle:$lock_mode" == '1:0:disabled:1:lock' ]]
     done
 done
-echo 'Portrait activation, recovery and restore commands passed.'
+
+host=android/app/src/main/kotlin/com/roblox/cloner
+runtime=android/clone-runtime/src/main/java/com/robloxcloner/runtime
+if grep -En 'screenOrientation|setRequestedOrientation|updateConfiguration\(|onLandscapeDetected|lock_portrait|putInt\("original_rotation"' \
+    android/app/src/main/AndroidManifest.xml "$host"/{AxmlBinaryEditor,RejoinerEngine,RejoinerService}.kt \
+    "$runtime"/FloatingWindowController.java android/app/src/main/assets/rejoiner_rotation.sh; then
+    echo 'Unexpected orientation override' >&2
+    exit 1
+fi
+echo 'Native orientation and legacy settings restore checks passed.'
