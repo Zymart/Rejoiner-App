@@ -579,7 +579,7 @@ class _DeltaLicenseDialogState extends State<_DeltaLicenseDialog> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text('Leave blank to repair missing files with your saved key. Enter a new key to save it on this device and replace the key in all clone caches.'),
+            const Text('Leave blank to fill missing files from matching clones or your saved key. Enter a new key to save it and replace all clone licenses.'),
             const SizedBox(height: 14),
             TextField(
               controller: _key,

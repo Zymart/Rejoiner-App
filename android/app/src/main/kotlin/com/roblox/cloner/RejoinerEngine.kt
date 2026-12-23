@@ -878,7 +878,7 @@ object RejoinerEngine {
                         hasConfiguredTarget &&
                         cpuAlive &&
                         DeltaHeartbeatManager.isScriptInstalled() &&
-                        pkg !in missingKeys
+                        pkg !in missingKeys && pkg !in storage.keyConflicts
                     if (canCheckLobby && !st.sawHeartbeatForLaunch) {
                         st.noGameStrikes++
                         st.state = "LOBBY"
@@ -914,7 +914,9 @@ object RejoinerEngine {
                 }
 
                 st.state = if (inGrace) "STARTING" else "RUNNING"
-                st.detail = if (pkg in storage.keyErrors) {
+                st.detail = if (pkg in storage.keyConflicts) {
+                    "Different Delta keys • check Configure"
+                } else if (pkg in storage.keyErrors) {
                     "Delta license write failed • retrying"
                 } else if (pkg in storage.scriptErrors) {
                     "AutoExecute write failed • retrying"

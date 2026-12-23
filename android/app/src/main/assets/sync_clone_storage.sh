@@ -61,54 +61,77 @@ create_license() {
     [ -s "$dst" ] && cmp "$keyfile" "$dst" >/dev/null 2>&1
 }
 
+# The host provides one group of installed, same-signer clones at a time.
+# Inspect the entire group first so a later slot can supply the first slot.
+# Only paths are held here. File contents never go into shell output.
+inspect_family() {
+    local inspect_only=1 license_only=1
+    while [ "$#" -ge 3 ]; do
+        sync_clone "$1" '' '' ''
+        shift 3
+    done
+}
+
+sync_family() {
+    local fallback="$1" source_file="" conflict=0
+    shift
+    if [ "${replace_all:-0}" != 1 ]; then
+        inspect_family "$@"
+    fi
+    if [ "$conflict" = 1 ]; then
+        source_file=""
+    elif [ -z "$source_file" ]; then
+        source_file="$fallback"
+    fi
+    while [ "$#" -ge 3 ]; do
+        sync_clone "$1" "$2" "$source_file" "$3"
+        shift 3
+    done
+}
+
 sync_cache() {
-    local cache="$1" tag="$2" dst="$1/license" size=0 seen=0
+    local cache="$1" tag="$2" dst="$1/license"
     [ -d "$cache" ] && [ ! -L "$cache" ] || return 0
+    if [ "${inspect_only:-0}" = 1 ]; then
+        [ -f "$dst" ] && [ ! -L "$dst" ] && [ -s "$dst" ] || return 0
+        if [ -z "$source_file" ]; then
+            source_file="$dst"
+        elif ! cmp "$source_file" "$dst" >/dev/null 2>&1; then
+            conflict=1
+        fi
+        return 0
+    fi
+
     echo "cache:$pkg"
     echo "cache_path:$pkg:$tag"
     if [ -L "$dst" ] || { [ -e "$dst" ] && [ ! -f "$dst" ]; }; then
         echo "key_error:$pkg"
         return 0
     fi
-    if [ -f "$dst" ]; then
-        size=$(stat -c %s "$dst" 2>/dev/null) || size=0
-    fi
-    # Older receipts omitted the final Cache component. A receipt alone
-    # cannot prove delivery after Delta removes or recreates its cache.
-    case "$receipts" in
-        *"|$tag|"*|*"|${tag%/*}|"*) seen=1 ;;
-    esac
-    if [ "${repair_only:-0}" = 1 ] && [ "$size" -gt 8 ]; then seen=1; fi
-    if [ -n "$keyfile" ]; then
-        # A repair without a new submission leaves Delta's own refreshed file intact.
-        if [ "$seen" = 1 ] && [ "$size" -gt 8 ]; then
-            echo "delivered:$pkg:$tag"
-        elif [ -s "$keyfile" ] && { replace_if_changed "$keyfile" "$dst" || create_license "$dst"; }; then
-            echo "delivered:$pkg:$tag"
-        else
-            echo "key_error:$pkg"
-            return 0
-        fi
-    elif [ "$size" -le 8 ]; then
+    # Only an explicit new submission can replace a nonempty license.
+    if [ "${replace_all:-0}" != 1 ] && [ -s "$dst" ]; then
+        echo "existing_file:$pkg:$tag"
+    elif [ "${conflict:-0}" = 1 ]; then
+        echo "key_conflict:$pkg"
+        echo "conflict_file:$pkg:$tag"
+        return 0
+    elif [ -z "$keyfile" ]; then
         echo "missing:$pkg"
         echo "missing_file:$pkg:$tag"
         return 0
-    fi
-    if [ "${license_only:-0}" = 1 ]; then
-        if [ -n "$keyfile" ] && [ -s "$dst" ] && cmp "$keyfile" "$dst" >/dev/null 2>&1; then
-            echo "verified_file:$pkg:$tag"
-        elif [ -s "$dst" ] && { [ -z "$keyfile" ] || [ "$seen" = 1 ]; }; then
-            echo "existing_file:$pkg:$tag"
-        else
-            echo "key_error:$pkg"
-            return 0
-        fi
+    elif [ -f "$keyfile" ] && [ ! -L "$keyfile" ] && [ -s "$keyfile" ] &&
+         { replace_if_changed "$keyfile" "$dst" || create_license "$dst"; }; then
+        echo "delivered:$pkg:$tag"
+        echo "verified_file:$pkg:$tag"
+    else
+        echo "key_error:$pkg"
+        return 0
     fi
     echo "licensed:$pkg"
 }
 
 sync_clone() {
-    local pkg="$1" loader="$2" keyfile="$3" receipts="$4" script_id="${5:-}"
+    local pkg="$1" loader="$2" keyfile="$3" script_id="${4:-}"
     local base="$data_root/$1/files" layout parent dir internal cache auto found=0
     [ -d "$base" ] && [ ! -L "$data_root/$pkg" ] && [ ! -L "$base" ] || return 0
     for layout in gloop gloop/gloop Delta .; do

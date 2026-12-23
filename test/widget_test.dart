@@ -16,7 +16,7 @@ void main() {
     const verified = 'Verified • com.roblox.clienw/files/gloop/external/Internals/Cache/license';
     messenger.setMockMethodCallHandler(channel, (call) async {
       requests.add(call);
-      return requests.length == 1 ? 'No Delta key saved in ReLife.' : verified;
+      return requests.length == 1 ? 'No matching license source. Enter a Delta key to fill missing files.' : verified;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     await tester.pumpWidget(MaterialApp(
@@ -37,7 +37,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Apply & verify'));
     await tester.pumpAndSettle();
-    expect(find.text('No Delta key saved in ReLife.'), findsOneWidget);
+    expect(find.text('No matching license source. Enter a Delta key to fill missing files.'), findsOneWidget);
     final field = find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField));
     expect(tester.widget<TextField>(field).obscureText, isTrue);
     await tester.enterText(field, ' fixture-key ');

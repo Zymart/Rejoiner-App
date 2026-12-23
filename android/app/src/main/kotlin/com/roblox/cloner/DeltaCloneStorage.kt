@@ -1,8 +1,8 @@
 package com.roblox.cloner
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.util.AtomicFile
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ScheduledFuture
@@ -14,6 +14,7 @@ object DeltaCloneStorage {
     data class Result(
         val warning: String = "",
         val missingKeys: Set<String> = emptySet(),
+        val keyConflicts: Set<String> = emptySet(),
         val keyErrors: Set<String> = emptySet(),
         val scriptErrors: Set<String> = emptySet(),
         val keyApplied: Boolean = false,
@@ -80,22 +81,21 @@ object DeltaCloneStorage {
             val state = try {
                 JSONObject(String(file.readFully(), Charsets.UTF_8))
             } catch (_: org.json.JSONException) {
-                // A corrupt delivery receipt must not prevent script updates.
+                // Corrupt saved state must not block discovery of existing files.
                 JSONObject()
             } catch (_: java.io.FileNotFoundException) {
                 JSONObject()
             }
             val submitted = dashboardKey.filterNot { it.isWhitespace() }
             if (submitted.length >= 4 && submitted != state.optString("key")) {
-                state.put("key", submitted).put("delivered", JSONArray())
+                state.put("key", submitted)
+                state.remove("delivered")
                 save(file, state)
             }
             if (!RobloxInspector.isRootAvailable()) return Result("Clone file sync requires root access.")
             val key = state.optString("key")
             val keyPath = if (key.isEmpty()) "" else stage(key)
-            val previous = state.optJSONArray("delivered") ?: JSONArray()
-            val delivered = (0 until previous.length()).map { previous.optString(it) }
-                .filter { receipt.matches(it) }.toSet()
+            val replaceAll = submitted.isNotEmpty() && submitted == key
 
             // Reload under the same lock so an older monitor tick cannot undo a more recent save.
             val cfg = RejoinerEngine.loadConfig(ctx)
@@ -105,26 +105,38 @@ object DeltaCloneStorage {
             val cmd = StringBuilder(ctx.assets.open("sync_clone_storage.sh").bufferedReader().use { it.readText() }
                 .replace("\r\n", "\n")).appendLine()
             cmd.appendLine("data_root=/storage/emulated/0/Android/data")
-            cmd.appendLine("repair_only=${if (licenseOnly && submitted.isBlank()) 1 else 0}")
+            cmd.appendLine("replace_all=${if (replaceAll) 1 else 0}")
             cmd.appendLine("license_only=${if (licenseOnly) 1 else 0}")
             cmd.appendLine("scan_legacy=${if (scanLegacy) 1 else 0}")
             if (scanLegacy) {
                 cmd.appendLine("rm -f '/storage/emulated/0/Delta/Autoexecute/relife_selected_script.lua' || echo legacy_failed")
             }
+            // Package names alone do not establish that two clones belong to the
+            // same installation family. Never transfer a file between signers.
+            val families = mutableListOf<MutableMap<String, String>>()
             for (clone in clones) {
                 val pkg = clone["pkg"] as? String ?: continue
                 if (!packageName.matches(pkg)) continue
-                if (licenseOnly && clone["isDelta"] != true && clone["isClonedByUs"] != true) continue
+                val eligible = clone["isDelta"] == true || clone["isClonedByUs"] == true
+                if (licenseOnly && !eligible) continue
                 val selection = if (cfg.scriptMode == "different") cfg.perCloneScripts[pkg] ?: shared else shared
                 val scriptId = selection.scriptId.lowercase()
                 val content = if (licenseOnly) null else buildScriptLua(scriptId, selection.autoExecute)
                 val loaderId = if (content == null) "" else scriptId
                 val src = if (content == null) "" else loaders.getOrPut(content) { stage(content) }
-                val cacheKey = if (clone["isDelta"] == true || clone["isClonedByUs"] == true) keyPath else ""
-                // A fresh submission also replaces a changed key at an existing path.
-                val sent = if (submitted.isNotEmpty() && submitted == key) "" else delivered
-                    .filter { it.startsWith("$pkg:") }.joinToString("|") { it.substringAfter(':') }
-                cmd.appendLine("sync_clone '$pkg' '$src' '$cacheKey' '|$sent|' '$loaderId'")
+                if (!eligible) {
+                    cmd.appendLine("sync_clone '$pkg' '$src' '' '$loaderId'")
+                    continue
+                }
+                val family = families.firstOrNull { group ->
+                    runCatching {
+                        ctx.packageManager.checkSignatures(group.keys.first(), pkg) == PackageManager.SIGNATURE_MATCH
+                    }.getOrDefault(false)
+                } ?: linkedMapOf<String, String>().also { families.add(it) }
+                family[pkg] = "'$pkg' '$src' '$loaderId'"
+            }
+            for (group in families) {
+                cmd.appendLine("sync_family '$keyPath' ${group.values.joinToString(" ")}")
             }
             cmd.appendLine("echo sync_done")
             val lines = RobloxInspector.execRoot(cmd.toString(), timeoutSec = 15L).lines().toSet()
@@ -133,10 +145,7 @@ object DeltaCloneStorage {
             fun values(prefix: String) = lines.filter { it.startsWith(prefix) }
                 .map { it.removePrefix(prefix) }.toSet()
             val confirmed = values("delivered:").filter { receipt.matches(it) }.toSet()
-            if (confirmed != delivered) {
-                state.put("delivered", JSONArray(confirmed))
-                save(file, state)
-            }
+            val keyConflicts = values("key_conflict:")
             val scriptErrors = values("script_error:")
             val keyErrors = values("key_error:")
             val errors = scriptErrors + keyErrors
@@ -146,12 +155,22 @@ object DeltaCloneStorage {
                 else -> ""
             }
             val report = if (!licenseOnly) "" else buildString {
-                append(if (key.isBlank()) "No Delta key saved in ReLife." else "Delta key saved on this device.")
-                if (clones.isEmpty()) append("\nNo installed clones found.")
                 val paths = values("cache_path:").filter { receipt.matches(it) }
                 val verified = values("verified_file:")
                 val existing = values("existing_file:")
                 val missing = values("missing_file:")
+                val conflicts = values("conflict_file:")
+                append(when {
+                    conflicts.isNotEmpty() -> "Different licenses found. Enter a key to replace them, or keep the current files."
+                    keyErrors.isNotEmpty() -> "Some files could not be written. Check the paths below."
+                    missing.isNotEmpty() -> "No matching license source. Enter a Delta key to fill missing files."
+                    verified.isNotEmpty() && replaceAll -> "Delta key saved. Verified ${verified.size} license file(s)."
+                    verified.isNotEmpty() -> "Filled and verified ${verified.size} missing license file(s)."
+                    existing.isNotEmpty() -> "All detected caches already have a license. No files changed."
+                    key.isNotEmpty() -> "Key saved. Waiting for clone cache folders."
+                    else -> "No clone cache folders detected."
+                })
+                if (clones.isEmpty()) append("\nNo installed clones found.")
                 for (clone in clones) {
                     val pkg = clone["pkg"] as? String ?: continue
                     val label = clone["label"]?.toString().orEmpty().ifBlank { pkg }
@@ -166,6 +185,7 @@ object DeltaCloneStorage {
                         val status = when (path) {
                             in verified -> "Verified"
                             in existing -> "Existing file kept"
+                            in conflicts -> "Different keys • skipped"
                             in missing -> "Key needed"
                             else -> "Write failed"
                         }
@@ -178,9 +198,10 @@ object DeltaCloneStorage {
                 warning = warning,
                 licenseReport = report,
                 missingKeys = values("missing:"),
+                keyConflicts = keyConflicts,
                 keyErrors = keyErrors,
                 scriptErrors = scriptErrors,
-                keyApplied = submitted.isNotEmpty() && submitted == key && confirmed.isNotEmpty() &&
+                keyApplied = replaceAll && confirmed.isNotEmpty() &&
                     keyErrors.isEmpty()
             )
         } catch (_: Exception) {
