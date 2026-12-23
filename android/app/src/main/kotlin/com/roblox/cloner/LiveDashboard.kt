@@ -27,13 +27,13 @@ object LiveDashboard {
     private const val LIVE_VERSION = 2
     private const val SERVICE = "com.robloxcloner.runtime.LiveSessionService"
     private const val PERMISSION = "com.roblox.cloner.permission.LIVE_SESSION"
-    // Landscape (in-game / deep-link join) vs Portrait (Login / Roblox Home fills phone edge-to-edge!)
+    // Landscape (720dp tablet scale: 576*160/128) vs Portrait (594dp zoomed-out clean scale: 576*160/155)
     private const val LAND_WIDTH = 1024
     private const val LAND_HEIGHT = 576
-    private const val LAND_DPI = 160
+    private const val LAND_DPI = 128
     private const val PORT_WIDTH = 576
     private const val PORT_HEIGHT = 1024
-    private const val PORT_DPI = 213
+    private const val PORT_DPI = 155
     private const val START = 1
     private const val TOUCH = 2
     private const val END = 3

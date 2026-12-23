@@ -532,7 +532,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
                           clone.pkg,
                           toPortrait ? 576 : 1024,
                           toPortrait ? 1024 : 576,
-                          toPortrait ? 213 : 160,
+                          toPortrait ? 155 : 128,
                         );
                       },
                       icon: Icon(
