@@ -508,16 +508,19 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
   Future<void> _refresh({bool runAutoPipeline = true, bool silent = false}) async {
     if (!silent) setState(() => _loading = true);
     try {
-      // Run license check + local readiness/clones/config/status in parallel with hard timeouts
-      // so a slow network or busy su call can NEVER trap the Refresh / Stop / Pause spinners!
-      final licFuture = ClonerBridge.getLicenseStatus(forceCheck: true).timeout(const Duration(seconds: 12));
-      final readinessFuture = ClonerBridge.getSystemReadiness().timeout(const Duration(seconds: 10));
-      final localFuture = Future.wait([
+      // Run license check + local readiness/clones/config/status in parallel.
+      // Each local call handles its own fallback so one slow call can NEVER hide installed clones!
+      final licFuture = ClonerBridge.getLicenseStatus(forceCheck: true).timeout(const Duration(seconds: 20));
+      final Future<SystemReadiness?> readinessFuture = ClonerBridge.getSystemReadiness()
+          .then<SystemReadiness?>((v) => v)
+          .timeout(const Duration(seconds: 15))
+          .catchError((_) => _readiness);
+      final localFuture = Future.wait<Object?>([
         readinessFuture,
-        ClonerBridge.listInstalledClones().timeout(const Duration(seconds: 10)),
-        ClonerBridge.getDriveSource().timeout(const Duration(seconds: 6)),
-        ClonerBridge.getRejoinerConfig().timeout(const Duration(seconds: 6)),
-        ClonerBridge.getRejoinerStatus().timeout(const Duration(seconds: 8)),
+        ClonerBridge.listInstalledClones().timeout(const Duration(seconds: 25)).catchError((_) => _clones),
+        ClonerBridge.getDriveSource().timeout(const Duration(seconds: 10)).catchError((_) => _driveSourceUrl),
+        ClonerBridge.getRejoinerConfig().timeout(const Duration(seconds: 10)).catchError((_) => _rejoinerConfig),
+        ClonerBridge.getRejoinerStatus().timeout(const Duration(seconds: 25)).catchError((_) => _rejoinerStatus),
       ]);
 
       final lic = await licFuture;
@@ -555,7 +558,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       }
       setState(() {
         _license = lic;
-        _readiness = results[0] as SystemReadiness;
+        if (results[0] is SystemReadiness) _readiness = results[0] as SystemReadiness;
         _clones = results[1] as List<InstalledClone>;
         _driveSourceUrl = (results[2] as String).trim();
         _rejoinerConfig = loadedCfg;

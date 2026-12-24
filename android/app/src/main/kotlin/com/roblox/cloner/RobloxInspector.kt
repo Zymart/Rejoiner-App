@@ -289,14 +289,17 @@ object RobloxInspector {
     )
 
     private val cloneMetaCache = java.util.concurrent.ConcurrentHashMap<String, CachedCloneMeta>()
+    private val cloneScanLock = Any()
     @Volatile
     private var lastLiveMemMap: Map<String, Int> = emptyMap()
     @Volatile
     private var lastLiveMemAtMs: Long = 0L
 
-    fun listInstalledClones(ctx: Context): List<Map<String, Any?>> {
+    fun listInstalledClones(ctx: Context): List<Map<String, Any?>> = synchronized(cloneScanLock) {
         val pm = ctx.packageManager
         val pkgs = runCatching { pm.getInstalledPackages(PackageManager.GET_META_DATA) }.getOrDefault(emptyList())
+        val scanPrefs = ctx.applicationContext.getSharedPreferences("relife_apk_scan_cache", Context.MODE_PRIVATE)
+        var scanPrefsEditor: android.content.SharedPreferences.Editor? = null
         val installed = mutableListOf<Map<String, Any?>>()
         val seenPkgs = HashSet<String>()
         for (pi in pkgs) {
@@ -315,9 +318,22 @@ object RobloxInspector {
             val entry = if (cached != null && cached.sourceDir == srcDir && cached.lastUpdateTime == updatedAt) {
                 cached
             } else {
-                // Only scan the large APK zip & compress icon PNG once per install/update!
+                // Only scan the large 200MB APK zip ONCE per install/update (persisted across restarts)!
                 val apkFile = File(srcDir)
-                val isAppCloner = detectAppClonerInsideApk(apkFile)
+                val cacheKey = "${pkg}_$updatedAt"
+                val persisted = scanPrefs.getString(cacheKey, null)
+                val isAppCloner: Boolean
+                val isDelta: Boolean
+                if (persisted != null) {
+                    val parts = persisted.split('|')
+                    isDelta = parts.getOrNull(0) == "1"
+                    isAppCloner = parts.getOrNull(1) == "1"
+                } else {
+                    isAppCloner = if (isClonedByUs) false else detectAppClonerInsideApk(apkFile)
+                    isDelta = detectDeltaInsideApk(apkFile)
+                    if (scanPrefsEditor == null) scanPrefsEditor = scanPrefs.edit()
+                    scanPrefsEditor?.putString(cacheKey, "${if (isDelta) "1" else "0"}|${if (isAppCloner) "1" else "0"}")
+                }
                 val slot = meta?.getInt("com.robloxcloner.slot_number", guessSlotNumber(pkg)) ?: guessSlotNumber(pkg)
                 val label = runCatching { ai.loadLabel(pm).toString() }.getOrDefault(pkg)
                 val iconB64 = drawableToBase64(runCatching { ai.loadIcon(pm) }.getOrNull())
@@ -329,7 +345,7 @@ object RobloxInspector {
                     label = label,
                     versionName = pi.versionName ?: "",
                     sizeMb = (apkFile.length().coerceAtLeast(0L)) / (1024.0 * 1024.0),
-                    isDelta = detectDeltaInsideApk(apkFile),
+                    isDelta = isDelta,
                     isClonedByUs = isClonedByUs,
                     isAppCloner = isAppCloner,
                     slotNumber = slot,
@@ -357,6 +373,7 @@ object RobloxInspector {
                 )
             )
         }
+        scanPrefsEditor?.apply()
         cloneMetaCache.keys.retainAll(seenPkgs)
 
         return installed.sortedBy { (it["slotNumber"] as? Int) ?: 99 }
