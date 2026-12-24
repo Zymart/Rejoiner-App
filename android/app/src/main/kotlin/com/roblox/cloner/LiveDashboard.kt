@@ -29,12 +29,12 @@ object LiveDashboard {
     private const val LIVE_VERSION = 3
     private const val SERVICE = "com.robloxcloner.runtime.LiveSessionService"
     private const val PERMISSION = "com.roblox.cloner.permission.LIVE_SESSION"
-    // Portrait: 1080x1920 @ 320dpi (540dp wide if wm density applies; 411dp standard phone width even if WebView ignores it and uses 420dpi!)
-    // Landscape: 1280x720 @ 220dpi (crisp standard 720p tablet landscape)
+    // Portrait: 1080x1920 @ 320dpi (proven unclipped 2-Step Verification WebView on Seaphone: 411dp even at 420dpi fallback!)
+    // Landscape: 854x480 @ 160dpi (exact 16:9, 2.25x fewer pixels than 720p -> way smoother FPS in Anime Adventures & big games! HD 720p toggleable in top bar.)
     // Eco / Ultra-AFK: 320x180 @ 100dpi (16x fewer pixels — lets low-RAM cloud phones hold 6-9+ clones smoothly!)
-    private const val LAND_WIDTH = 1280
-    private const val LAND_HEIGHT = 720
-    private const val LAND_DPI = 220
+    private const val LAND_WIDTH = 854
+    private const val LAND_HEIGHT = 480
+    private const val LAND_DPI = 160
     private const val PORT_WIDTH = 1080
     private const val PORT_HEIGHT = 1920
     private const val PORT_DPI = 320

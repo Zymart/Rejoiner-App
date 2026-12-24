@@ -680,14 +680,16 @@ class _LiveDashboardState extends State<LiveDashboard> {
               Positioned.fill(
                 child: Center(
                   child: clone != null && feed != null && _hasFrame(feed)
-                      ? RotatedBox(
-                          quarterTurns: _rotated ? 1 : 0,
-                          child: _InteractiveFeed(
-                            key: ValueKey('$_rotated:$_fillScreen'),
-                            pkg: clone.pkg,
-                            feed: feed,
-                            fill: _fillScreen,
-                            onTouch: widget.onTouch,
+                      ? RepaintBoundary(
+                          child: RotatedBox(
+                            quarterTurns: _rotated ? 1 : 0,
+                            child: _InteractiveFeed(
+                              key: ValueKey('$_rotated:$_fillScreen'),
+                              pkg: clone.pkg,
+                              feed: feed,
+                              fill: _fillScreen,
+                              onTouch: widget.onTouch,
+                            ),
                           ),
                         )
                       : Padding(
@@ -805,16 +807,16 @@ class _LiveDashboardState extends State<LiveDashboard> {
                               ),
                             if (clone != null && feed != null && widget.onResize != null)
                               IconButton(
-                                tooltip: feed.width > feed.height ? 'Switch display to Portrait' : 'Switch display to Landscape',
+                                tooltip: feed.width > feed.height ? 'Switch display to Portrait' : 'Switch display to Landscape (Fast)',
                                 constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
                                 padding: EdgeInsets.zero,
                                 onPressed: () {
                                   final toPortrait = feed.width > feed.height;
                                   widget.onResize!(
                                     clone.pkg,
-                                    toPortrait ? 1080 : 1280,
-                                    toPortrait ? 1920 : 720,
-                                    toPortrait ? 320 : 220,
+                                    toPortrait ? 1080 : 854,
+                                    toPortrait ? 1920 : 480,
+                                    toPortrait ? 320 : 160,
                                   );
                                 },
                                 icon: Icon(
@@ -823,6 +825,41 @@ class _LiveDashboardState extends State<LiveDashboard> {
                                       : Icons.stay_current_landscape_rounded,
                                   size: 18,
                                   color: Colors.white,
+                                ),
+                              ),
+                            if (clone != null && feed != null && widget.onResize != null && feed.width > feed.height)
+                              GestureDetector(
+                                onTap: () {
+                                  final isHd = feed.width >= 1000;
+                                  widget.onResize!(
+                                    clone.pkg,
+                                    isHd ? 854 : 1280,
+                                    isHd ? 480 : 720,
+                                    isHd ? 160 : 220,
+                                  );
+                                },
+                                child: Container(
+                                  margin: const EdgeInsets.symmetric(horizontal: 2),
+                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: feed.width >= 1000
+                                        ? CyberColors.cyan.withValues(alpha: 0.25)
+                                        : CyberColors.emerald.withValues(alpha: 0.22),
+                                    borderRadius: BorderRadius.circular(5),
+                                    border: Border.all(
+                                      color: feed.width >= 1000 ? CyberColors.cyan : CyberColors.emerald,
+                                      width: 0.9,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    feed.width >= 1000 ? 'HD' : 'SD',
+                                    style: TextStyle(
+                                      color: feed.width >= 1000 ? CyberColors.cyan : CyberColors.emerald,
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.4,
+                                    ),
+                                  ),
                                 ),
                               ),
                             IconButton(
@@ -946,172 +983,262 @@ class _LiveDashboardState extends State<LiveDashboard> {
         side: const BorderSide(color: CyberColors.border),
         borderRadius: BorderRadius.circular(14),
       ),
-      child: InkWell(
-        onTap: ready
-            ? () => _expand(clone.pkg)
-            : canLaunch
-                ? () => widget.onLaunch!(clone.pkg)
-                : null,
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(10),
-              child: Row(
-                children: [
-                  Text('#${clone.slotNumber}', style: TextStyle(fontSize: 11, color: color, fontWeight: FontWeight.bold)),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(_name(clone), maxLines: 1, overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                  ),
-                  if (widget.muted.contains(clone.pkg))
-                    const Padding(
-                      padding: EdgeInsets.only(right: 4),
-                      child: Icon(Icons.volume_off_rounded, size: 13, color: CyberColors.amber),
-                    ),
-                  if (ready) const Icon(Icons.open_in_full_rounded, size: 14, color: CyberColors.textSecondary),
-                  if (widget.onRestart != null || widget.onStop != null || widget.onMute != null)
-                    SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: PopupMenuButton<String>(
-                        padding: EdgeInsets.zero,
-                        iconSize: 16,
-                        icon: const Icon(Icons.more_vert_rounded, color: CyberColors.textSecondary),
-                        color: CyberColors.surfaceElevated,
-                        onSelected: (act) {
-                          if (act == 'restart') widget.onRestart?.call(clone.pkg);
-                          if (act == 'stop') widget.onStop?.call(clone.pkg);
-                          if (act == 'mute') widget.onMute?.call(clone.pkg, !widget.muted.contains(clone.pkg));
-                        },
-                        itemBuilder: (_) => [
-                          if (widget.onMute != null)
-                            PopupMenuItem(
-                              value: 'mute',
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    widget.muted.contains(clone.pkg) ? Icons.volume_up_rounded : Icons.volume_off_rounded,
-                                    size: 16,
-                                    color: CyberColors.amber,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    widget.muted.contains(clone.pkg) ? 'Unmute instance' : 'Mute instance',
-                                    style: const TextStyle(fontSize: 12.5),
-                                  ),
-                                ],
-                              ),
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _ScrollSafeTap(
+                    onTap: ready
+                        ? () => _expand(clone.pkg)
+                        : canLaunch
+                            ? () => widget.onLaunch!(clone.pkg)
+                            : null,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(
+                        children: [
+                          Text('#${clone.slotNumber}', style: TextStyle(fontSize: 11, color: color, fontWeight: FontWeight.bold)),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(_name(clone), maxLines: 1, overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                          ),
+                          if (widget.muted.contains(clone.pkg))
+                            const Padding(
+                              padding: EdgeInsets.only(right: 4),
+                              child: Icon(Icons.volume_off_rounded, size: 13, color: CyberColors.amber),
                             ),
-                          if (widget.onRestart != null)
-                            const PopupMenuItem(
-                              value: 'restart',
-                              child: Row(
-                                children: [
-                                  Icon(Icons.restart_alt_rounded, size: 16, color: CyberColors.emerald),
-                                  SizedBox(width: 8),
-                                  Text('Restart instance', style: TextStyle(fontSize: 12.5)),
-                                ],
-                              ),
-                            ),
-                          if (widget.onStop != null)
-                            const PopupMenuItem(
-                              value: 'stop',
-                              child: Row(
-                                children: [
-                                  Icon(Icons.stop_circle_outlined, size: 16, color: CyberColors.crimson),
-                                  SizedBox(width: 8),
-                                  Text('Stop instance', style: TextStyle(fontSize: 12.5)),
-                                ],
-                              ),
-                            ),
+                          if (ready) const Icon(Icons.open_in_full_rounded, size: 14, color: CyberColors.textSecondary),
                         ],
                       ),
                     ),
-                ],
-              ),
-            ),
-            AspectRatio(
-              aspectRatio: 16 / 9,
-              child: ColoredBox(
-                color: const Color(0xFF07090F),
-                child: Center(
-                  child: ready && feed != null
-                      ? (_expanded == clone.pkg
-                          ? null
-                          : (widget.ecoMode || feed.isEco)
-                              ? Container(
-                                  width: double.infinity,
-                                  height: double.infinity,
-                                  decoration: const BoxDecoration(
-                                    gradient: LinearGradient(
-                                      begin: Alignment.topLeft,
-                                      end: Alignment.bottomRight,
-                                      colors: [Color(0xFF0D1D1A), Color(0xFF0D1120)],
-                                    ),
-                                  ),
-                                  padding: const EdgeInsets.all(8),
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      const Icon(Icons.eco_rounded, color: CyberColors.emerald, size: 22),
-                                      const SizedBox(height: 4),
-                                      const Text(
-                                        'ECO · 320×180',
-                                        style: TextStyle(
-                                          color: CyberColors.emerald,
-                                          fontSize: 10.5,
-                                          fontWeight: FontWeight.w900,
-                                          letterSpacing: 0.7,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        clone.ramMb > 0 ? '${clone.ramMb}MB • Tap for HD' : 'AFK • Tap for HD',
-                                        style: const TextStyle(color: CyberColors.textSecondary, fontSize: 9.5),
-                                      ),
-                                    ],
-                                  ),
-                                )
-                              : AspectRatio(
-                                  aspectRatio: feed.width / feed.height,
-                                  child: Texture(textureId: feed.textureId, filterQuality: FilterQuality.low),
-                                ))
-                      : Padding(
-                          padding: const EdgeInsets.all(6),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(blocked ? Icons.info_outline_rounded : starting ? Icons.hourglass_top_rounded : Icons.play_arrow_rounded, size: 20, color: color),
-                              const SizedBox(width: 4),
-                              Flexible(child: Text(message, maxLines: 3, overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 11))),
-                            ],
-                          ),
-                        ),
+                  ),
                 ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(10),
-              child: Row(
-                children: [
-                  Icon(Icons.circle, color: color, size: 7),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      status.where((s) => s.isNotEmpty).join(' · '),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 10.5, color: color),
+                if (widget.onRestart != null || widget.onStop != null || widget.onMute != null)
+                  SizedBox(
+                    width: 32,
+                    height: 32,
+                    child: PopupMenuButton<String>(
+                      padding: EdgeInsets.zero,
+                      iconSize: 17,
+                      icon: const Icon(Icons.more_vert_rounded, color: CyberColors.textSecondary),
+                      color: CyberColors.surfaceElevated,
+                      onSelected: (act) {
+                        if (act == 'restart') widget.onRestart?.call(clone.pkg);
+                        if (act == 'stop') widget.onStop?.call(clone.pkg);
+                        if (act == 'mute') widget.onMute?.call(clone.pkg, !widget.muted.contains(clone.pkg));
+                      },
+                      itemBuilder: (_) => [
+                        if (widget.onMute != null)
+                          PopupMenuItem(
+                            value: 'mute',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  widget.muted.contains(clone.pkg) ? Icons.volume_up_rounded : Icons.volume_off_rounded,
+                                  size: 16,
+                                  color: CyberColors.amber,
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  widget.muted.contains(clone.pkg) ? 'Unmute instance' : 'Mute instance',
+                                  style: const TextStyle(fontSize: 12.5),
+                                ),
+                              ],
+                            ),
+                          ),
+                        if (widget.onRestart != null)
+                          const PopupMenuItem(
+                            value: 'restart',
+                            child: Row(
+                              children: [
+                                Icon(Icons.restart_alt_rounded, size: 16, color: CyberColors.emerald),
+                                SizedBox(width: 8),
+                                Text('Restart instance', style: TextStyle(fontSize: 12.5)),
+                              ],
+                            ),
+                          ),
+                        if (widget.onStop != null)
+                          const PopupMenuItem(
+                            value: 'stop',
+                            child: Row(
+                              children: [
+                                Icon(Icons.stop_circle_outlined, size: 16, color: CyberColors.crimson),
+                                SizedBox(width: 8),
+                                Text('Stop instance', style: TextStyle(fontSize: 12.5)),
+                              ],
+                            ),
+                          ),
+                      ],
                     ),
                   ),
-                ],
-              ),
+              ],
             ),
-          ],
-        ),
+          ),
+          _ScrollSafeTap(
+            onTap: ready
+                ? () => _expand(clone.pkg)
+                : canLaunch
+                    ? () => widget.onLaunch!(clone.pkg)
+                    : null,
+            child: Column(
+              children: [
+                AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: ColoredBox(
+                    color: const Color(0xFF07090F),
+                    child: Center(
+                      child: ready && feed != null
+                          ? (_expanded != null
+                              ? null
+                              : (widget.ecoMode || feed.isEco)
+                                  ? Container(
+                                      width: double.infinity,
+                                      height: double.infinity,
+                                      decoration: const BoxDecoration(
+                                        gradient: LinearGradient(
+                                          begin: Alignment.topLeft,
+                                          end: Alignment.bottomRight,
+                                          colors: [Color(0xFF0D1D1A), Color(0xFF0D1120)],
+                                        ),
+                                      ),
+                                      padding: const EdgeInsets.all(8),
+                                      child: Column(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        children: [
+                                          const Icon(Icons.eco_rounded, color: CyberColors.emerald, size: 22),
+                                          const SizedBox(height: 4),
+                                          const Text(
+                                            'ECO · 320×180',
+                                            style: TextStyle(
+                                              color: CyberColors.emerald,
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w900,
+                                              letterSpacing: 0.7,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            clone.ramMb > 0 ? '${clone.ramMb}MB • Tap for HD' : 'AFK • Tap for HD',
+                                            style: const TextStyle(color: CyberColors.textSecondary, fontSize: 9.5),
+                                          ),
+                                        ],
+                                      ),
+                                    )
+                                  : RepaintBoundary(
+                                      child: AspectRatio(
+                                        aspectRatio: feed.width / feed.height,
+                                        child: Texture(textureId: feed.textureId, filterQuality: FilterQuality.none),
+                                      ),
+                                    ))
+                          : Padding(
+                              padding: const EdgeInsets.all(6),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(blocked ? Icons.info_outline_rounded : starting ? Icons.hourglass_top_rounded : Icons.play_arrow_rounded, size: 20, color: color),
+                                  const SizedBox(width: 4),
+                                  Flexible(child: Text(message, maxLines: 3, overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 11))),
+                                ],
+                              ),
+                            ),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: Row(
+                    children: [
+                      Icon(Icons.circle, color: color, size: 7),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          status.where((s) => s.isNotEmpty).join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 10.5, color: color),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
+    );
+  }
+}
+
+class _ScrollSafeTap extends StatefulWidget {
+  const _ScrollSafeTap({required this.child, this.onTap});
+  final Widget child;
+  final VoidCallback? onTap;
+
+  @override
+  State<_ScrollSafeTap> createState() => _ScrollSafeTapState();
+}
+
+class _ScrollSafeTapState extends State<_ScrollSafeTap> {
+  static const double _maxTapSlop = 10.0;
+  static const int _maxTapMs = 450;
+
+  int? _pointer;
+  Offset? _downPos;
+  int _downMs = 0;
+  bool _cancelled = false;
+
+  void _reset() {
+    _pointer = null;
+    _downPos = null;
+    _cancelled = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final onTap = widget.onTap;
+    if (onTap == null) return widget.child;
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (e) {
+        if (_pointer != null) return;
+        final scrollable = Scrollable.maybeOf(context);
+        if (scrollable != null && scrollable.position.isScrollingNotifier.value) {
+          return;
+        }
+        _pointer = e.pointer;
+        _downPos = e.position;
+        _downMs = DateTime.now().millisecondsSinceEpoch;
+        _cancelled = false;
+      },
+      onPointerMove: (e) {
+        if (e.pointer != _pointer || _cancelled || _downPos == null) return;
+        if ((e.position - _downPos!).distance > _maxTapSlop) {
+          _cancelled = true;
+        }
+      },
+      onPointerCancel: (e) {
+        if (e.pointer == _pointer) _reset();
+      },
+      onPointerUp: (e) {
+        if (e.pointer != _pointer) return;
+        final downPos = _downPos;
+        final elapsed = DateTime.now().millisecondsSinceEpoch - _downMs;
+        final shouldFire = !_cancelled &&
+            downPos != null &&
+            (e.position - downPos).distance <= _maxTapSlop &&
+            elapsed <= _maxTapMs;
+        _reset();
+        if (shouldFire) {
+          widget.onTap?.call();
+        }
+      },
+      child: widget.child,
     );
   }
 }

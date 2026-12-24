@@ -163,7 +163,7 @@ public final class RootDisplayDaemon {
                         (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270)) {
                     e.autoLandscapeRequested = true;
                     System.err.println(TAG + " requesting upright landscape resize for " + e.pkg);
-                    sendResized(e.replyTo, e.pkg, e.displayId, 1280, 720, 220);
+                    sendResized(e.replyTo, e.pkg, e.displayId, 854, 480, 160);
                 }
             }
         } catch (Throwable ignored) {
@@ -706,9 +706,15 @@ public final class RootDisplayDaemon {
         PointerState ps = e.pointers.get(pointer);
         int evAction;
         if ("down".equals(action)) {
+            long nowMs = SystemClock.uptimeMillis();
+            // Clear stale stuck pointers (e.g. dropped ACTION_UP during rotation/lag) so clicks never freeze.
+            if (!e.pointers.isEmpty() && (nowMs - e.lastEventTime) > 4000L) {
+                e.pointers.clear();
+                ps = null;
+            }
             if (ps != null || e.pointers.size() >= 10) return;
             if (e.pointers.isEmpty()) {
-                e.downTime = SystemClock.uptimeMillis();
+                e.downTime = nowMs;
                 e.lastEventTime = e.downTime - 1;
             }
             int used = 0;
@@ -748,7 +754,20 @@ public final class RootDisplayDaemon {
     }
 
     private void injectMotion(Entry e, int action, PointerState changed) {
-        if (inputManager == null || injectMethod == null) return;
+        if (inputManager == null || injectMethod == null) {
+            // Fallback only on ROMs that block IInputManager reflection: dispatch quick taps via shell input.
+            if (action == MotionEvent.ACTION_UP && changed != null) {
+                final int dId = e.displayId;
+                final int tx = Math.round(changed.coords.x);
+                final int ty = Math.round(changed.coords.y);
+                new Thread(() -> {
+                    try {
+                        Runtime.getRuntime().exec(new String[]{"sh", "-c", "input -d " + dId + " tap " + tx + " " + ty + " >/dev/null 2>&1"});
+                    } catch (Throwable ignored) {}
+                }).start();
+            }
+            return;
+        }
         int count = e.pointers.size();
         MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[count];
         MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[count];
