@@ -30,7 +30,39 @@ object DeltaFileManager {
     @Volatile private var watchActive = false
     @Volatile private var watchTargetPkg = ""
     @Volatile private var watchRoots: List<String> = emptyList()
+    @Volatile private var watchTrackedCount = 0
     private val watchSnapshot = java.util.concurrent.ConcurrentHashMap<String, WatchSnap>()
+    private val watchLogs = java.util.Collections.synchronizedList(mutableListOf<Map<String, Any?>>())
+    private var watchExec: java.util.concurrent.ScheduledExecutorService? = null
+    private val watchPollBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun nowTimeStamp(): String {
+        val cal = java.util.Calendar.getInstance()
+        val h = cal.get(java.util.Calendar.HOUR_OF_DAY).toString().padLeftZero()
+        val m = cal.get(java.util.Calendar.MINUTE).toString().padLeftZero()
+        val s = cal.get(java.util.Calendar.SECOND).toString().padLeftZero()
+        return "$h:$m:$s"
+    }
+
+    private fun String.padLeftZero(): String = if (length == 1) "0$this" else this
+
+    private fun appendWatchLog(tag: String, message: String, kind: String, path: String? = null) {
+        synchronized(watchLogs) {
+            watchLogs.add(
+                0,
+                mapOf(
+                    "time" to nowTimeStamp(),
+                    "tag" to tag,
+                    "kind" to kind,
+                    "message" to message,
+                    "path" to (path ?: "")
+                )
+            )
+            if (watchLogs.size > 400) {
+                watchLogs.subList(400, watchLogs.size).clear()
+            }
+        }
+    }
 
     private fun masterDir(ctx: Context): File = File(ctx.noBackupFilesDir, "relife_shared_delta").apply {
         File(this, "autoexecute").mkdirs()
@@ -1012,6 +1044,7 @@ object DeltaFileManager {
         if (!RobloxInspector.isRootAvailable()) {
             return mapOf("ok" to false, "error" to "Root (su) required for live file watcher.")
         }
+        watchStopInternal(logStop = false)
         val target = pkg.trim().ifBlank { "ALL" }
         val roots = buildWatchRoots(target)
         val snap = scanSnapshotForRoots(roots, target)
@@ -1019,107 +1052,124 @@ object DeltaFileManager {
         watchSnapshot.putAll(snap)
         watchTargetPkg = target
         watchRoots = roots
+        watchTrackedCount = snap.size
         watchActive = true
 
-        val existingKeys = snap.entries
+        appendWatchLog(
+            "WATCH",
+            "Watching ${snap.size} files in [${roots.joinToString(", ")}]. Now leave File Manager, go into Roblox/Delta, enter your key manually, then come back here!",
+            "WATCH"
+        )
+
+        snap.entries
             .filter { (p, _) ->
                 val l = p.lowercase()
-                l.contains("license") || l.endsWith("/key") || l.contains("delta") && l.contains("cache")
+                l.contains("license") || l.endsWith("/key") || (l.contains("delta") && l.contains("cache"))
             }
             .take(15)
-            .map { (p, s) ->
-                mapOf(
-                    "path" to p,
-                    "size" to s.size,
-                    "perms" to s.perms,
-                    "owner" to s.owner,
-                    "seLinux" to s.seLinux,
-                    "preview" to readTinyPreview(p, s.size)
+            .forEach { (p, s) ->
+                appendWatchLog(
+                    "EXIST",
+                    "$p\n${s.size}B | ${s.perms} | ${s.owner} | ${s.seLinux}\n-> ${readTinyPreview(p, s.size)}",
+                    "INFO",
+                    p
                 )
             }
 
-        return mapOf(
-            "ok" to true,
-            "target" to target,
-            "roots" to roots,
-            "trackedCount" to snap.size,
-            "existingKeys" to existingKeys
-        )
+        val exec = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
+        watchExec = exec
+        exec.scheduleWithFixedDelay({
+            if (!watchActive) return@scheduleWithFixedDelay
+            if (!watchPollBusy.compareAndSet(false, true)) return@scheduleWithFixedDelay
+            try {
+                pollWatchDiffInternal()
+            } catch (_: Throwable) {
+            } finally {
+                watchPollBusy.set(false)
+            }
+        }, 2L, 2L, java.util.concurrent.TimeUnit.SECONDS)
+
+        return watchGetState()
     }
 
-    fun watchPoll(ctx: Context): Map<String, Any?> {
-        if (!watchActive) {
-            return mapOf("ok" to false, "active" to false, "events" to emptyList<Any>())
-        }
+    private fun pollWatchDiffInternal() {
+        if (!watchActive) return
         val next = scanSnapshotForRoots(watchRoots, watchTargetPkg)
-        val events = mutableListOf<Map<String, Any?>>()
+        watchTrackedCount = next.size
 
-        // Created or Modified
         for ((path, cur) in next) {
             val prev = watchSnapshot[path]
             if (prev == null) {
-                events.add(
-                    mapOf(
-                        "kind" to "CREATED",
-                        "path" to path,
-                        "size" to cur.size,
-                        "oldSize" to 0L,
-                        "perms" to cur.perms,
-                        "owner" to cur.owner,
-                        "seLinux" to cur.seLinux,
-                        "preview" to readTinyPreview(path, cur.size)
-                    )
+                val prevTxt = readTinyPreview(path, cur.size)
+                appendWatchLog(
+                    "+NEW",
+                    "$path\n0B -> ${cur.size}B | ${cur.perms} | ${cur.owner} | ${cur.seLinux}\n-> $prevTxt",
+                    "CREATED",
+                    path
                 )
             } else if (prev.size != cur.size || prev.mtime != cur.mtime || prev.perms != cur.perms || prev.owner != cur.owner) {
-                val kind = if (prev.size == cur.size && prev.mtime == cur.mtime) "PERMS" else "MODIFIED"
-                events.add(
-                    mapOf(
-                        "kind" to kind,
-                        "path" to path,
-                        "size" to cur.size,
-                        "oldSize" to prev.size,
-                        "perms" to cur.perms,
-                        "owner" to cur.owner,
-                        "seLinux" to cur.seLinux,
-                        "preview" to if (kind == "MODIFIED") readTinyPreview(path, cur.size) else "${prev.perms} ${prev.owner} -> ${cur.perms} ${cur.owner}"
-                    )
+                val isPermsOnly = prev.size == cur.size && prev.mtime == cur.mtime
+                val kind = if (isPermsOnly) "PERMS" else "MODIFIED"
+                val tag = if (isPermsOnly) "~PRM" else "~MOD"
+                val detail = if (isPermsOnly) {
+                    "${prev.perms} ${prev.owner} -> ${cur.perms} ${cur.owner}"
+                } else {
+                    readTinyPreview(path, cur.size)
+                }
+                appendWatchLog(
+                    tag,
+                    "$path\n${prev.size}B -> ${cur.size}B | ${cur.perms} | ${cur.owner} | ${cur.seLinux}\n-> $detail",
+                    kind,
+                    path
                 )
             }
         }
-        // Deleted
         for ((path, prev) in watchSnapshot) {
             if (!next.containsKey(path)) {
-                events.add(
-                    mapOf(
-                        "kind" to "DELETED",
-                        "path" to path,
-                        "size" to 0L,
-                        "oldSize" to prev.size,
-                        "perms" to prev.perms,
-                        "owner" to prev.owner,
-                        "seLinux" to prev.seLinux,
-                        "preview" to "(deleted, was ${prev.size}B)"
-                    )
+                appendWatchLog(
+                    "-DEL",
+                    "$path\n${prev.size}B -> 0B | ${prev.perms} | ${prev.owner}\n-> (deleted)",
+                    "DELETED",
+                    null
                 )
             }
         }
-
         watchSnapshot.clear()
         watchSnapshot.putAll(next)
+    }
 
+    fun watchGetState(): Map<String, Any?> {
+        val logsCopy = synchronized(watchLogs) { watchLogs.toList() }
         return mapOf(
             "ok" to true,
-            "active" to true,
-            "trackedCount" to next.size,
-            "events" to events
+            "active" to watchActive,
+            "target" to watchTargetPkg.ifBlank { "ALL" },
+            "trackedCount" to watchTrackedCount,
+            "logs" to logsCopy
         )
     }
 
-    fun watchStop(): Map<String, Any?> {
-        watchActive = false
-        watchSnapshot.clear()
-        return mapOf("ok" to true, "active" to false)
+    fun watchClearLogs(): Map<String, Any?> {
+        synchronized(watchLogs) { watchLogs.clear() }
+        return watchGetState()
     }
+
+    private fun watchStopInternal(logStop: Boolean) {
+        watchActive = false
+        runCatching { watchExec?.shutdownNow() }
+        watchExec = null
+        watchSnapshot.clear()
+        if (logStop) {
+            appendWatchLog("STOP", "Stopped background file watcher.", "INFO")
+        }
+    }
+
+    fun watchStop(): Map<String, Any?> {
+        watchStopInternal(logStop = true)
+        return watchGetState()
+    }
+
+    fun watchPoll(ctx: Context): Map<String, Any?> = watchGetState()
 
     fun inspectCloneKeys(ctx: Context, pkg: String): Map<String, Any?> {
         if (!RobloxInspector.isRootAvailable()) {

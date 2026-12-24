@@ -522,6 +522,12 @@ class ClonerBridge {
     return res.map((k, v) => MapEntry(k.toString(), v));
   }
 
+  static Future<Map<String, dynamic>> fmWatchClear() async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmWatchClear');
+    if (res == null) return const {'ok': true, 'active': false, 'logs': []};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
   static Future<Map<String, dynamic>> fmInspectKeys(String pkg) async {
     final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmInspectKeys', {'pkg': pkg});
     if (res == null) return const {'ok': false, 'error': 'No response'};

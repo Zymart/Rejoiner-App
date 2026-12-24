@@ -761,6 +761,11 @@ class MainActivity : FlutterActivity() {
                 mainHandler.post { result.success(res) }
             }
 
+            "fmWatchClear" -> ioExec.execute {
+                val res = DeltaFileManager.watchClearLogs()
+                mainHandler.post { result.success(res) }
+            }
+
             "fmInspectKeys" -> {
                 val pkg = call.argument<String>("pkg").orEmpty()
                 ioExec.execute {

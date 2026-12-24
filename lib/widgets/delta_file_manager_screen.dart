@@ -76,16 +76,75 @@ class _DeltaFileManagerScreenState extends State<DeltaFileManagerScreen> {
   void initState() {
     super.initState();
     _loadOverview(initPanes: true);
+    _syncWatchStateFromNative();
   }
 
   @override
   void dispose() {
+    // Keep the native background watcher running even when you leave File Manager to type the key in Delta!
     _watchTimer?.cancel();
-    if (_watching) {
-      unawaited(ClonerBridge.fmWatchStop());
-    }
     _manualKeyCtrl.dispose();
     super.dispose();
+  }
+
+  Color _colorForKind(String kind) {
+    switch (kind) {
+      case 'CREATED':
+      case 'WATCH':
+        return CyberColors.emerald;
+      case 'DELETED':
+        return CyberColors.crimson;
+      case 'PERMS':
+        return CyberColors.violet;
+      case 'MODIFIED':
+        return CyberColors.amber;
+      default:
+        return CyberColors.cyan;
+    }
+  }
+
+  void _applyNativeWatchState(Map<String, dynamic> res) {
+    if (!mounted) return;
+    final active = res['active'] == true;
+    final target = res['target']?.toString() ?? _watchTargetPkg;
+    final tracked = (res['trackedCount'] as num?)?.toInt() ?? _watchTrackedCount;
+    final rawLogs = ((res['logs'] as List<dynamic>?) ?? const []).whereType<Map>().toList();
+    setState(() {
+      _watching = active;
+      if (target.isNotEmpty) _watchTargetPkg = target;
+      _watchTrackedCount = tracked;
+      _consoleLogs
+        ..clear()
+        ..addAll(rawLogs.map((m) {
+          final kind = m['kind']?.toString() ?? 'INFO';
+          final p = m['path']?.toString() ?? '';
+          return _ConsoleEntry(
+            time: m['time']?.toString() ?? '',
+            tag: m['tag']?.toString() ?? 'INFO',
+            message: m['message']?.toString() ?? '',
+            color: _colorForKind(kind),
+            path: p.isEmpty ? null : p,
+          );
+        }));
+    });
+    if (active && _watchTimer == null) {
+      _watchTimer = Timer.periodic(const Duration(seconds: 2), (_) => _syncWatchStateFromNative());
+    } else if (!active && _watchTimer != null) {
+      _watchTimer?.cancel();
+      _watchTimer = null;
+    }
+  }
+
+  Future<void> _syncWatchStateFromNative() async {
+    if (_watchPolling || !mounted) return;
+    _watchPolling = true;
+    try {
+      final res = await ClonerBridge.fmWatchPoll();
+      _applyNativeWatchState(res);
+    } catch (_) {
+    } finally {
+      _watchPolling = false;
+    }
   }
 
   String _nowStamp() {
@@ -111,10 +170,8 @@ class _DeltaFileManagerScreenState extends State<DeltaFileManagerScreen> {
     if (_watching) {
       _watchTimer?.cancel();
       _watchTimer = null;
-      await ClonerBridge.fmWatchStop();
-      if (!mounted) return;
-      setState(() => _watching = false);
-      _addLog('STOP', 'Stopped live file watcher.', CyberColors.textMuted);
+      final res = await ClonerBridge.fmWatchStop();
+      _applyNativeWatchState(res);
       return;
     }
 
@@ -126,70 +183,14 @@ class _DeltaFileManagerScreenState extends State<DeltaFileManagerScreen> {
         _snack(res['error']?.toString() ?? 'Could not start watcher.', error: true);
         return;
       }
-      final tracked = (res['trackedCount'] as num?)?.toInt() ?? 0;
-      final roots = ((res['roots'] as List<dynamic>?) ?? const []).map((e) => e.toString()).join(', ');
-      setState(() {
-        _watching = true;
-        _watchTrackedCount = tracked;
-      });
-      _addLog(
-        'WATCH',
-        'Watching $tracked files in [$roots]. Now put your key manually in Delta (or below) — every file change appears live!',
-        CyberColors.emerald,
-      );
-      final existing = ((res['existingKeys'] as List<dynamic>?) ?? const []).whereType<Map>();
-      for (final item in existing) {
-        final p = item['path']?.toString() ?? '';
-        final sz = (item['size'] as num?)?.toInt() ?? 0;
-        final pm = item['perms']?.toString() ?? '';
-        final ow = item['owner']?.toString() ?? '';
-        final se = item['seLinux']?.toString() ?? '';
-        final prev = item['preview']?.toString() ?? '';
-        _addLog('EXIST', '$p\n${sz}B | $pm | $ow | $se\n→ $prev', CyberColors.cyan, path: p);
-      }
-      _watchTimer?.cancel();
-      _watchTimer = Timer.periodic(const Duration(seconds: 2), (_) => _pollWatchTick());
+      _applyNativeWatchState(res);
+      _snack('Background watcher active! Go enter your key in Delta, then come back here.');
     } finally {
       if (mounted) setState(() => _busyOp = false);
     }
   }
 
-  Future<void> _pollWatchTick() async {
-    if (!_watching || _watchPolling || !mounted) return;
-    _watchPolling = true;
-    try {
-      final res = await ClonerBridge.fmWatchPoll();
-      if (!mounted || !_watching) return;
-      final tracked = (res['trackedCount'] as num?)?.toInt() ?? _watchTrackedCount;
-      if (tracked != _watchTrackedCount) {
-        setState(() => _watchTrackedCount = tracked);
-      }
-      final events = ((res['events'] as List<dynamic>?) ?? const []).whereType<Map>();
-      for (final ev in events) {
-        final kind = ev['kind']?.toString() ?? 'MODIFIED';
-        final p = ev['path']?.toString() ?? '';
-        final sz = (ev['size'] as num?)?.toInt() ?? 0;
-        final oldSz = (ev['oldSize'] as num?)?.toInt() ?? 0;
-        final pm = ev['perms']?.toString() ?? '';
-        final ow = ev['owner']?.toString() ?? '';
-        final se = ev['seLinux']?.toString() ?? '';
-        final prev = ev['preview']?.toString() ?? '';
-        final color = kind == 'CREATED'
-            ? CyberColors.emerald
-            : (kind == 'DELETED' ? CyberColors.crimson : (kind == 'PERMS' ? CyberColors.violet : CyberColors.amber));
-        final tag = kind == 'CREATED' ? '+NEW' : (kind == 'DELETED' ? '-DEL' : (kind == 'PERMS' ? '~PRM' : '~MOD'));
-        _addLog(
-          tag,
-          '$p\n${oldSz}B → ${sz}B | $pm | $ow | $se\n→ $prev',
-          color,
-          path: kind == 'DELETED' ? null : p,
-        );
-      }
-    } catch (_) {
-    } finally {
-      _watchPolling = false;
-    }
-  }
+  Future<void> _pollWatchTick() => _syncWatchStateFromNative();
 
   Future<void> _inspectKeysNow() async {
     if (_busyOp) return;
@@ -1522,7 +1523,10 @@ class _DeltaFileManagerScreenState extends State<DeltaFileManagerScreen> {
                       ),
                     ),
                     InkWell(
-                      onTap: () => setState(() => _consoleLogs.clear()),
+                      onTap: () async {
+                        final res = await ClonerBridge.fmWatchClear();
+                        _applyNativeWatchState(res);
+                      },
                       child: const Padding(
                         padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                         child: Text('CLEAR', style: TextStyle(color: CyberColors.crimson, fontWeight: FontWeight.w900, fontSize: 10.5)),
