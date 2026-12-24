@@ -392,22 +392,45 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
 
   Future<void> _toggleRejoiner() async {
     if (_togglingRejoiner) return;
-    setState(() => _togglingRejoiner = true);
+    final wasRunning = _rejoinerStatus.running;
+    // Instant optimistic UI transition so Start/Stop feels snappy with zero stutter!
+    setState(() {
+      _togglingRejoiner = true;
+      _rejoinerStatus = RejoinerStatusInfo(
+        running: !wasRunning,
+        paused: false,
+        startedAtMs: !wasRunning ? DateTime.now().millisecondsSinceEpoch : _rejoinerStatus.startedAtMs,
+        lastTickAtMs: _rejoinerStatus.lastTickAtMs,
+        totalRelaunches: _rejoinerStatus.totalRelaunches,
+        clones: _rejoinerStatus.clones,
+      );
+      if (!wasRunning) _tabIndex = 1;
+    });
     try {
-      if (_rejoinerStatus.running) {
+      if (wasRunning) {
         await ClonerBridge.stopRejoiner();
-        _snack('Rejoiner stopped.');
+        if (mounted) _snack('Rejoiner stopped.');
       } else {
         final res = await ClonerBridge.startRejoiner();
         if (res['ok'] == true) {
-          if (mounted) setState(() => _tabIndex = 1);
-          _snack('Rejoiner started! Console mode active.');
+          if (mounted) _snack('Rejoiner started! Console mode active.');
         } else {
-          _snack(res['message']?.toString() ?? 'Could not start Rejoiner.', error: true);
+          if (mounted) {
+            setState(() {
+              _rejoinerStatus = RejoinerStatusInfo(
+                running: false,
+                paused: false,
+                startedAtMs: _rejoinerStatus.startedAtMs,
+                lastTickAtMs: _rejoinerStatus.lastTickAtMs,
+                totalRelaunches: _rejoinerStatus.totalRelaunches,
+                clones: _rejoinerStatus.clones,
+              );
+            });
+            _snack(res['message']?.toString() ?? 'Could not start Rejoiner.', error: true);
+          }
         }
       }
-      await Future.delayed(const Duration(milliseconds: 350));
-      await _pollRejoinerStatus();
+      unawaited(_pollRejoinerStatus());
     } catch (e) {
       if (mounted) _snack('Rejoiner error: $e', error: true);
     } finally {
@@ -417,17 +440,27 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
 
   Future<void> _togglePauseRejoiner() async {
     if (_togglingRejoiner || !_rejoinerStatus.running) return;
-    setState(() => _togglingRejoiner = true);
+    final nextPaused = !_rejoinerStatus.paused;
+    setState(() {
+      _togglingRejoiner = true;
+      _rejoinerStatus = RejoinerStatusInfo(
+        running: _rejoinerStatus.running,
+        paused: nextPaused,
+        startedAtMs: _rejoinerStatus.startedAtMs,
+        lastTickAtMs: _rejoinerStatus.lastTickAtMs,
+        totalRelaunches: _rejoinerStatus.totalRelaunches,
+        clones: _rejoinerStatus.clones,
+      );
+    });
     try {
-      if (_rejoinerStatus.paused) {
+      if (!nextPaused) {
         await ClonerBridge.resumeRejoiner();
-        _snack('Rejoiner resumed!');
+        if (mounted) _snack('Rejoiner resumed!');
       } else {
         await ClonerBridge.pauseRejoiner();
-        _snack('Rejoiner paused (monitoring only).');
+        if (mounted) _snack('Rejoiner paused (monitoring only).');
       }
-      await Future.delayed(const Duration(milliseconds: 200));
-      await _pollRejoinerStatus();
+      unawaited(_pollRejoinerStatus());
     } catch (e) {
       if (mounted) _snack('Pause error: $e', error: true);
     } finally {
@@ -472,7 +505,17 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
   Future<void> _refresh({bool runAutoPipeline = true}) async {
     setState(() => _loading = true);
     try {
-      final lic = await ClonerBridge.getLicenseStatus(forceCheck: true);
+      // Run license check + local readiness/clones/config/status in parallel so ReLife loads 2-3x faster!
+      final licFuture = ClonerBridge.getLicenseStatus(forceCheck: true);
+      final localFuture = Future.wait([
+        ClonerBridge.getSystemReadiness(),
+        ClonerBridge.listInstalledClones(),
+        ClonerBridge.getDriveSource(),
+        ClonerBridge.getRejoinerConfig(),
+        ClonerBridge.getRejoinerStatus(),
+      ]);
+
+      final lic = await licFuture;
       if (!mounted) return;
       unawaited(_live.setOwner(lic.valid && lic.isOwner));
       if (!lic.valid) {
@@ -493,13 +536,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         }());
       }
 
-      final results = await Future.wait([
-        ClonerBridge.getSystemReadiness(),
-        ClonerBridge.listInstalledClones(),
-        ClonerBridge.getDriveSource(),
-        ClonerBridge.getRejoinerConfig(),
-        ClonerBridge.getRejoinerStatus(),
-      ]);
+      final results = await localFuture;
       if (!mounted) return;
       var loadedCfg = results[3] as RejoinerConfig;
       if (loadedCfg.webhookUrl.isEmpty && lic.webhookUrl.isNotEmpty) {

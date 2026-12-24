@@ -414,13 +414,40 @@ object LicenseManager {
         }
     }
 
+    private val vaultExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val bgSyncExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    fun wasVerifiedRecently(windowMs: Long): Boolean {
+        val cur = activeSession ?: return false
+        return cur.valid && (System.currentTimeMillis() - cur.verifiedAtMs) < windowMs
+    }
+
+    fun prewarmAsync(ctx: Context) {
+        if (wasVerifiedRecently(30_000L)) return
+        val appCtx = ctx.applicationContext
+        bgSyncExec.execute {
+            runCatching { RobloxInspector.isRootAvailable() }
+            val saved = getSavedKey(appCtx)
+            if (saved.isNotBlank() && !wasVerifiedRecently(30_000L)) {
+                runCatching { verifyAndActivate(appCtx, saved) }
+            }
+        }
+    }
+
     @Synchronized
     fun readVaultValue(field: String): String {
         return readVaultJson().optString(field, "").trim()
     }
 
-    @Synchronized
     fun writeVaultField(field: String, value: String) {
+        // Offload root vault persistence off the UI thread so Start/Stop/Pause/Resume never freeze!
+        vaultExec.execute {
+            writeVaultFieldSync(field, value)
+        }
+    }
+
+    @Synchronized
+    private fun writeVaultFieldSync(field: String, value: String) {
         runCatching {
             val obj = readVaultJson()
             if (value.isBlank()) {
@@ -807,13 +834,18 @@ object LicenseManager {
                 verifiedAtMs = System.currentTimeMillis()
             )
             activeSession = verified
-            // While idle, the dashboard refresh also catches folders created by manual launches.
+            // Run Delta storage sync asynchronously so opening ReLife never blocks waiting on root I/O!
             if (pendingDeltaKey.isNotEmpty() || !RejoinerEngine.isRunning()) {
-                val storage = DeltaCloneStorage.sync(ctx, dashboardKey = pendingDeltaKey)
-                if (storage.keyApplied) {
-                    DeltaKeyHelper.ackDeltaKey(baseUrl, key, attestation.hardwareHash)
-                    if (RejoinerEngine.isRunning() || RejoinerEngine.shouldRestoreOnLaunch(ctx)) {
-                        RejoinerEngine.restartFreshAfterKeyUpdate(ctx)
+                val appCtx = ctx.applicationContext
+                bgSyncExec.execute {
+                    runCatching {
+                        val storage = DeltaCloneStorage.sync(appCtx, dashboardKey = pendingDeltaKey)
+                        if (storage.keyApplied) {
+                            DeltaKeyHelper.ackDeltaKey(baseUrl, key, attestation.hardwareHash)
+                            if (RejoinerEngine.isRunning() || RejoinerEngine.shouldRestoreOnLaunch(appCtx)) {
+                                RejoinerEngine.restartFreshAfterKeyUpdate(appCtx)
+                            }
+                        }
                     }
                 }
             }

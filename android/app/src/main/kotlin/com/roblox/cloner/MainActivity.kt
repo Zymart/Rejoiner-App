@@ -24,7 +24,8 @@ class MainActivity : FlutterActivity() {
         private const val REQ_UPDATE_PERMISSION = 4111
     }
 
-    private val ioExec = Executors.newSingleThreadExecutor()
+    private val ioExec = Executors.newFixedThreadPool(4)
+    private val fastExec = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
     private var progressSink: EventChannel.EventSink? = null
@@ -97,7 +98,11 @@ class MainActivity : FlutterActivity() {
                 val forceCheck = call.argument<Boolean>("forceCheck") ?: true
                 ioExec.execute {
                     val saved = LicenseManager.getSavedKey(this)
-                    val res = if (forceCheck && saved.isNotBlank()) {
+                    val res = if (forceCheck && saved.isNotBlank() && !LicenseManager.wasVerifiedRecently(30_000L)) {
+                        LicenseManager.verifyAndActivate(this, saved)
+                    } else if (LicenseManager.isLicensedInSession()) {
+                        LicenseManager.getCurrentMap(this)
+                    } else if (saved.isNotBlank()) {
                         LicenseManager.verifyAndActivate(this, saved)
                     } else {
                         LicenseManager.getCurrentMap(this)
@@ -553,7 +558,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-            "getRejoinerStatus" -> ioExec.execute {
+            "getRejoinerStatus" -> fastExec.execute {
                 val status = RejoinerEngine.getStatus(this)
                 mainHandler.post { result.success(status) }
             }
@@ -563,24 +568,36 @@ class MainActivity : FlutterActivity() {
                     result.success(mapOf("ok" to false, "message" to "License verification required."))
                     return
                 }
-                runCatching { RejoinerService.startService(this) }
-                    .onSuccess { result.success(mapOf("ok" to true, "running" to true)) }
-                    .onFailure { result.success(mapOf("ok" to false, "message" to (it.message ?: "Failed to start service"))) }
+                fastExec.execute {
+                    val resp = runCatching {
+                        RejoinerService.startService(applicationContext)
+                        mapOf("ok" to true, "running" to true)
+                    }.getOrElse {
+                        mapOf("ok" to false, "message" to (it.message ?: "Failed to start service"))
+                    }
+                    mainHandler.post { result.success(resp) }
+                }
             }
 
             "pauseRejoiner" -> {
-                RejoinerEngine.pause(this)
-                result.success(mapOf("ok" to true, "running" to RejoinerEngine.isRunning(), "paused" to true))
+                fastExec.execute {
+                    RejoinerEngine.pause(applicationContext)
+                    mainHandler.post { result.success(mapOf("ok" to true, "running" to RejoinerEngine.isRunning(), "paused" to true)) }
+                }
             }
 
             "resumeRejoiner" -> {
-                RejoinerEngine.resume(this)
-                result.success(mapOf("ok" to true, "running" to RejoinerEngine.isRunning(), "paused" to false))
+                fastExec.execute {
+                    RejoinerEngine.resume(applicationContext)
+                    mainHandler.post { result.success(mapOf("ok" to true, "running" to RejoinerEngine.isRunning(), "paused" to false)) }
+                }
             }
 
             "stopRejoiner" -> {
-                runCatching { RejoinerService.stopService(this) }
-                result.success(mapOf("ok" to true, "running" to false, "paused" to false))
+                fastExec.execute {
+                    runCatching { RejoinerService.stopService(applicationContext) }
+                    mainHandler.post { result.success(mapOf("ok" to true, "running" to false, "paused" to false)) }
+                }
             }
 
             "testRejoinerWebhook" -> {

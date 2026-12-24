@@ -31,6 +31,9 @@ class SplashActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // Pre-warm root probe + saved license check in parallel while splash opens!
+        LicenseManager.prewarmAsync(applicationContext)
+
         // When Rejoiner is already active (or persisted across a memory restart), jump straight into Console!
         if (RejoinerEngine.isRunning() || RejoinerEngine.shouldRestoreOnLaunch(this)) {
             openMain()
