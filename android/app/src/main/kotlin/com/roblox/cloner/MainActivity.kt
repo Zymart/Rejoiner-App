@@ -615,8 +615,18 @@ class MainActivity : FlutterActivity() {
 
             "fmListDir" -> {
                 val path = call.argument<String>("path").orEmpty()
+                val showHidden = call.argument<Boolean>("showHidden") != false
                 ioExec.execute {
-                    val res = DeltaFileManager.listDir(this, path)
+                    val res = DeltaFileManager.listDir(this, path, showHidden)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "fmSearchFiles" -> {
+                val path = call.argument<String>("path").orEmpty()
+                val query = call.argument<String>("query").orEmpty()
+                ioExec.execute {
+                    val res = DeltaFileManager.searchFiles(this, path, query)
                     mainHandler.post { result.success(res) }
                 }
             }
@@ -638,10 +648,10 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-            "fmDeletePath" -> {
-                val path = call.argument<String>("path").orEmpty()
+            "fmDeletePaths" -> {
+                val paths = (call.argument<List<*>>("paths") ?: emptyList<Any>()).mapNotNull { it?.toString() }
                 ioExec.execute {
-                    val res = DeltaFileManager.deletePath(this, path)
+                    val res = DeltaFileManager.deletePaths(this, paths)
                     mainHandler.post { result.success(res) }
                 }
             }
@@ -650,6 +660,77 @@ class MainActivity : FlutterActivity() {
                 val path = call.argument<String>("path").orEmpty()
                 ioExec.execute {
                     val res = DeltaFileManager.createDir(this, path)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "fmRenamePath" -> {
+                val src = call.argument<String>("src").orEmpty()
+                val newName = call.argument<String>("newName").orEmpty()
+                ioExec.execute {
+                    val res = DeltaFileManager.renamePath(this, src, newName)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "fmCopyOrMove" -> {
+                val sources = (call.argument<List<*>>("sources") ?: emptyList<Any>()).mapNotNull { it?.toString() }
+                val destDir = call.argument<String>("destDir").orEmpty()
+                val move = call.argument<Boolean>("move") == true
+                ioExec.execute {
+                    val res = DeltaFileManager.copyOrMove(this, sources, destDir, move)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "fmChmodPath" -> {
+                val path = call.argument<String>("path").orEmpty()
+                val mode = call.argument<String>("mode").orEmpty()
+                val recursive = call.argument<Boolean>("recursive") == true
+                ioExec.execute {
+                    val res = DeltaFileManager.chmodPath(this, path, mode, recursive)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "fmFixMediaPerms" -> {
+                val path = call.argument<String>("path").orEmpty()
+                ioExec.execute {
+                    val res = DeltaFileManager.fixMediaPerms(this, path)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "fmListZip" -> {
+                val path = call.argument<String>("path").orEmpty()
+                ioExec.execute {
+                    val res = DeltaFileManager.listZipContents(this, path)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "fmExtractZip" -> {
+                val zipPath = call.argument<String>("zipPath").orEmpty()
+                val destDir = call.argument<String>("destDir").orEmpty()
+                ioExec.execute {
+                    val res = DeltaFileManager.extractZip(this, zipPath, destDir)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "fmCompressZip" -> {
+                val sources = (call.argument<List<*>>("sources") ?: emptyList<Any>()).mapNotNull { it?.toString() }
+                val zipPath = call.argument<String>("zipPath").orEmpty()
+                ioExec.execute {
+                    val res = DeltaFileManager.compressToZip(this, sources, zipPath)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "fmInstallApk" -> {
+                val path = call.argument<String>("path").orEmpty()
+                ioExec.execute {
+                    val res = DeltaFileManager.installApk(this, path)
                     mainHandler.post { result.success(res) }
                 }
             }

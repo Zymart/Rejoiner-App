@@ -1,20 +1,23 @@
 package com.roblox.cloner
 
 import android.content.Context
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
-/**
- * Built-in Root-powered Delta File Manager for ReLife.
- * Gives full control over:
- *  1) ReLife Shared Master (ctx.noBackupFilesDir/relife_shared_delta)
- *  2) Original Shared Delta (/data/media/0/Delta or /storage/emulated/0/Delta) when present
- *  3) Every installed Roblox/Delta clone's Android/data/<pkg>/files folder
- *
- * All writes under /data/media/* inherit the parent directory's owner (media_rw / ext_data_rw)
- * and use chmod 660 so Android 10 sdcardfs and Android 11-15 FUSE never hit EACCES.
- */
+// Built-in MT Manager / ZArchiver-class Root File Manager for ReLife.
+// Supports full Android storage (/data/media/0, /storage/emulated/0, Android/data, Root /)
+// plus ReLife Shared Master and per-clone Delta shortcuts.
+// Writes under /data/media/ inherit parent dir owner (media_rw / ext_data_rw) + chmod 660/770
+// so Android 10 sdcardfs and Android 11-15 FUSE never hit EACCES.
 object DeltaFileManager {
-    private const val MAX_READ_BYTES = 256 * 1024 // 256 KB text cap
+    private const val MAX_READ_BYTES = 512 * 1024 // 512 KB text editor cap
 
     private fun masterDir(ctx: Context): File = File(ctx.noBackupFilesDir, "relife_shared_delta").apply {
         File(this, "autoexecute").mkdirs()
@@ -22,48 +25,18 @@ object DeltaFileManager {
 
     private fun sq(s: String): String = "'" + s.replace("'", "'\\''") + "'"
 
-    private fun allowedRoots(ctx: Context): List<String> {
-        val mPath = masterDir(ctx).canonicalPath.trimEnd('/')
-        val roots = mutableListOf(
-            mPath,
-            "/data/media/0/Delta",
-            "/data/media/0/delta",
-            "/storage/emulated/0/Delta",
-            "/storage/emulated/0/delta",
-            "/data/media/0/Android/data/com.roblox.",
-            "/storage/emulated/0/Android/data/com.roblox."
-        )
-        return roots
-    }
-
-    private fun isProtectedRoot(ctx: Context, cleanPath: String): Boolean {
-        val mPath = masterDir(ctx).canonicalPath.trimEnd('/')
-        val p = cleanPath.trimEnd('/')
-        if (p == mPath || p == "$mPath/autoexecute") return true
-        if (p == "/data/media/0/Delta" || p == "/data/media/0/delta" ||
-            p == "/storage/emulated/0/Delta" || p == "/storage/emulated/0/delta"
-        ) return true
-        if (Regex("""^/(data/media/0|storage/emulated/0)/Android/data/com\.roblox\.[A-Za-z0-9_]+(/files)?$""").matches(p)) {
-            return true
-        }
-        return false
-    }
-
-    private fun sanitizePath(ctx: Context, raw: String): String? {
+    private fun normalizePath(raw: String): String? {
         val trimmed = raw.trim().replace('\\', '/')
         if (trimmed.isEmpty() || trimmed.contains('\u0000')) return null
-        val parts = trimmed.split('/').filter { it.isNotEmpty() && it != "." }
-        if (parts.any { it == ".." }) return null
-        val normalized = "/" + parts.joinToString("/")
-        val roots = allowedRoots(ctx)
-        val ok = roots.any { root ->
-            if (root.endsWith(".")) {
-                normalized.startsWith(root)
-            } else {
-                normalized == root || normalized.startsWith("$root/")
+        val parts = mutableListOf<String>()
+        for (seg in trimmed.split('/')) {
+            when {
+                seg.isEmpty() || seg == "." -> continue
+                seg == ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.size - 1)
+                else -> parts.add(seg)
             }
         }
-        return if (ok) normalized else null
+        return if (parts.isEmpty()) "/" else "/" + parts.joinToString("/")
     }
 
     private fun isInsideMaster(ctx: Context, cleanPath: String): Boolean {
@@ -71,8 +44,39 @@ object DeltaFileManager {
         return cleanPath == mPath || cleanPath.startsWith("$mPath/")
     }
 
+    private fun isDangerousRootDelete(cleanPath: String): Boolean {
+        val p = cleanPath.trimEnd('/').ifEmpty { "/" }
+        return p in setOf(
+            "/", "/system", "/vendor", "/product", "/apex", "/proc", "/sys", "/dev",
+            "/data", "/data/data", "/data/media", "/data/media/0",
+            "/data/media/0/Android", "/data/media/0/Android/data",
+            "/storage", "/storage/emulated", "/storage/emulated/0",
+            "/storage/emulated/0/Android", "/storage/emulated/0/Android/data",
+            "/sdcard", "/sdcard/Android", "/sdcard/Android/data"
+        )
+    }
+
+    private fun resolveStorageRoot(): String {
+        if (!RobloxInspector.isRootAvailable()) return "/storage/emulated/0"
+        val out = RobloxInspector.execRoot(
+            "if [ -d /data/media/0 ]; then echo /data/media/0; else echo /storage/emulated/0; fi",
+            timeoutSec = 4L
+        ).trim()
+        return out.ifBlank { "/storage/emulated/0" }
+    }
+
+    private fun mediaFixSnippet(dstSq: String, parentSq: String, isDir: Boolean): String {
+        val mode = if (isDir) "770" else "660"
+        return "case $dstSq in /data/media/*) " +
+            "owner=\$(stat -c '%u:%g' $parentSq 2>/dev/null) || owner=''; " +
+            "[ -n \"\$owner\" ] && chown -R \"\$owner\" $dstSq 2>/dev/null || :; " +
+            "if [ -d $dstSq ]; then find $dstSq -type d -exec chmod 770 {} + 2>/dev/null; find $dstSq -type f -exec chmod 660 {} + 2>/dev/null; " +
+            "else chmod $mode $dstSq 2>/dev/null || :; fi ;; esac"
+    }
+
     fun getOverview(ctx: Context): Map<String, Any?> {
         val rootOk = RobloxInspector.isRootAvailable()
+        val storageRoot = resolveStorageRoot()
         val mDir = masterDir(ctx)
         val mAuto = File(mDir, "autoexecute")
         val mLicense = File(mDir, "license")
@@ -103,13 +107,15 @@ object DeltaFileManager {
         var originalSharedLicense = ""
         var originalSharedHasLicense = false
         var originalSharedAutoCount = 0
+        var storageFreeMb = 0L
+        var storageTotalMb = 0L
         val cloneMeta = mutableMapOf<String, Map<String, String>>()
 
         if (rootOk) {
             val sb = StringBuilder()
-            sb.appendLine("if [ -d /data/media/0 ]; then SROOT=/data/media/0; else SROOT=/storage/emulated/0; fi")
+            sb.appendLine("SROOT=${sq(storageRoot)}")
             sb.appendLine("DROOT=\"\$SROOT/Android/data\"")
-            // Probe original Shared Delta
+            sb.appendLine("df -k \"\$SROOT\" 2>/dev/null | tail -n 1 | awk '{print \"DF|\" \$2 \"|\" \$4}'")
             sb.appendLine(
                 "for sd in \"\$SROOT/Delta\" \"\$SROOT/delta\"; do " +
                     "if [ -d \"\$sd\" ] && [ ! -L \"\$sd\" ]; then " +
@@ -120,7 +126,6 @@ object DeltaFileManager {
                     "if [ -d \"\$c\" ]; then lc=\"\$c/license\"; [ -s \"\$lc\" ] && hl=1; break; fi; done; " +
                     "echo \"SHARED|\$sd|\$au|\$lc|\$hl|\$ac\"; break; fi; done"
             )
-            // Probe each installed clone in one batched root pass
             for (c in rawClones) {
                 val pkg = c["pkg"]?.toString() ?: continue
                 if (!Regex("""^[A-Za-z0-9_.]+$""").matches(pkg)) continue
@@ -144,23 +149,30 @@ object DeltaFileManager {
             val out = RobloxInspector.execRoot(sb.toString(), timeoutSec = 10L)
             for (line in out.lines()) {
                 val cols = line.split('|')
-                if (cols.firstOrNull() == "SHARED" && cols.size >= 6) {
-                    hasOriginalShared = true
-                    originalSharedPath = cols[1]
-                    originalSharedAuto = cols[2]
-                    originalSharedLicense = cols[3]
-                    originalSharedHasLicense = cols[4] == "1"
-                    originalSharedAutoCount = cols[5].toIntOrNull() ?: 0
-                } else if (cols.firstOrNull() == "CLONE" && cols.size >= 9) {
-                    cloneMeta[cols[1]] = mapOf(
-                        "spawned" to cols[2],
-                        "deltaRoot" to cols[3],
-                        "autoPath" to cols[4],
-                        "licensePath" to cols[5],
-                        "workspacePath" to cols[6],
-                        "hasLicense" to cols[7],
-                        "autoCount" to cols[8]
-                    )
+                when {
+                    cols.firstOrNull() == "DF" && cols.size >= 3 -> {
+                        storageTotalMb = (cols[1].trim().toLongOrNull() ?: 0L) / 1024L
+                        storageFreeMb = (cols[2].trim().toLongOrNull() ?: 0L) / 1024L
+                    }
+                    cols.firstOrNull() == "SHARED" && cols.size >= 6 -> {
+                        hasOriginalShared = true
+                        originalSharedPath = cols[1]
+                        originalSharedAuto = cols[2]
+                        originalSharedLicense = cols[3]
+                        originalSharedHasLicense = cols[4] == "1"
+                        originalSharedAutoCount = cols[5].toIntOrNull() ?: 0
+                    }
+                    cols.firstOrNull() == "CLONE" && cols.size >= 9 -> {
+                        cloneMeta[cols[1]] = mapOf(
+                            "spawned" to cols[2],
+                            "deltaRoot" to cols[3],
+                            "autoPath" to cols[4],
+                            "licensePath" to cols[5],
+                            "workspacePath" to cols[6],
+                            "hasLicense" to cols[7],
+                            "autoCount" to cols[8]
+                        )
+                    }
                 }
             }
         }
@@ -186,6 +198,11 @@ object DeltaFileManager {
 
         return mapOf(
             "rootAvailable" to rootOk,
+            "storageRoot" to storageRoot,
+            "downloadPath" to "$storageRoot/Download",
+            "androidDataPath" to "$storageRoot/Android/data",
+            "storageFreeMb" to storageFreeMb,
+            "storageTotalMb" to storageTotalMb,
             "hasOriginalSharedDelta" to hasOriginalShared,
             "originalSharedPath" to originalSharedPath,
             "originalSharedAutoPath" to originalSharedAuto,
@@ -201,67 +218,80 @@ object DeltaFileManager {
         )
     }
 
-    fun listDir(ctx: Context, rawPath: String): Map<String, Any?> {
-        val clean = sanitizePath(ctx, rawPath)
-            ?: return mapOf("ok" to false, "error" to "Path outside allowed Delta folders.", "entries" to emptyList<Any>())
+    fun listDir(ctx: Context, rawPath: String, showHidden: Boolean = true): Map<String, Any?> {
+        val clean = normalizePath(rawPath)
+            ?: return mapOf("ok" to false, "error" to "Invalid path.", "entries" to emptyList<Any>())
 
-        if (isInsideMaster(ctx, clean)) {
+        if (isInsideMaster(ctx, clean) || (!RobloxInspector.isRootAvailable() && File(clean).canRead())) {
             val dir = File(clean)
             if (!dir.exists() || !dir.isDirectory) {
                 return mapOf("ok" to false, "error" to "Folder not found.", "path" to clean, "entries" to emptyList<Any>())
             }
             val list = (dir.listFiles() ?: emptyArray())
+                .filter { showHidden || !it.name.startsWith(".") }
                 .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
                 .map { f ->
                     mapOf(
                         "name" to f.name,
-                        "path" to f.canonicalPath,
+                        "path" to f.absolutePath,
                         "isDir" to f.isDirectory,
+                        "isLink" to false,
                         "size" to if (f.isFile) f.length() else 0L,
-                        "modifiedSec" to (f.lastModified() / 1000L)
+                        "modifiedSec" to (f.lastModified() / 1000L),
+                        "perms" to (if (f.isDirectory) "0755" else "0644"),
+                        "owner" to ""
                     )
                 }
             return mapOf("ok" to true, "path" to clean, "entries" to list)
         }
 
         if (!RobloxInspector.isRootAvailable()) {
-            return mapOf("ok" to false, "error" to "Root access required to browse Android/data.", "path" to clean, "entries" to emptyList<Any>())
+            return mapOf("ok" to false, "error" to "Root access required for $clean.", "path" to clean, "entries" to emptyList<Any>())
         }
 
         val p = sq(clean)
+        val glob = if (clean == "/") {
+            if (showHidden) "/* /.[!.]* /..?*" else "/*"
+        } else {
+            if (showHidden) "$p/* $p/.[!.]* $p/..?*" else "$p/*"
+        }
         val cmd =
             "if [ ! -d $p ]; then echo 'ERR_NOT_DIR'; exit 0; fi; " +
-                "for f in $p/* $p/.[!.]* $p/..?*; do " +
-                "[ -e \"\$f\" ] || continue; " +
+                "for f in $glob; do " +
+                "[ -e \"\$f\" ] || [ -L \"\$f\" ] || continue; " +
                 "name=\"\${f##*/}\"; " +
-                "if [ -d \"\$f\" ]; then t=D; sz=0; else t=F; sz=\$(stat -c '%s' \"\$f\" 2>/dev/null || wc -c < \"\$f\" 2>/dev/null || echo 0); fi; " +
+                "if [ -d \"\$f\" ]; then t=D; sz=0; elif [ -L \"\$f\" ]; then t=L; sz=0; else t=F; sz=\$(stat -c '%s' \"\$f\" 2>/dev/null || wc -c < \"\$f\" 2>/dev/null || echo 0); fi; " +
                 "mt=\$(stat -c '%Y' \"\$f\" 2>/dev/null || echo 0); " +
-                "printf '%s|%s|%s|%s\\n' \"\$t\" \"\$sz\" \"\$mt\" \"\$name\"; " +
+                "pm=\$(stat -c '%a' \"\$f\" 2>/dev/null || echo ''); " +
+                "ow=\$(stat -c '%u:%g' \"\$f\" 2>/dev/null || echo ''); " +
+                "printf '%s|%s|%s|%s|%s|%s\\n' \"\$t\" \"\$sz\" \"\$mt\" \"\$pm\" \"\$ow\" \"\$name\"; " +
                 "done"
-        val out = RobloxInspector.execRoot(cmd, timeoutSec = 8L)
+        val out = RobloxInspector.execRoot(cmd, timeoutSec = 10L)
         if (out.trim() == "ERR_NOT_DIR") {
             return mapOf("ok" to false, "error" to "Folder not found.", "path" to clean, "entries" to emptyList<Any>())
         }
         val entries = mutableListOf<Map<String, Any?>>()
+        val basePrefix = if (clean == "/") "" else clean.trimEnd('/')
         for (line in out.lines()) {
-            val idx1 = line.indexOf('|')
-            if (idx1 <= 0) continue
-            val idx2 = line.indexOf('|', idx1 + 1)
-            if (idx2 <= 0) continue
-            val idx3 = line.indexOf('|', idx2 + 1)
-            if (idx3 <= 0) continue
-            val type = line.substring(0, idx1)
-            val size = line.substring(idx1 + 1, idx2).trim().toLongOrNull() ?: 0L
-            val mtime = line.substring(idx2 + 1, idx3).trim().toLongOrNull() ?: 0L
-            val name = line.substring(idx3 + 1)
+            val parts = line.split('|', limit = 6)
+            if (parts.size < 6) continue
+            val type = parts[0]
+            val size = parts[1].trim().toLongOrNull() ?: 0L
+            val mtime = parts[2].trim().toLongOrNull() ?: 0L
+            val perms = parts[3].trim()
+            val owner = parts[4].trim()
+            val name = parts[5]
             if (name.isEmpty() || name == "." || name == "..") continue
             entries.add(
                 mapOf(
                     "name" to name,
-                    "path" to "${clean.trimEnd('/')}/$name",
+                    "path" to "$basePrefix/$name",
                     "isDir" to (type == "D"),
+                    "isLink" to (type == "L"),
                     "size" to size,
-                    "modifiedSec" to mtime
+                    "modifiedSec" to mtime,
+                    "perms" to perms,
+                    "owner" to owner
                 )
             )
         }
@@ -269,17 +299,79 @@ object DeltaFileManager {
         return mapOf("ok" to true, "path" to clean, "entries" to entries)
     }
 
-    fun readFile(ctx: Context, rawPath: String): Map<String, Any?> {
-        val clean = sanitizePath(ctx, rawPath)
-            ?: return mapOf("ok" to false, "error" to "Path outside allowed Delta folders.")
+    fun searchFiles(ctx: Context, rawRoot: String, query: String): Map<String, Any?> {
+        val clean = normalizePath(rawRoot) ?: return mapOf("ok" to false, "error" to "Invalid path.", "entries" to emptyList<Any>())
+        val q = query.trim()
+        if (q.isEmpty()) return mapOf("ok" to true, "entries" to emptyList<Any>())
+        if (!RobloxInspector.isRootAvailable()) {
+            val rootDir = File(clean)
+            if (!rootDir.canRead()) return mapOf("ok" to false, "error" to "Root required.", "entries" to emptyList<Any>())
+            val hits = mutableListOf<Map<String, Any?>>()
+            runCatching {
+                rootDir.walkTopDown().maxDepth(5).forEach { f ->
+                    if (hits.size < 120 && f.name.contains(q, ignoreCase = true) && f.absolutePath != clean) {
+                        hits.add(
+                            mapOf(
+                                "name" to f.name,
+                                "path" to f.absolutePath,
+                                "isDir" to f.isDirectory,
+                                "size" to if (f.isFile) f.length() else 0L,
+                                "modifiedSec" to (f.lastModified() / 1000L),
+                                "perms" to "",
+                                "owner" to ""
+                            )
+                        )
+                    }
+                }
+            }
+            return mapOf("ok" to true, "entries" to hits)
+        }
+        val safePattern = q.replace(Regex("""['"`$\\;<>|&()]"""), "")
+        if (safePattern.isEmpty()) return mapOf("ok" to true, "entries" to emptyList<Any>())
+        val p = sq(clean)
+        val pat = sq("*$safePattern*")
+        val cmd =
+            "find $p -maxdepth 5 -iname $pat 2>/dev/null | head -n 120 | while IFS= read -r f; do " +
+                "[ -n \"\$f\" ] || continue; " +
+                "if [ -d \"\$f\" ]; then t=D; sz=0; else t=F; sz=\$(stat -c '%s' \"\$f\" 2>/dev/null || echo 0); fi; " +
+                "mt=\$(stat -c '%Y' \"\$f\" 2>/dev/null || echo 0); " +
+                "pm=\$(stat -c '%a' \"\$f\" 2>/dev/null || echo ''); " +
+                "ow=\$(stat -c '%u:%g' \"\$f\" 2>/dev/null || echo ''); " +
+                "printf '%s|%s|%s|%s|%s|%s\\n' \"\$t\" \"\$sz\" \"\$mt\" \"\$pm\" \"\$ow\" \"\$f\"; " +
+                "done"
+        val out = RobloxInspector.execRoot(cmd, timeoutSec = 12L)
+        val entries = mutableListOf<Map<String, Any?>>()
+        for (line in out.lines()) {
+            val parts = line.split('|', limit = 6)
+            if (parts.size < 6) continue
+            val full = parts[5]
+            if (full == clean || full.isBlank()) continue
+            entries.add(
+                mapOf(
+                    "name" to full.substringAfterLast('/'),
+                    "path" to full,
+                    "isDir" to (parts[0] == "D"),
+                    "isLink" to false,
+                    "size" to (parts[1].trim().toLongOrNull() ?: 0L),
+                    "modifiedSec" to (parts[2].trim().toLongOrNull() ?: 0L),
+                    "perms" to parts[3].trim(),
+                    "owner" to parts[4].trim()
+                )
+            )
+        }
+        return mapOf("ok" to true, "entries" to entries)
+    }
 
-        if (isInsideMaster(ctx, clean)) {
+    fun readFile(ctx: Context, rawPath: String): Map<String, Any?> {
+        val clean = normalizePath(rawPath) ?: return mapOf("ok" to false, "error" to "Invalid path.")
+
+        if (isInsideMaster(ctx, clean) || (!RobloxInspector.isRootAvailable() && File(clean).canRead())) {
             val f = File(clean)
             if (!f.exists() || !f.isFile) {
                 return mapOf("ok" to true, "path" to clean, "content" to "", "size" to 0L, "exists" to false)
             }
             if (f.length() > MAX_READ_BYTES) {
-                return mapOf("ok" to false, "error" to "File is too large to edit (>256 KB).")
+                return mapOf("ok" to false, "error" to "File is too large for text editor (>512 KB).")
             }
             return mapOf("ok" to true, "path" to clean, "content" to f.readText(Charsets.UTF_8), "size" to f.length(), "exists" to true)
         }
@@ -302,7 +394,7 @@ object DeltaFileManager {
             when (res) {
                 "NO_FILE" -> mapOf("ok" to true, "path" to clean, "content" to "", "size" to 0L, "exists" to false)
                 "NOT_FILE" -> mapOf("ok" to false, "error" to "Not a regular file.")
-                "TOO_BIG" -> mapOf("ok" to false, "error" to "File is too large to edit (>256 KB).")
+                "TOO_BIG" -> mapOf("ok" to false, "error" to "File is too large for text editor (>512 KB).")
                 "OK" -> mapOf("ok" to true, "path" to clean, "content" to tmp.readText(Charsets.UTF_8), "size" to tmp.length(), "exists" to true)
                 else -> mapOf("ok" to false, "error" to "Could not read file.")
             }
@@ -312,15 +404,13 @@ object DeltaFileManager {
     }
 
     fun writeFile(ctx: Context, rawPath: String, content: String): Map<String, Any?> {
-        val clean = sanitizePath(ctx, rawPath)
-            ?: return mapOf("ok" to false, "error" to "Path outside allowed Delta folders.")
+        val clean = normalizePath(rawPath) ?: return mapOf("ok" to false, "error" to "Invalid path.")
 
         if (isInsideMaster(ctx, clean)) {
             val f = File(clean)
             return runCatching {
                 f.parentFile?.mkdirs()
                 f.writeText(content, Charsets.UTF_8)
-                // If user edited ReLife Shared Master license directly, sync key to all clones too!
                 val mLicense = File(masterDir(ctx), "license").canonicalPath
                 if (clean == mLicense && content.trim().length >= 4) {
                     DeltaCloneStorage.sync(ctx, dashboardKey = content.trim())
@@ -332,23 +422,26 @@ object DeltaFileManager {
         }
 
         if (!RobloxInspector.isRootAvailable()) {
-            return mapOf("ok" to false, "error" to "Root access required to write this file.")
+            return runCatching {
+                val f = File(clean)
+                f.parentFile?.mkdirs()
+                f.writeText(content, Charsets.UTF_8)
+                mapOf("ok" to true, "path" to clean, "message" to "Saved ${f.name}")
+            }.getOrElse {
+                mapOf("ok" to false, "error" to "Root access required to write this file.")
+            }
         }
         val tmp = File.createTempFile("relife_fm_write_", ".tmp", ctx.cacheDir)
         return try {
             tmp.writeText(content, Charsets.UTF_8)
             val src = sq(tmp.absolutePath)
             val dst = sq(clean)
-            val parent = sq(clean.substringBeforeLast('/'))
+            val parent = sq(clean.substringBeforeLast('/').ifEmpty { "/" })
             val cmd =
                 "if [ ! -d $parent ]; then echo 'NO_PARENT'; exit 0; fi; " +
                     "if [ -L $dst ]; then echo 'SYMLINK'; exit 0; fi; " +
                     "cat $src > $dst 2>/dev/null || { echo 'WRITE_ERR'; exit 0; }; " +
-                    "case $dst in /data/media/*) " +
-                    "owner=\$(stat -c '%u:%g' $parent 2>/dev/null) || owner=''; " +
-                    "[ -n \"\$owner\" ] && chown \"\$owner\" $dst 2>/dev/null || :; " +
-                    "chmod 660 $dst 2>/dev/null || : ;; " +
-                    "*) chmod 644 $dst 2>/dev/null || : ;; esac; " +
+                    mediaFixSnippet(dst, parent, isDir = false) + "; " +
                     "echo 'OK'"
             val out = RobloxInspector.execRoot(cmd, timeoutSec = 8L).trim()
             if (out == "OK") {
@@ -361,48 +454,53 @@ object DeltaFileManager {
         }
     }
 
-    fun deletePath(ctx: Context, rawPath: String): Map<String, Any?> {
-        val clean = sanitizePath(ctx, rawPath)
-            ?: return mapOf("ok" to false, "error" to "Path outside allowed Delta folders.")
-        if (isProtectedRoot(ctx, clean)) {
-            return mapOf("ok" to false, "error" to "Cannot delete a protected Delta root folder.")
+    fun deletePaths(ctx: Context, rawPaths: List<String>): Map<String, Any?> {
+        val cleaned = rawPaths.mapNotNull { normalizePath(it) }.distinct()
+        if (cleaned.isEmpty()) return mapOf("ok" to false, "error" to "No targets selected.")
+        if (cleaned.any { isDangerousRootDelete(it) }) {
+            return mapOf("ok" to false, "error" to "Refused to delete a protected system/root directory.")
         }
-        if (isInsideMaster(ctx, clean)) {
-            val f = File(clean)
-            val ok = runCatching { f.deleteRecursively() }.getOrDefault(false)
-            return mapOf("ok" to ok, "message" to if (ok) "Deleted ${f.name}" else "Delete failed.")
+        var deleted = 0
+        val rootTargets = mutableListOf<String>()
+        for (p in cleaned) {
+            if (isInsideMaster(ctx, p)) {
+                if (runCatching { File(p).deleteRecursively() }.getOrDefault(false)) deleted++
+            } else {
+                rootTargets.add(p)
+            }
         }
-        if (!RobloxInspector.isRootAvailable()) {
-            return mapOf("ok" to false, "error" to "Root access required.")
+        if (rootTargets.isNotEmpty()) {
+            if (!RobloxInspector.isRootAvailable()) {
+                for (p in rootTargets) {
+                    if (runCatching { File(p).deleteRecursively() }.getOrDefault(false)) deleted++
+                }
+            } else {
+                val sb = StringBuilder()
+                for (p in rootTargets) {
+                    sb.appendLine("rm -rf ${sq(p)} 2>/dev/null && echo D_OK")
+                }
+                val out = RobloxInspector.execRoot(sb.toString(), timeoutSec = 15L)
+                deleted += out.lines().count { it.trim() == "D_OK" }
+            }
         }
-        val p = sq(clean)
-        val out = RobloxInspector.execRoot("rm -rf $p 2>/dev/null && echo OK || echo ERR", timeoutSec = 8L).trim()
-        return if (out == "OK") {
-            mapOf("ok" to true, "message" to "Deleted ${clean.substringAfterLast('/')}")
-        } else {
-            mapOf("ok" to false, "error" to "Could not delete target.")
-        }
+        return mapOf(
+            "ok" to (deleted > 0),
+            "deleted" to deleted,
+            "message" to "Deleted $deleted/${cleaned.size} item(s)."
+        )
     }
 
     fun createDir(ctx: Context, rawPath: String): Map<String, Any?> {
-        val clean = sanitizePath(ctx, rawPath)
-            ?: return mapOf("ok" to false, "error" to "Path outside allowed Delta folders.")
-        if (isInsideMaster(ctx, clean)) {
-            val ok = File(clean).mkdirs()
+        val clean = normalizePath(rawPath) ?: return mapOf("ok" to false, "error" to "Invalid path.")
+        if (isInsideMaster(ctx, clean) || !RobloxInspector.isRootAvailable()) {
+            val ok = runCatching { File(clean).mkdirs() }.getOrDefault(false)
             return mapOf("ok" to ok, "path" to clean, "message" to if (ok) "Folder created" else "Could not create folder")
         }
-        if (!RobloxInspector.isRootAvailable()) {
-            return mapOf("ok" to false, "error" to "Root access required.")
-        }
         val dst = sq(clean)
-        val parent = sq(clean.substringBeforeLast('/'))
+        val parent = sq(clean.substringBeforeLast('/').ifEmpty { "/" })
         val out = RobloxInspector.execRoot(
             "mkdir -p $dst 2>/dev/null || { echo ERR; exit 0; }; " +
-                "case $dst in /data/media/*) " +
-                "owner=\$(stat -c '%u:%g' $parent 2>/dev/null) || owner=''; " +
-                "[ -n \"\$owner\" ] && chown \"\$owner\" $dst 2>/dev/null || :; " +
-                "chmod 770 $dst 2>/dev/null || : ;; esac; " +
-                "echo OK",
+                mediaFixSnippet(dst, parent, isDir = true) + "; echo OK",
             timeoutSec = 6L
         ).trim()
         return if (out == "OK") {
@@ -412,10 +510,288 @@ object DeltaFileManager {
         }
     }
 
-    /**
-     * Syncs the Delta key, Setup Rejoiner scripts, AND any custom user scripts inside
-     * ReLife Shared Master's autoexecute/ folder to every detected clone folder + original Shared Delta.
-     */
+    fun renamePath(ctx: Context, rawSrc: String, newName: String): Map<String, Any?> {
+        val src = normalizePath(rawSrc) ?: return mapOf("ok" to false, "error" to "Invalid source path.")
+        val cleanName = newName.trim()
+        if (cleanName.isEmpty() || cleanName.contains('/') || cleanName == "." || cleanName == "..") {
+            return mapOf("ok" to false, "error" to "Invalid name.")
+        }
+        if (isDangerousRootDelete(src)) {
+            return mapOf("ok" to false, "error" to "Cannot rename a protected system folder.")
+        }
+        val parent = src.substringBeforeLast('/').ifEmpty { "/" }
+        val dst = if (parent == "/") "/$cleanName" else "$parent/$cleanName"
+        if (src == dst) return mapOf("ok" to true, "path" to dst, "message" to "Unchanged")
+
+        if (isInsideMaster(ctx, src) && isInsideMaster(ctx, dst)) {
+            val ok = runCatching { File(src).renameTo(File(dst)) }.getOrDefault(false)
+            return mapOf("ok" to ok, "path" to dst, "message" to if (ok) "Renamed to $cleanName" else "Rename failed")
+        }
+        if (!RobloxInspector.isRootAvailable()) {
+            val ok = runCatching { File(src).renameTo(File(dst)) }.getOrDefault(false)
+            return mapOf("ok" to ok, "path" to dst, "message" to if (ok) "Renamed to $cleanName" else "Root required to rename")
+        }
+        val out = RobloxInspector.execRoot("mv -f ${sq(src)} ${sq(dst)} 2>/dev/null && echo OK || echo ERR", timeoutSec = 8L).trim()
+        return if (out == "OK") {
+            mapOf("ok" to true, "path" to dst, "message" to "Renamed to $cleanName")
+        } else {
+            mapOf("ok" to false, "error" to "Rename failed.")
+        }
+    }
+
+    fun copyOrMove(ctx: Context, rawSources: List<String>, rawDestDir: String, move: Boolean): Map<String, Any?> {
+        val destDir = normalizePath(rawDestDir) ?: return mapOf("ok" to false, "error" to "Invalid destination folder.")
+        val sources = rawSources.mapNotNull { normalizePath(it) }.distinct()
+        if (sources.isEmpty()) return mapOf("ok" to false, "error" to "Nothing to paste.")
+        if (!RobloxInspector.isRootAvailable()) {
+            return mapOf("ok" to false, "error" to "Root access required for copy/move.")
+        }
+        val dstDirSq = sq(destDir)
+        val sb = StringBuilder()
+        sb.appendLine("if [ ! -d $dstDirSq ]; then echo NO_DEST; exit 0; fi")
+        for (src in sources) {
+            val name = src.substringAfterLast('/')
+            if (name.isEmpty()) continue
+            val dst = if (destDir == "/") "/$name" else "$destDir/$name"
+            if (src == dst || dst.startsWith("$src/")) continue
+            val srcSq = sq(src)
+            val dstSq = sq(dst)
+            val op = if (move) {
+                "(mv -f $srcSq $dstSq 2>/dev/null || (cp -a $srcSq $dstSq 2>/dev/null && rm -rf $srcSq 2>/dev/null))"
+            } else {
+                "(cp -a $srcSq $dstSq 2>/dev/null || cp -r $srcSq $dstSq 2>/dev/null)"
+            }
+            sb.appendLine("if $op; then ${mediaFixSnippet(dstSq, dstDirSq, isDir = false)}; echo OP_OK; fi")
+        }
+        val out = RobloxInspector.execRoot(sb.toString(), timeoutSec = 30L)
+        if (out.contains("NO_DEST")) return mapOf("ok" to false, "error" to "Destination folder not found.")
+        val count = out.lines().count { it.trim() == "OP_OK" }
+        val verb = if (move) "Moved" else "Copied"
+        return mapOf("ok" to (count > 0), "count" to count, "message" to "$verb $count/${sources.size} item(s)!")
+    }
+
+    fun chmodPath(ctx: Context, rawPath: String, mode: String, recursive: Boolean = false): Map<String, Any?> {
+        val clean = normalizePath(rawPath) ?: return mapOf("ok" to false, "error" to "Invalid path.")
+        val cleanMode = mode.trim().removePrefix("0").ifEmpty { "660" }
+        if (!Regex("""^[0-7]{3,4}$""").matches(cleanMode)) {
+            return mapOf("ok" to false, "error" to "Invalid octal mode (example: 660, 644, 755).")
+        }
+        if (!RobloxInspector.isRootAvailable()) {
+            return mapOf("ok" to false, "error" to "Root access required for chmod.")
+        }
+        val flag = if (recursive) "-R " else ""
+        val out = RobloxInspector.execRoot("chmod $flag$cleanMode ${sq(clean)} 2>/dev/null && echo OK || echo ERR", timeoutSec = 10L).trim()
+        return if (out == "OK") {
+            mapOf("ok" to true, "message" to "Permissions set to $cleanMode")
+        } else {
+            mapOf("ok" to false, "error" to "chmod failed.")
+        }
+    }
+
+    fun fixMediaPerms(ctx: Context, rawPath: String): Map<String, Any?> {
+        val clean = normalizePath(rawPath) ?: return mapOf("ok" to false, "error" to "Invalid path.")
+        if (!RobloxInspector.isRootAvailable()) return mapOf("ok" to false, "error" to "Root required.")
+        val dst = sq(clean)
+        val parent = sq(clean.substringBeforeLast('/').ifEmpty { "/" })
+        val out = RobloxInspector.execRoot(
+            mediaFixSnippet(dst, parent, isDir = true) + "; echo OK",
+            timeoutSec = 15L
+        ).trim()
+        return mapOf("ok" to (out == "OK"), "message" to if (out == "OK") "Fixed Android/data ownership & 0660/0770 permissions!" else "Fix failed.")
+    }
+
+    fun listZipContents(ctx: Context, rawZipPath: String): Map<String, Any?> {
+        val clean = normalizePath(rawZipPath) ?: return mapOf("ok" to false, "error" to "Invalid archive path.")
+        val stage = File.createTempFile("relife_zip_view_", ".zip", ctx.cacheDir)
+        return try {
+            val ready = copyPathToLocalFile(clean, stage)
+            if (!ready) return mapOf("ok" to false, "error" to "Could not read archive.")
+            val rows = mutableListOf<Map<String, Any?>>()
+            ZipFile(stage).use { zf ->
+                val en = zf.entries()
+                while (en.hasMoreElements() && rows.size < 400) {
+                    val ze = en.nextElement()
+                    rows.add(
+                        mapOf(
+                            "name" to ze.name,
+                            "isDir" to ze.isDirectory,
+                            "size" to ze.size.coerceAtLeast(0L),
+                            "compressedSize" to ze.compressedSize.coerceAtLeast(0L)
+                        )
+                    )
+                }
+            }
+            mapOf("ok" to true, "entries" to rows, "count" to rows.size)
+        } catch (t: Throwable) {
+            mapOf("ok" to false, "error" to (t.message ?: "Invalid ZIP/APK archive"))
+        } finally {
+            runCatching { stage.delete() }
+        }
+    }
+
+    fun extractZip(ctx: Context, rawZipPath: String, rawDestDir: String): Map<String, Any?> {
+        val cleanZip = normalizePath(rawZipPath) ?: return mapOf("ok" to false, "error" to "Invalid archive path.")
+        val destDir = normalizePath(rawDestDir) ?: return mapOf("ok" to false, "error" to "Invalid destination.")
+        val stageZip = File.createTempFile("relife_unzip_", ".zip", ctx.cacheDir)
+        val stageOut = File(ctx.cacheDir, "relife_unzip_out_${System.currentTimeMillis()}").apply { mkdirs() }
+        return try {
+            if (!copyPathToLocalFile(cleanZip, stageZip)) {
+                return mapOf("ok" to false, "error" to "Could not read archive.")
+            }
+            var extracted = 0
+            val outCanon = stageOut.canonicalPath + File.separator
+            ZipInputStream(BufferedInputStream(FileInputStream(stageZip))).use { zis ->
+                var ze: ZipEntry? = zis.nextEntry
+                while (ze != null) {
+                    val outFile = File(stageOut, ze.name)
+                    if (!outFile.canonicalPath.startsWith(outCanon)) {
+                        ze = zis.nextEntry
+                        continue
+                    }
+                    if (ze.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        BufferedOutputStream(FileOutputStream(outFile)).use { bos ->
+                            zis.copyTo(bos, 16384)
+                        }
+                        extracted++
+                    }
+                    zis.closeEntry()
+                    ze = zis.nextEntry
+                }
+            }
+            if (isInsideMaster(ctx, destDir) || !RobloxInspector.isRootAvailable()) {
+                val target = File(destDir).apply { mkdirs() }
+                stageOut.copyRecursively(target, overwrite = true)
+                return mapOf("ok" to true, "count" to extracted, "message" to "Extracted $extracted file(s)!")
+            }
+            val dstSq = sq(destDir)
+            val parentSq = sq(destDir.substringBeforeLast('/').ifEmpty { "/" })
+            val srcSq = sq(stageOut.absolutePath)
+            val out = RobloxInspector.execRoot(
+                "mkdir -p $dstSq && cp -a $srcSq/. $dstSq/ 2>/dev/null && " +
+                    mediaFixSnippet(dstSq, parentSq, isDir = true) + " && echo OK || echo ERR",
+                timeoutSec = 30L
+            ).trim()
+            if (out == "OK") {
+                mapOf("ok" to true, "count" to extracted, "message" to "Extracted $extracted file(s) to ${destDir.substringAfterLast('/')}!")
+            } else {
+                mapOf("ok" to false, "error" to "Could not copy extracted files to destination.")
+            }
+        } catch (t: Throwable) {
+            mapOf("ok" to false, "error" to (t.message ?: "Extract failed"))
+        } finally {
+            runCatching { stageZip.delete() }
+            runCatching { stageOut.deleteRecursively() }
+        }
+    }
+
+    fun compressToZip(ctx: Context, rawSources: List<String>, rawZipPath: String): Map<String, Any?> {
+        val sources = rawSources.mapNotNull { normalizePath(it) }.distinct()
+        val zipPath = normalizePath(rawZipPath) ?: return mapOf("ok" to false, "error" to "Invalid zip path.")
+        if (sources.isEmpty()) return mapOf("ok" to false, "error" to "No files selected to zip.")
+        val stageIn = File(ctx.cacheDir, "relife_zip_in_${System.currentTimeMillis()}").apply { mkdirs() }
+        val stageZip = File.createTempFile("relife_zip_out_", ".zip", ctx.cacheDir)
+        return try {
+            val sb = StringBuilder()
+            for (s in sources) {
+                if (isInsideMaster(ctx, s) || !RobloxInspector.isRootAvailable()) {
+                    val f = File(s)
+                    if (f.exists()) f.copyRecursively(File(stageIn, f.name), overwrite = true)
+                } else {
+                    sb.appendLine("cp -a ${sq(s)} ${sq(stageIn.absolutePath)}/ 2>/dev/null")
+                }
+            }
+            if (sb.isNotEmpty()) {
+                sb.appendLine("chmod -R a+rX ${sq(stageIn.absolutePath)} 2>/dev/null")
+                RobloxInspector.execRoot(sb.toString(), timeoutSec = 25L)
+            }
+            var added = 0
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(stageZip))).use { zos ->
+                fun addRecursive(file: File, baseRel: String) {
+                    val rel = if (baseRel.isEmpty()) file.name else "$baseRel/${file.name}"
+                    if (file.isDirectory) {
+                        val kids = file.listFiles() ?: emptyArray()
+                        if (kids.isEmpty()) {
+                            zos.putNextEntry(ZipEntry("$rel/"))
+                            zos.closeEntry()
+                        } else {
+                            for (k in kids) addRecursive(k, rel)
+                        }
+                    } else if (file.isFile) {
+                        zos.putNextEntry(ZipEntry(rel))
+                        FileInputStream(file).use { it.copyTo(zos, 16384) }
+                        zos.closeEntry()
+                        added++
+                    }
+                }
+                (stageIn.listFiles() ?: emptyArray()).forEach { addRecursive(it, "") }
+            }
+            if (added == 0) return mapOf("ok" to false, "error" to "No readable files found to compress.")
+            if (isInsideMaster(ctx, zipPath) || !RobloxInspector.isRootAvailable()) {
+                val outF = File(zipPath)
+                outF.parentFile?.mkdirs()
+                stageZip.copyTo(outF, overwrite = true)
+                return mapOf("ok" to true, "count" to added, "message" to "Compressed $added file(s) into ${outF.name}!")
+            }
+            val dstSq = sq(zipPath)
+            val parentSq = sq(zipPath.substringBeforeLast('/').ifEmpty { "/" })
+            val out = RobloxInspector.execRoot(
+                "cat ${sq(stageZip.absolutePath)} > $dstSq 2>/dev/null && " +
+                    mediaFixSnippet(dstSq, parentSq, isDir = false) + " && echo OK || echo ERR",
+                timeoutSec = 20L
+            ).trim()
+            if (out == "OK") {
+                mapOf("ok" to true, "count" to added, "message" to "Compressed $added file(s) into ${zipPath.substringAfterLast('/')}!")
+            } else {
+                mapOf("ok" to false, "error" to "Could not write zip file.")
+            }
+        } catch (t: Throwable) {
+            mapOf("ok" to false, "error" to (t.message ?: "Compress failed"))
+        } finally {
+            runCatching { stageIn.deleteRecursively() }
+            runCatching { stageZip.delete() }
+        }
+    }
+
+    fun installApk(ctx: Context, rawApkPath: String): Map<String, Any?> {
+        val clean = normalizePath(rawApkPath) ?: return mapOf("ok" to false, "error" to "Invalid APK path.")
+        if (!RobloxInspector.isRootAvailable()) {
+            return mapOf("ok" to false, "error" to "Root access required for silent APK install.")
+        }
+        val tmpStage = "/data/local/tmp/relife_fm_install_${System.currentTimeMillis()}.apk"
+        val out = RobloxInspector.execRoot(
+            "rm -f '$tmpStage'; " +
+                "cat ${sq(clean)} > '$tmpStage' 2>/dev/null || cp -f ${sq(clean)} '$tmpStage' 2>/dev/null; " +
+                "chmod 644 '$tmpStage' 2>/dev/null; " +
+                "pm install -r -g -d '$tmpStage' 2>&1 || pm install -r '$tmpStage' 2>&1; " +
+                "rm -f '$tmpStage'",
+            timeoutSec = 90L
+        )
+        val ok = out.contains("Success", ignoreCase = true)
+        return mapOf(
+            "ok" to ok,
+            "message" to if (ok) "Installed ${clean.substringAfterLast('/')}!" else "Install failed: ${out.lines().lastOrNull { it.isNotBlank() }.orEmpty()}"
+        )
+    }
+
+    private fun copyPathToLocalFile(cleanPath: String, dest: File): Boolean {
+        val f = File(cleanPath)
+        if (f.exists() && f.canRead()) {
+            f.copyTo(dest, overwrite = true)
+            return dest.exists() && dest.length() > 0L
+        }
+        if (!RobloxInspector.isRootAvailable()) return false
+        val res = RobloxInspector.execRoot(
+            "cat ${sq(cleanPath)} > ${sq(dest.absolutePath)} 2>/dev/null && chmod 644 ${sq(dest.absolutePath)} 2>/dev/null && echo OK",
+            timeoutSec = 15L
+        ).trim()
+        return res == "OK" && dest.exists() && dest.length() > 0L
+    }
+
+    // Syncs Delta key, Setup Rejoiner scripts, and any custom user scripts inside
+    // ReLife Shared Master autoexecute/ to every detected clone folder + original Shared Delta.
     fun syncAllNow(ctx: Context): Map<String, Any?> {
         if (!RobloxInspector.isRootAvailable()) {
             return mapOf("ok" to false, "message" to "Root access required to sync clone folders.")
@@ -425,7 +801,6 @@ object DeltaFileManager {
         val masterKey = if (mLicense.exists()) mLicense.readText().trim() else ""
         val storageRes = DeltaCloneStorage.sync(ctx, dashboardKey = masterKey, scanLegacy = true)
 
-        // Also copy any custom user-added scripts from relife_shared_delta/autoexecute/ (excluding relife_*.lua)
         val customFiles = File(mDir, "autoexecute").listFiles()
             ?.filter { it.isFile && !it.name.startsWith("relife_") && it.length() <= MAX_READ_BYTES }
             ?: emptyList()
@@ -453,10 +828,8 @@ object DeltaFileManager {
                         sb.appendLine(
                             "if [ -d $dSq ] && [ ! -L $dstSq ]; then " +
                                 "cat $srcSq > $dstSq 2>/dev/null && (" +
-                                "case $dstSq in /data/media/*) " +
-                                "o=\$(stat -c '%u:%g' $dSq 2>/dev/null) || o=''; " +
-                                "[ -n \"\$o\" ] && chown \"\$o\" $dstSq 2>/dev/null || :; " +
-                                "chmod 660 $dstSq 2>/dev/null || : ;; esac) && echo C_OK; fi"
+                                mediaFixSnippet(dstSq, dSq, isDir = false) +
+                                ") && echo C_OK; fi"
                         )
                     }
                 }

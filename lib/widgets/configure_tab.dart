@@ -224,7 +224,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'DELTA FILE MANAGER',
+                              'FILE MANAGER (ROOT)',
                               style: TextStyle(
                                 color: CyberColors.textPrimary,
                                 fontSize: 14,
@@ -234,7 +234,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
                             ),
                             SizedBox(height: 2),
                             Text(
-                              'Manage ReLife Shared Master, AutoExecute scripts & clone folders',
+                              'Full MT/ZArchiver root browser, ZIP/APK tools, editor & Delta sync',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(color: CyberColors.textSecondary, fontSize: 11.5),

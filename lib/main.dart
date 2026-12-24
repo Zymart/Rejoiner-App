@@ -1615,7 +1615,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
               ),
             ],
             IconButton(
-              tooltip: 'Delta File Manager',
+              tooltip: 'File Manager',
               onPressed: _openDeltaFileManager,
               icon: const Icon(Icons.folder_special_rounded, color: CyberColors.emerald, size: 21),
             ),

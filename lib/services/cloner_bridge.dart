@@ -390,8 +390,20 @@ class ClonerBridge {
     return res.map((k, v) => MapEntry(k.toString(), v));
   }
 
-  static Future<Map<String, dynamic>> fmListDir(String path) async {
-    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmListDir', {'path': path});
+  static Future<Map<String, dynamic>> fmListDir(String path, {bool showHidden = true}) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'fmListDir',
+      {'path': path, 'showHidden': showHidden},
+    );
+    if (res == null) return const {'ok': false, 'error': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> fmSearchFiles(String path, String query) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'fmSearchFiles',
+      {'path': path, 'query': query},
+    );
     if (res == null) return const {'ok': false, 'error': 'No response'};
     return res.map((k, v) => MapEntry(k.toString(), v));
   }
@@ -411,14 +423,77 @@ class ClonerBridge {
     return res.map((k, v) => MapEntry(k.toString(), v));
   }
 
-  static Future<Map<String, dynamic>> fmDeletePath(String path) async {
-    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmDeletePath', {'path': path});
+  static Future<Map<String, dynamic>> fmDeletePaths(List<String> paths) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmDeletePaths', {'paths': paths});
     if (res == null) return const {'ok': false, 'error': 'No response'};
     return res.map((k, v) => MapEntry(k.toString(), v));
   }
 
   static Future<Map<String, dynamic>> fmCreateDir(String path) async {
     final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmCreateDir', {'path': path});
+    if (res == null) return const {'ok': false, 'error': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> fmRenamePath(String src, String newName) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'fmRenamePath',
+      {'src': src, 'newName': newName},
+    );
+    if (res == null) return const {'ok': false, 'error': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> fmCopyOrMove(List<String> sources, String destDir, {required bool move}) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'fmCopyOrMove',
+      {'sources': sources, 'destDir': destDir, 'move': move},
+    );
+    if (res == null) return const {'ok': false, 'error': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> fmChmodPath(String path, String mode, {bool recursive = false}) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'fmChmodPath',
+      {'path': path, 'mode': mode, 'recursive': recursive},
+    );
+    if (res == null) return const {'ok': false, 'error': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> fmFixMediaPerms(String path) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmFixMediaPerms', {'path': path});
+    if (res == null) return const {'ok': false, 'error': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> fmListZip(String path) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmListZip', {'path': path});
+    if (res == null) return const {'ok': false, 'error': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> fmExtractZip(String zipPath, String destDir) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'fmExtractZip',
+      {'zipPath': zipPath, 'destDir': destDir},
+    );
+    if (res == null) return const {'ok': false, 'error': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> fmCompressZip(List<String> sources, String zipPath) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'fmCompressZip',
+      {'sources': sources, 'zipPath': zipPath},
+    );
+    if (res == null) return const {'ok': false, 'error': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> fmInstallApk(String path) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmInstallApk', {'path': path});
     if (res == null) return const {'ok': false, 'error': 'No response'};
     return res.map((k, v) => MapEntry(k.toString(), v));
   }
