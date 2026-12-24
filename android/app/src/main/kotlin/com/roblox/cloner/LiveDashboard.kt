@@ -28,14 +28,14 @@ object LiveDashboard {
     private const val LIVE_VERSION = 2
     private const val SERVICE = "com.robloxcloner.runtime.LiveSessionService"
     private const val PERMISSION = "com.roblox.cloner.permission.LIVE_SESSION"
-    // Portrait: 600x1066 @ 200dpi (480x853dp normal phone scale, 31% lighter GPU load for smooth Seaphone streaming!)
-    // Landscape: 1066x600 @ 133dpi (720dp tablet landscape, 31% lighter GPU load!)
-    private const val LAND_WIDTH = 1066
-    private const val LAND_HEIGHT = 600
-    private const val LAND_DPI = 133
-    private const val PORT_WIDTH = 600
-    private const val PORT_HEIGHT = 1066
-    private const val PORT_DPI = 200
+    // Portrait: 720x1280 @ 220dpi (524dp wide; even if WebView ignores wm density and uses 320dpi it stays 360dp!)
+    // Landscape: 1280x720 @ 180dpi (crisp standard 720p tablet landscape)
+    private const val LAND_WIDTH = 1280
+    private const val LAND_HEIGHT = 720
+    private const val LAND_DPI = 180
+    private const val PORT_WIDTH = 720
+    private const val PORT_HEIGHT = 1280
+    private const val PORT_DPI = 220
     private const val START = 1
     private const val TOUCH = 2
     private const val END = 3
@@ -796,9 +796,11 @@ object LiveDashboard {
                         "appops set '$safePkg' PLAY_AUDIO ignore >/dev/null 2>&1; "
                     } else ""
                     val wmPrefix = mutePrefix +
-                        "wm density $dpi -d $displayId >/dev/null 2>&1; " +
-                        "wm set-ignore-orientation-request -d $displayId true >/dev/null 2>&1; " +
-                        "wm fixed-to-user-rotation -d $displayId enabled >/dev/null 2>&1; "
+                        "wm size ${width}x${height} -d $displayId >/dev/null 2>&1 || true; " +
+                        "wm density $dpi -d $displayId >/dev/null 2>&1 || true; " +
+                        "wm set-ignore-orientation-request -d $displayId true >/dev/null 2>&1 || true; " +
+                        "wm fixed-to-user-rotation -d $displayId enabled >/dev/null 2>&1 || true; " +
+                        "sleep 0.08; "
                     var out = RobloxInspector.execRoot(wmPrefix + cmd, timeoutSec = 15L)
                     // After a ReLife reinstall/update, the old VirtualDisplay was destroyed so Android may print
                     // "Warning: Activity not started..." leaving the new VirtualDisplay solid black.
@@ -844,7 +846,11 @@ object LiveDashboard {
             val dId = RootDisplayClient.displayIds[pkg]
             if (dId != null && dId > 0) {
                 worker.execute {
-                    RobloxInspector.execRoot("wm density $newDpi -d $dId >/dev/null 2>&1", timeoutSec = 4L)
+                    RobloxInspector.execRoot(
+                        "wm size ${w}x${h} -d $dId >/dev/null 2>&1 || true; " +
+                            "wm density $newDpi -d $dId >/dev/null 2>&1 || true",
+                        timeoutSec = 4L
+                    )
                 }
             }
             publish()

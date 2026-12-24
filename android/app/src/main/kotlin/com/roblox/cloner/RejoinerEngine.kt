@@ -261,18 +261,14 @@ object RejoinerEngine {
     fun liveModeChanged(ctx: Context, enabled: Boolean) {
         displayGeneration.incrementAndGet()
         pendingInitialPurge.set(false)
-        pendingDisplaySetup.set(!enabled && running.get())
+        pendingDisplaySetup.set(false)
         slotStates.values.forEach {
             it.hiddenWindowStrikes = 0
             it.noGameStrikes = 0
             it.freezeStrikes = 0
             it.lastCpuTicks = -1L
         }
-        if (enabled) {
-            RejoinerOverlayController.hide()
-        } else if (running.get()) {
-            RejoinerOverlayController.showOrUpdate(ctx.applicationContext, paused.get())
-        }
+        RejoinerOverlayController.hide()
     }
 
     fun loadConfig(ctx: Context): Config {
@@ -433,7 +429,7 @@ object RejoinerEngine {
             runCatching { RejoinerService.restoreService(appCtx) }
         } else {
             persistRuntimeState(appCtx)
-            RejoinerOverlayController.showOrUpdate(appCtx, isPaused = false)
+            RejoinerOverlayController.hide()
             restartSchedulerLoop(appCtx, cfg)
         }
     }
@@ -565,7 +561,7 @@ object RejoinerEngine {
         if (!running.get()) return
         paused.set(true)
         persistRuntimeState(ctx.applicationContext)
-        RejoinerOverlayController.showOrUpdate(ctx.applicationContext, isPaused = true)
+        RejoinerOverlayController.hide()
         slotStates.values.forEach {
             it.freezeStrikes = 0
             it.lastCpuTicks = -1L
@@ -582,7 +578,7 @@ object RejoinerEngine {
         paused.set(false)
         lastGlobalLaunchMs = 0L
         persistRuntimeState(ctx.applicationContext)
-        RejoinerOverlayController.showOrUpdate(ctx.applicationContext, isPaused = false)
+        RejoinerOverlayController.hide()
         sendWebhookAsync(loadConfig(ctx.applicationContext), "▶️ **ReLife Auto-Rejoiner Resumed**")
     }
 

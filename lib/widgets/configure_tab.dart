@@ -274,12 +274,6 @@ class _ConfigureTabState extends State<ConfigureTab> {
               value: _cfg.autoStartOnBoot,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(autoStartOnBoot: v)),
             ),
-            _switchTile(
-              title: 'Pre-Tile Windows on Launch',
-              subtitle: 'Fits each window to the current portrait or landscape layout',
-              value: _cfg.autoTileOnLaunch,
-              onChanged: (v) => setState(() => _cfg = _cfg.copyWith(autoTileOnLaunch: v)),
-            ),
             const Divider(color: CyberColors.border, height: 22),
             _sliderTile(
               label: 'Launch Stagger Delay (Anti-Lag)',
@@ -313,7 +307,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
         const SizedBox(height: 14),
         _sectionCard(
           icon: Icons.tune_rounded,
-          title: 'PERFORMANCE & WINDOW LAYOUT',
+          title: 'PERFORMANCE & PERMISSIONS',
           accent: CyberColors.violet,
           children: [
             _switchTile(
@@ -327,28 +321,6 @@ class _ConfigureTabState extends State<ConfigureTab> {
               subtitle: 'Holds partial wake lock while Rejoiner is active',
               value: _cfg.keepAwake,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(keepAwake: v)),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Quick Arrange Clones',
-              style: TextStyle(color: CyberColors.textSecondary, fontSize: 11.5, fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: ['Stack', '1x1', '1x2', '2x2', '3x2'].map((preset) {
-                return OutlinedButton(
-                  onPressed: widget.clones.isEmpty ? null : () => widget.onApplyGrid(preset),
-                  style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: CyberColors.border),
-                    foregroundColor: CyberColors.cyan,
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                  child: Text(preset, style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.w800)),
-                );
-              }).toList(),
             ),
             const SizedBox(height: 10),
             SizedBox(
