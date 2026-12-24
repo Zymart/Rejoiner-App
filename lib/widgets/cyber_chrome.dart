@@ -25,24 +25,30 @@ class _CyberGridPainter extends CustomPainter {
     final bgPaint = Paint()..color = CyberColors.bg;
     canvas.drawRect(Offset.zero & size, bgPaint);
 
-    // Restrained OLED ambient top sheen matching ReLife web dashboard
-    final glowTop = Paint()
+    // Iridescent Obsidian Bento ambient washes (violet + cyan + subtle emerald) — static CustomPaint = zero flicker!
+    final glowViolet = Paint()
       ..shader = RadialGradient(
-        colors: [CyberColors.emerald.withValues(alpha: 0.11), Colors.transparent],
-      ).createShader(Rect.fromCircle(center: Offset(size.width * 0.5, -20), radius: size.width * 0.85));
-    canvas.drawRect(Offset.zero & size, glowTop);
+        colors: [CyberColors.violet.withValues(alpha: 0.16), Colors.transparent],
+      ).createShader(Rect.fromCircle(center: Offset(size.width * 0.15, 20), radius: size.width * 0.80));
+    canvas.drawRect(Offset.zero & size, glowViolet);
 
-    final glowCorner = Paint()
+    final glowCyan = Paint()
       ..shader = RadialGradient(
-        colors: [Colors.white.withValues(alpha: 0.035), Colors.transparent],
-      ).createShader(Rect.fromCircle(center: Offset(size.width * 0.92, 60), radius: 220));
-    canvas.drawRect(Offset.zero & size, glowCorner);
+        colors: [CyberColors.cyan.withValues(alpha: 0.12), Colors.transparent],
+      ).createShader(Rect.fromCircle(center: Offset(size.width * 0.92, 120), radius: size.width * 0.72));
+    canvas.drawRect(Offset.zero & size, glowCyan);
 
-    // Subtle precision architectural grid
+    final glowBottom = Paint()
+      ..shader = RadialGradient(
+        colors: [CyberColors.emerald.withValues(alpha: 0.08), Colors.transparent],
+      ).createShader(Rect.fromCircle(center: Offset(size.width * 0.50, size.height * 0.98), radius: size.width * 0.82));
+    canvas.drawRect(Offset.zero & size, glowBottom);
+
+    // Precision architectural grid
     final gridPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.028)
+      ..color = Colors.white.withValues(alpha: 0.022)
       ..strokeWidth = 0.7;
-    const step = 44.0;
+    const step = 48.0;
     for (double x = 0; x < size.width; x += step) {
       canvas.drawLine(Offset(x, 0), Offset(x, size.height), gridPaint);
     }

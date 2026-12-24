@@ -210,14 +210,46 @@ class RejoinerTab extends StatelessWidget {
   }
 
   Widget _buildStartHeroButton() {
-    return _buildActionButton(
-      label: 'START REJOINER',
-      icon: Icons.play_arrow_rounded,
-      colors: [CyberColors.emerald, CyberColors.cyan],
-      glow: CyberColors.emerald,
-      verticalPad: 24,
-      fontSize: 19,
-      onTap: busy ? null : onToggleRejoiner,
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(22),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF191D33), Color(0xFF0E1220)],
+        ),
+        border: Border.all(color: CyberColors.violet.withValues(alpha: 0.42), width: 1.2),
+        boxShadow: [
+          BoxShadow(
+            color: CyberColors.violet.withValues(alpha: 0.18),
+            blurRadius: 24,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        children: [
+          _buildActionButton(
+            label: 'START REJOINER',
+            icon: Icons.play_arrow_rounded,
+            colors: [CyberColors.violet, CyberColors.cyan],
+            glow: CyberColors.violet,
+            verticalPad: 20,
+            fontSize: 17.5,
+            onTap: busy ? null : onToggleRejoiner,
+          ),
+          const SizedBox(height: 10),
+          const Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              _MiniStatChip(icon: Icons.grid_view_rounded, label: 'Up to 9 Live', color: CyberColors.violet),
+              _MiniStatChip(icon: Icons.eco_rounded, label: 'Eco 320p AFK', color: CyberColors.emerald),
+              _MiniStatChip(icon: Icons.autorenew_rounded, label: '24/7 Guard', color: CyberColors.cyan),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -462,6 +494,28 @@ class RejoinerTab extends StatelessWidget {
       color: paletteColor.withValues(alpha: 0.12),
       alignment: Alignment.center,
       child: Icon(Icons.person_rounded, color: paletteColor, size: 38),
+    );
+  }
+}
+
+class _MiniStatChip extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+  const _MiniStatChip({required this.icon, required this.label, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 12.5, color: color),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: TextStyle(color: color.withValues(alpha: 0.92), fontSize: 10.5, fontWeight: FontWeight.w700),
+        ),
+      ],
     );
   }
 }

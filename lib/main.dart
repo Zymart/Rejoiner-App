@@ -1685,12 +1685,25 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
               ),
         bottomNavigationBar: _rejoinerStatus.running
             ? null
-            : Container(
-          decoration: const BoxDecoration(
-            color: CyberColors.surface,
-            border: Border(top: BorderSide(color: CyberColors.border, width: 1)),
-          ),
-          child: NavigationBar(
+            : SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0E111C),
+                      borderRadius: BorderRadius.circular(22),
+                      border: Border.all(color: CyberColors.border, width: 1.1),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.48),
+                          blurRadius: 22,
+                          offset: const Offset(0, 8),
+                        ),
+                      ],
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: NavigationBar(
             backgroundColor: Colors.transparent,
             indicatorColor: CyberColors.cyan.withValues(alpha: 0.16),
             selectedIndex: safeTabIndex,
@@ -1701,7 +1714,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
             destinations: [
               const NavigationDestination(
                 icon: Icon(Icons.copy_all_outlined, color: CyberColors.textSecondary),
-                selectedIcon: Icon(Icons.copy_all_rounded, color: CyberColors.cyan),
+                selectedIcon: Icon(Icons.copy_all_rounded, color: CyberColors.violet),
                 label: 'Cloner',
               ),
               const NavigationDestination(
@@ -1722,7 +1735,9 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
                 ),
             ],
           ),
-        ),
+                  ),
+                ),
+              ),
       ),
     );
   }
