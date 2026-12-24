@@ -204,7 +204,7 @@ object RootDisplayClient {
         runCatching { target.send(msg) }
     }
 
-    fun resize(pkg: String, width: Int, height: Int, dpi: Int, surface: Surface? = null, manual: Boolean = false) {
+    fun resize(pkg: String, width: Int, height: Int, dpi: Int, surface: Surface? = null) {
         val target = daemon ?: return
         if (!displayIds.containsKey(pkg)) return
         val msg = Message.obtain(null, RootDisplayDaemon.CMD_RESIZE).apply {
@@ -213,27 +213,8 @@ object RootDisplayClient {
                 putInt("width", width)
                 putInt("height", height)
                 putInt("dpi", dpi)
-                putBoolean("manual", manual)
                 if (surface != null) putParcelable("surface", surface)
             }
-        }
-        runCatching { target.send(msg) }
-    }
-
-    fun pauseSurface(pkg: String) {
-        val target = daemon ?: return
-        if (!displayIds.containsKey(pkg)) return
-        val msg = Message.obtain(null, RootDisplayDaemon.CMD_PAUSE_SURFACE).apply {
-            data = Bundle().apply { putString("pkg", pkg) }
-        }
-        runCatching { target.send(msg) }
-    }
-
-    fun resumeSurface(pkg: String) {
-        val target = daemon ?: return
-        if (!displayIds.containsKey(pkg)) return
-        val msg = Message.obtain(null, RootDisplayDaemon.CMD_RESUME_SURFACE).apply {
-            data = Bundle().apply { putString("pkg", pkg) }
         }
         runCatching { target.send(msg) }
     }

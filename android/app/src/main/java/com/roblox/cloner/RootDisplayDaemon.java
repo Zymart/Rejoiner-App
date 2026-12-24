@@ -46,8 +46,6 @@ public final class RootDisplayDaemon {
     static final int CMD_TEXT = 7;
     static final int CMD_KEY = 8;
     static final int CMD_SNAPSHOT = 9;
-    static final int CMD_PAUSE_SURFACE = 10;
-    static final int CMD_RESUME_SURFACE = 11;
 
     static final int EV_READY = 10;
     static final int EV_ERROR = 11;
@@ -68,17 +66,12 @@ public final class RootDisplayDaemon {
         final int displayId;
         int width;
         int height;
-        int touchW;
-        int touchH;
-        int rotStreak = 0;
-        long manualResizeUntilMs = 0L;
-        boolean surfacePaused = false;
+        boolean autoLandscapeRequested = false;
         boolean capturing = false;
         Surface surface;
         Messenger replyTo;
         long downTime = 0L;
         long lastEventTime = 0L;
-        Runnable pendingUpRunnable = null;
         final LinkedHashMap<Integer, PointerState> pointers = new LinkedHashMap<>();
 
         Entry(String pkg, VirtualDisplay vd, int displayId, int width, int height, Surface surface, Messenger replyTo) {
@@ -87,8 +80,6 @@ public final class RootDisplayDaemon {
             this.displayId = displayId;
             this.width = width;
             this.height = height;
-            this.touchW = width;
-            this.touchH = height;
             this.surface = surface;
             this.replyTo = replyTo;
         }
@@ -105,11 +96,7 @@ public final class RootDisplayDaemon {
             props.id = id;
             props.toolType = MotionEvent.TOOL_TYPE_FINGER;
             coords.pressure = 1f;
-            coords.size = 0.04f;
-            coords.touchMajor = 8f;
-            coords.touchMinor = 8f;
-            coords.toolMajor = 8f;
-            coords.toolMinor = 8f;
+            coords.size = 1f;
         }
     }
 
@@ -120,8 +107,6 @@ public final class RootDisplayDaemon {
     private Object inputManager;
     private Method injectMethod;
     private Method setDisplayIdMethod;
-    private Object windowManager;
-    private Method setFocusedDisplayMethod;
 
     public static void main(String[] args) {
         try {
@@ -165,40 +150,20 @@ public final class RootDisplayDaemon {
 
     private void checkRotations() {
         try {
-            long nowMs = SystemClock.uptimeMillis();
             for (Entry e : entries.values()) {
                 if (e.vd == null) continue;
-                // Skip Eco / Ultra-AFK displays (320x180 or 180x320).
-                if ((long) e.width * e.height <= 90000L) {
-                    e.rotStreak = 0;
-                    continue;
-                }
-                if (nowMs < e.manualResizeUntilMs) {
-                    e.rotStreak = 0;
-                    continue;
-                }
                 Display d = e.vd.getDisplay();
                 if (d == null) continue;
-                refreshCachedTouchSize(e, d);
                 int rot = d.getRotation();
-                boolean rotatedSideways = (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270);
-                if (!rotatedSideways) {
-                    e.rotStreak = 0;
-                    continue;
-                }
-                e.rotStreak++;
-                // Require 2 consecutive ticks (~1.4s) so splash transitions never flicker.
-                if (e.rotStreak < 2) continue;
-                e.rotStreak = 0;
-                e.manualResizeUntilMs = nowMs + 2500L;
-                if (e.width < e.height) {
-                    // Portrait display rotated sideways -> Roblox entered a Landscape 3D game!
-                    System.err.println(TAG + " auto-switching to Landscape for " + e.pkg);
-                    sendResized(e.replyTo, e.pkg, e.displayId, 854, 480, 160);
-                } else {
-                    // Landscape display rotated sideways -> Roblox returned to Portrait Home / Login / 2FA!
-                    System.err.println(TAG + " auto-switching back to Portrait for " + e.pkg);
-                    sendResized(e.replyTo, e.pkg, e.displayId, 1080, 1920, 320);
+                // Skip auto-landscape while in Eco / Ultra-AFK Mode (320x180 or 180x320).
+                if ((long) e.width * e.height <= 90000L) continue;
+                // If a portrait VirtualDisplay gets rotated 90/270 by Roblox entering a landscape game,
+                // ask ReLife to resize its Flutter SurfaceProducer first and send back a fresh 16-aligned 960x540 Surface!
+                if (e.width < e.height && !e.autoLandscapeRequested &&
+                        (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270)) {
+                    e.autoLandscapeRequested = true;
+                    System.err.println(TAG + " requesting upright landscape resize for " + e.pkg);
+                    sendResized(e.replyTo, e.pkg, e.displayId, 960, 540, 180);
                 }
             }
         } catch (Throwable ignored) {
@@ -252,35 +217,6 @@ public final class RootDisplayDaemon {
                 setDisplayIdMethod = MotionEvent.class.getMethod("setDisplayId", int.class);
             } catch (Throwable ignored2) {
             }
-        }
-        // Optional: cache IWindowManager.setFocusedDisplay(int) so typing/clicking immediately focuses the VirtualDisplay.
-        try {
-            Class<?> smClass = Class.forName("android.os.ServiceManager");
-            IBinder wmBinder = (IBinder) smClass.getMethod("getService", String.class).invoke(null, "window");
-            if (wmBinder != null) {
-                Class<?> wmStub = Class.forName("android.view.IWindowManager$Stub");
-                Object wm = wmStub.getMethod("asInterface", IBinder.class).invoke(null, wmBinder);
-                if (wm != null) {
-                    windowManager = wm;
-                    for (Method m : wm.getClass().getMethods()) {
-                        if (("setFocusedDisplay".equals(m.getName()) || "moveDisplayToTop".equals(m.getName()))
-                                && m.getParameterTypes().length == 1
-                                && m.getParameterTypes()[0] == int.class) {
-                            setFocusedDisplayMethod = m;
-                            break;
-                        }
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private void focusDisplay(int displayId) {
-        if (windowManager == null || setFocusedDisplayMethod == null || displayId <= 0) return;
-        try {
-            setFocusedDisplayMethod.invoke(windowManager, displayId);
-        } catch (Throwable ignored) {
         }
     }
 
@@ -441,12 +377,6 @@ public final class RootDisplayDaemon {
             case CMD_SNAPSHOT:
                 handleSnapshot(pkg, b, msg.replyTo);
                 break;
-            case CMD_PAUSE_SURFACE:
-                setSurfacePaused(pkg, true);
-                break;
-            case CMD_RESUME_SURFACE:
-                setSurfacePaused(pkg, false);
-                break;
             case CMD_CLOSE:
                 closeDisplay(pkg, b.getBoolean("killApp", true));
                 break;
@@ -509,7 +439,6 @@ public final class RootDisplayDaemon {
         }
 
         Entry entry = new Entry(pkg, vd, displayId, width, height, surface, reply);
-        refreshCachedTouchSize(entry, disp);
         entries.put(pkg, entry);
         // Host (ReLife) launches the clone on displayId via UID 0 `am start --display <id>` upon EV_READY.
         sendEvent(reply, EV_READY, pkg, displayId, "");
@@ -725,29 +654,13 @@ public final class RootDisplayDaemon {
         }
     }
 
-    private void setSurfacePaused(String pkg, boolean paused) {
-        Entry e = entries.get(pkg);
-        if (e == null || e.vd == null) return;
-        e.surfacePaused = paused;
-        if (e.capturing) return;
-        try {
-            if (paused) {
-                e.vd.setSurface(null);
-            } else if (e.surface != null && e.surface.isValid()) {
-                e.vd.setSurface(e.surface);
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
     @SuppressWarnings("deprecation")
     private void resizeDisplay(String pkg, Bundle b) {
         Entry e = entries.get(pkg);
         if (e == null || e.vd == null) return;
         int w = Math.max(160, b.getInt("width", e.width));
         int h = Math.max(160, b.getInt("height", e.height));
-        int dpi = Math.max(80, Math.min(480, b.getInt("dpi", 160)));
-        boolean manual = b.getBoolean("manual", false);
+        int dpi = Math.max(80, Math.min(480, b.getInt("dpi", 180)));
         Surface newSurface = b.getParcelable("surface");
         try {
             // Detach -> resize -> re-attach fresh Surface so BufferQueue matches new (w, h) with ZERO stretching!
@@ -755,53 +668,19 @@ public final class RootDisplayDaemon {
             e.vd.resize(w, h, dpi);
             e.width = w;
             e.height = h;
-            e.touchW = w;
-            e.touchH = h;
-            e.rotStreak = 0;
-            refreshCachedTouchSize(e, e.vd.getDisplay());
-            if (manual) {
-                e.manualResizeUntilMs = SystemClock.uptimeMillis() + 8000L;
-            }
+            e.autoLandscapeRequested = (w > h);
             if (newSurface != null && newSurface.isValid()) {
+                e.vd.setSurface(newSurface);
                 if (e.surface != null && e.surface != newSurface) {
                     try { e.surface.release(); } catch (Throwable ignored) {}
                 }
                 e.surface = newSurface;
-            }
-            if (!e.surfacePaused && e.surface != null && e.surface.isValid()) {
+            } else if (e.surface != null && e.surface.isValid()) {
                 e.vd.setSurface(e.surface);
             }
-            System.err.println(TAG + " resized+reattached " + pkg + " -> " + w + "x" + h + "@" + dpi + " paused=" + e.surfacePaused);
+            System.err.println(TAG + " resized+reattached " + pkg + " -> " + w + "x" + h + "@" + dpi);
         } catch (Throwable t) {
             System.err.println(TAG + " resize failed: " + t);
-        }
-    }
-
-    private void refreshCachedTouchSize(Entry e, Display d) {
-        if (e == null) return;
-        int w = e.width;
-        int h = e.height;
-        if (d != null) {
-            try {
-                android.graphics.Point sz = new android.graphics.Point();
-                d.getRealSize(sz);
-                if (sz.x > 0 && sz.y > 0) {
-                    w = sz.x;
-                    h = sz.y;
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        e.touchW = w;
-        e.touchH = h;
-    }
-
-    private void flushPendingUp(Entry e) {
-        if (e != null && e.pendingUpRunnable != null) {
-            Runnable r = e.pendingUpRunnable;
-            e.pendingUpRunnable = null;
-            handler.removeCallbacks(r);
-            r.run();
         }
     }
 
@@ -813,14 +692,10 @@ public final class RootDisplayDaemon {
         float nx = b.getFloat("x", Float.NaN);
         float ny = b.getFloat("y", Float.NaN);
         if (pointer < 0 || !Float.isFinite(nx) || !Float.isFinite(ny)) return;
-        // Pure in-memory math using cached live Display size (zero blocking Binder IPC per touch!).
-        int touchW = e.touchW > 0 ? e.touchW : e.width;
-        int touchH = e.touchH > 0 ? e.touchH : e.height;
-        float px = Math.max(0f, Math.min(touchW - 1f, nx * touchW));
-        float py = Math.max(0f, Math.min(touchH - 1f, ny * touchH));
+        float px = Math.max(0f, Math.min(e.width - 1f, nx * e.width));
+        float py = Math.max(0f, Math.min(e.height - 1f, ny * e.height));
 
         if ("cancel".equals(action)) {
-            flushPendingUp(e);
             if (!e.pointers.isEmpty()) {
                 injectMotion(e, MotionEvent.ACTION_CANCEL, null);
                 e.pointers.clear();
@@ -828,19 +703,12 @@ public final class RootDisplayDaemon {
             return;
         }
 
+        PointerState ps = e.pointers.get(pointer);
+        int evAction;
         if ("down".equals(action)) {
-            // If a prior quick-tap UP is waiting for its 32ms hold window, complete it immediately before the new tap!
-            flushPendingUp(e);
-            PointerState ps = e.pointers.get(pointer);
-            long nowMs = SystemClock.uptimeMillis();
-            // Clear stale stuck pointers (e.g. dropped ACTION_UP during rotation/lag) so clicks never freeze.
-            if (!e.pointers.isEmpty() && (nowMs - e.lastEventTime) > 4000L) {
-                e.pointers.clear();
-                ps = null;
-            }
             if (ps != null || e.pointers.size() >= 10) return;
             if (e.pointers.isEmpty()) {
-                e.downTime = nowMs;
+                e.downTime = SystemClock.uptimeMillis();
                 e.lastEventTime = e.downTime - 1;
             }
             int used = 0;
@@ -848,79 +716,39 @@ public final class RootDisplayDaemon {
             ps = new PointerState(Integer.numberOfTrailingZeros(~used));
             ps.lastX = px;
             ps.lastY = py;
-            ps.coords.x = px;
-            ps.coords.y = py;
             e.pointers.put(pointer, ps);
-            int evAction = e.pointers.size() == 1 ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_POINTER_DOWN;
-            injectMotion(e, evAction, ps);
+            evAction = e.pointers.size() == 1 ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_POINTER_DOWN;
+        } else if (ps == null) {
             return;
-        }
-
-        PointerState ps = e.pointers.get(pointer);
-        if (ps == null) return;
-
-        if ("move".equals(action)) {
+        } else if ("move".equals(action)) {
+            evAction = MotionEvent.ACTION_MOVE;
             ps.moveCount++;
             ps.lastX = px;
             ps.lastY = py;
-            ps.coords.x = px;
-            ps.coords.y = py;
-            injectMotion(e, MotionEvent.ACTION_MOVE, ps);
         } else if ("up".equals(action)) {
-            // Only synthesize a final flick ACTION_MOVE for genuine large swipes (>30px), NEVER on normal finger taps!
+            // If finger moved since last event (fast swipe/flick), synthesize a final ACTION_MOVE
+            // before ACTION_UP so Android VelocityTracker / ScrollView never misfires a swipe as a click!
             float dx = Float.isNaN(ps.lastX) ? 0f : (px - ps.lastX);
             float dy = Float.isNaN(ps.lastY) ? 0f : (py - ps.lastY);
-            if ((dx * dx + dy * dy) > 900f) {
+            if ((dx * dx + dy * dy) > 16f || (ps.moveCount == 0 && (dx * dx + dy * dy) > 4f)) {
                 ps.coords.x = px;
                 ps.coords.y = py;
                 ps.coords.pressure = 1f;
                 injectMotion(e, MotionEvent.ACTION_MOVE, ps);
             }
-            final int upAction = e.pointers.size() == 1 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_POINTER_UP;
-            final PointerState targetPs = ps;
-            final float upX = px;
-            final float upY = py;
-            long heldMs = SystemClock.uptimeMillis() - e.downTime;
-            // Ensure single-finger taps span at least 32ms (1-2 Roblox/WebView frames) so bundled IPC taps
-            // never get dropped as 1ms micro-pulses!
-            if (upAction == MotionEvent.ACTION_UP && heldMs < 32L) {
-                long delayMs = Math.max(12L, 32L - heldMs);
-                final Runnable upTask = () -> {
-                    e.pendingUpRunnable = null;
-                    if (e.pointers.get(pointer) != targetPs) return;
-                    targetPs.coords.x = upX;
-                    targetPs.coords.y = upY;
-                    targetPs.coords.pressure = 0f;
-                    injectMotion(e, MotionEvent.ACTION_UP, targetPs);
-                    e.pointers.remove(pointer);
-                };
-                e.pendingUpRunnable = upTask;
-                handler.postDelayed(upTask, delayMs);
-            } else {
-                ps.coords.x = px;
-                ps.coords.y = py;
-                ps.coords.pressure = 0f;
-                injectMotion(e, upAction, ps);
-                e.pointers.remove(pointer);
-            }
+            evAction = e.pointers.size() == 1 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_POINTER_UP;
+            ps.coords.pressure = 0f;
+        } else {
+            return;
         }
+        ps.coords.x = px;
+        ps.coords.y = py;
+        injectMotion(e, evAction, ps);
+        if ("up".equals(action)) e.pointers.remove(pointer);
     }
 
     private void injectMotion(Entry e, int action, PointerState changed) {
-        if (inputManager == null || injectMethod == null) {
-            // Fallback only on ROMs that block IInputManager reflection: dispatch quick taps via shell input.
-            if (action == MotionEvent.ACTION_UP && changed != null) {
-                final int dId = e.displayId;
-                final int tx = Math.round(changed.coords.x);
-                final int ty = Math.round(changed.coords.y);
-                new Thread(() -> {
-                    try {
-                        Runtime.getRuntime().exec(new String[]{"sh", "-c", "input -d " + dId + " tap " + tx + " " + ty + " >/dev/null 2>&1"});
-                    } catch (Throwable ignored) {}
-                }).start();
-            }
-            return;
-        }
+        if (inputManager == null || injectMethod == null) return;
         int count = e.pointers.size();
         MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[count];
         MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[count];
@@ -935,31 +763,18 @@ public final class RootDisplayDaemon {
         // Strictly monotonic eventTime (+1ms floor) so VelocityTracker never sees dt=0 on queued swipes
         long now = Math.max(Math.max(e.downTime, e.lastEventTime + 1), SystemClock.uptimeMillis());
         e.lastEventTime = now;
-        // Use deviceId=0 (real touchscreen spec, matching AOSP Input.java & scrcpy — NOT -1!).
         MotionEvent ev = MotionEvent.obtain(
                 e.downTime, now, action,
-                count, props, coords, 0, 0, 1f, 1f, 0, 0,
+                count, props, coords, 0, 0, 1f, 1f, -1, 0,
                 InputDevice.SOURCE_TOUCHSCREEN, 0
         );
-        // Use WAIT_FOR_RESULT (1) for DOWN/UP so InputDispatcher synchronously confirms delivery
-        // and never drops taps during Display 0 -> Display N focus transitions; keep ASYNC (0) for MOVE.
-        int masked = action & MotionEvent.ACTION_MASK;
-        int mode = (masked == MotionEvent.ACTION_MOVE) ? 0 : 1;
-        if (masked == MotionEvent.ACTION_DOWN) {
-            focusDisplay(e.displayId);
-        }
         try {
             if (setDisplayIdMethod != null) {
                 setDisplayIdMethod.invoke(ev, e.displayId);
             }
-            Object ok = injectMethod.invoke(inputManager, ev, mode);
+            Object ok = injectMethod.invoke(inputManager, ev, 0 /* INJECT_INPUT_EVENT_MODE_ASYNC */);
             if (Boolean.FALSE.equals(ok)) {
-                System.err.println(TAG + " injectInputEvent returned false for display=" + e.displayId + " action=" + masked);
-                // Immediate 1-shot retry on ACTION_DOWN/UP in case Display 0 focus handoff raced.
-                if (masked == MotionEvent.ACTION_DOWN || masked == MotionEvent.ACTION_UP) {
-                    focusDisplay(e.displayId);
-                    injectMethod.invoke(inputManager, ev, 0);
-                }
+                System.err.println(TAG + " injectInputEvent returned false for display=" + e.displayId);
             }
         } catch (Throwable t) {
             Throwable c = t.getCause() != null ? t.getCause() : t;
@@ -969,68 +784,50 @@ public final class RootDisplayDaemon {
         }
     }
 
-    private void runShellInput(final String args) {
-        new Thread(() -> {
-            try {
-                Runtime.getRuntime().exec(new String[]{"sh", "-c", "input " + args + " >/dev/null 2>&1"});
-            } catch (Throwable ignored) {}
-        }).start();
-    }
-
     private void handleText(String pkg, Bundle b) {
         Entry e = entries.get(pkg);
         if (e == null) return;
         String text = b.getString("text", "");
         boolean enter = b.getBoolean("enter", false);
-        focusDisplay(e.displayId);
         if (!text.isEmpty()) {
-            boolean allInjected = false;
+            boolean sent = false;
             if (inputManager != null && injectMethod != null) {
                 try {
                     android.view.KeyCharacterMap kcm = android.view.KeyCharacterMap.load(
                             android.view.KeyCharacterMap.VIRTUAL_KEYBOARD);
                     android.view.KeyEvent[] events = kcm.getEvents(text.toCharArray());
                     if (events != null && events.length > 0) {
-                        allInjected = true;
                         for (android.view.KeyEvent kev : events) {
-                            if (!injectKeyEvent(e.displayId, kev)) {
-                                allInjected = false;
-                                break;
-                            }
+                            injectKeyEvent(e.displayId, kev);
                         }
+                        sent = true;
                     }
                 } catch (Throwable t) {
                     System.err.println(TAG + " handleText failed: " + t);
-                    allInjected = false;
                 }
             }
-            // Fallback to Android's native `input -d <id> text` if IInputManager rejected or couldn't map characters.
-            if (!allInjected) {
-                String safe = text.replace("'", "'\\''").replace(" ", "%s");
-                runShellInput("-d " + e.displayId + " text '" + safe + "'");
+            if (!sent) {
+                final int dId = e.displayId;
+                final String safe = text.replace("'", "'\\''").replace(" ", "%s");
+                new Thread(() -> {
+                    try {
+                        Runtime.getRuntime().exec(new String[]{"sh", "-c", "input -d " + dId + " text '" + safe + "' >/dev/null 2>&1"});
+                    } catch (Throwable ignored) {}
+                }).start();
             }
         }
-        if (enter) {
-            if (!injectKeyPair(e.displayId, android.view.KeyEvent.KEYCODE_ENTER, 0)) {
-                runShellInput("-d " + e.displayId + " keyevent 66");
-            }
+        if (enter && inputManager != null && injectMethod != null) {
+            injectKeyPair(e.displayId, android.view.KeyEvent.KEYCODE_ENTER, 0);
         }
     }
 
     private void handleKey(String pkg, Bundle b) {
         Entry e = entries.get(pkg);
-        if (e == null) return;
+        if (e == null || inputManager == null || injectMethod == null) return;
         int keyCode = b.getInt("keyCode", 0);
         int meta = b.getInt("metaState", 0);
         int action = b.getInt("action", -1);
         if (keyCode <= 0) return;
-        focusDisplay(e.displayId);
-        if (inputManager == null || injectMethod == null) {
-            if (action != android.view.KeyEvent.ACTION_UP) {
-                runShellInput("-d " + e.displayId + " keyevent " + keyCode);
-            }
-            return;
-        }
         if (action == android.view.KeyEvent.ACTION_DOWN || action == android.view.KeyEvent.ACTION_UP) {
             long now = SystemClock.uptimeMillis();
             android.view.KeyEvent kev = new android.view.KeyEvent(
@@ -1039,36 +836,31 @@ public final class RootDisplayDaemon {
                     InputDevice.SOURCE_KEYBOARD);
             injectKeyEvent(e.displayId, kev);
         } else {
-            if (!injectKeyPair(e.displayId, keyCode, meta)) {
-                runShellInput("-d " + e.displayId + " keyevent " + keyCode);
-            }
+            injectKeyPair(e.displayId, keyCode, meta);
         }
     }
 
-    private boolean injectKeyPair(int displayId, int keyCode, int meta) {
+    private void injectKeyPair(int displayId, int keyCode, int meta) {
         long now = SystemClock.uptimeMillis();
-        boolean dOk = injectKeyEvent(displayId, new android.view.KeyEvent(
+        injectKeyEvent(displayId, new android.view.KeyEvent(
                 now, now, android.view.KeyEvent.ACTION_DOWN, keyCode, 0, meta,
                 android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0,
                 InputDevice.SOURCE_KEYBOARD));
-        boolean uOk = injectKeyEvent(displayId, new android.view.KeyEvent(
-                now, Math.max(now + 1, SystemClock.uptimeMillis()), android.view.KeyEvent.ACTION_UP, keyCode, 0, meta,
+        injectKeyEvent(displayId, new android.view.KeyEvent(
+                now, SystemClock.uptimeMillis(), android.view.KeyEvent.ACTION_UP, keyCode, 0, meta,
                 android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0,
                 InputDevice.SOURCE_KEYBOARD));
-        return dOk && uOk;
     }
 
-    private boolean injectKeyEvent(int displayId, android.view.KeyEvent kev) {
+    private void injectKeyEvent(int displayId, android.view.KeyEvent kev) {
         try {
             if (setDisplayIdMethod != null) {
                 setDisplayIdMethod.invoke(kev, displayId);
             }
-            Object ok = injectMethod.invoke(inputManager, kev, 1 /* INJECT_INPUT_EVENT_MODE_WAIT_FOR_RESULT */);
-            return !Boolean.FALSE.equals(ok);
+            injectMethod.invoke(inputManager, kev, 0 /* INJECT_INPUT_EVENT_MODE_ASYNC */);
         } catch (Throwable t) {
             Throwable c = t.getCause() != null ? t.getCause() : t;
             System.err.println(TAG + " injectKeyEvent failed: " + c.getClass().getSimpleName() + ": " + c.getMessage());
-            return false;
         }
     }
 
@@ -1103,8 +895,8 @@ public final class RootDisplayDaemon {
                 finished[0] = true;
                 e.capturing = false;
                 try {
-                    if (entries.get(pkg) == e && e.vd != null) {
-                        e.vd.setSurface((!e.surfacePaused && e.surface != null && e.surface.isValid()) ? e.surface : null);
+                    if (entries.get(pkg) == e && e.vd != null && e.surface != null && e.surface.isValid()) {
+                        e.vd.setSurface(e.surface);
                     }
                 } catch (Throwable ignored) {}
                 try { reader.close(); } catch (Throwable ignored) {}
@@ -1125,8 +917,8 @@ public final class RootDisplayDaemon {
                 handler.removeCallbacks(finishFail);
                 e.capturing = false;
                 try {
-                    if (entries.get(pkg) == e && e.vd != null) {
-                        e.vd.setSurface((!e.surfacePaused && e.surface != null && e.surface.isValid()) ? e.surface : null);
+                    if (entries.get(pkg) == e && e.vd != null && e.surface != null && e.surface.isValid()) {
+                        e.vd.setSurface(e.surface);
                     }
                 } catch (Throwable ignored) {}
                 boolean ok = false;
@@ -1185,10 +977,6 @@ public final class RootDisplayDaemon {
     private void closeDisplay(String pkg, boolean killApp) {
         Entry e = entries.remove(pkg);
         if (e != null) {
-            if (e.pendingUpRunnable != null) {
-                handler.removeCallbacks(e.pendingUpRunnable);
-                e.pendingUpRunnable = null;
-            }
             try { e.vd.release(); } catch (Throwable ignored) {}
             try { if (e.surface != null) e.surface.release(); } catch (Throwable ignored) {}
             sendEvent(e.replyTo, EV_CLOSED, pkg, e.displayId, "");

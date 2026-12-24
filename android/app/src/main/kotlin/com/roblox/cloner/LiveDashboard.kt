@@ -30,11 +30,11 @@ object LiveDashboard {
     private const val SERVICE = "com.robloxcloner.runtime.LiveSessionService"
     private const val PERMISSION = "com.roblox.cloner.permission.LIVE_SESSION"
     // Portrait: 1080x1920 @ 320dpi (proven unclipped 2-Step Verification WebView on Seaphone: 411dp even at 420dpi fallback!)
-    // Landscape: 854x480 @ 160dpi (exact 16:9, 2.25x fewer pixels than 720p -> way smoother FPS in Anime Adventures & big games! HD 720p toggleable in top bar.)
+    // Landscape: 960x540 @ 180dpi (16-aligned exact 16:9 -> 1.8x fewer pixels than 720p with zero stride misalignment!)
     // Eco / Ultra-AFK: 320x180 @ 100dpi (16x fewer pixels — lets low-RAM cloud phones hold 6-9+ clones smoothly!)
-    private const val LAND_WIDTH = 854
-    private const val LAND_HEIGHT = 480
-    private const val LAND_DPI = 160
+    private const val LAND_WIDTH = 960
+    private const val LAND_HEIGHT = 540
+    private const val LAND_DPI = 180
     private const val PORT_WIDTH = 1080
     private const val PORT_HEIGHT = 1920
     private const val PORT_DPI = 320
@@ -190,7 +190,7 @@ object LiveDashboard {
                         val h = (call.argument<Number>("height"))?.toInt() ?: 0
                         val dpi = (call.argument<Number>("dpi"))?.toInt() ?: PORT_DPI
                         if (enabled() && pkg.isNotBlank() && w >= 320 && h >= 320) {
-                            sessions[pkg]?.resizeDisplay(w, h, dpi, manual = true)
+                            sessions[pkg]?.resizeDisplay(w, h, dpi)
                         }
                         result.success(null)
                     }
@@ -212,28 +212,12 @@ object LiveDashboard {
                         val nextFocus = if (enabled() && pkg.isNotBlank()) pkg else null
                         val prevFocus = focusedPkg
                         focusedPkg = nextFocus
-                        if (enabled()) {
-                            // Pause SurfaceFlinger composition on all hidden background clones while one game is expanded,
-                            // giving 100% of GPU bandwidth to the active game without disconnecting background clones!
-                            if (nextFocus != null) {
-                                sessions.forEach { (p, s) ->
-                                    if (s.rootMode) {
-                                        if (p == nextFocus) RootDisplayClient.resumeSurface(p)
-                                        else RootDisplayClient.pauseSurface(p)
-                                    }
-                                }
-                            } else {
-                                sessions.forEach { (p, s) ->
-                                    if (s.rootMode) RootDisplayClient.resumeSurface(p)
-                                }
+                        if (ecoMode && enabled()) {
+                            if (prevFocus != null && prevFocus != nextFocus) {
+                                sessions[prevFocus]?.enterEco()
                             }
-                            if (ecoMode) {
-                                if (prevFocus != null && prevFocus != nextFocus) {
-                                    sessions[prevFocus]?.enterEco()
-                                }
-                                if (nextFocus != null) {
-                                    sessions[nextFocus]?.exitEco()
-                                }
+                            if (nextFocus != null) {
+                                sessions[nextFocus]?.exitEco()
                             }
                         }
                         result.success(null)
@@ -873,14 +857,12 @@ object LiveDashboard {
                     val mutePrefix = if (muted.contains(pkg)) {
                         "appops set '$safePkg' PLAY_AUDIO ignore >/dev/null 2>&1; "
                     } else ""
-                    // Never call `wm size WxH` on VirtualDisplay (breaks InputDispatcher touch mapping on resize!).
-                    // Reset any stale size override and let Roblox's true Portrait/Landscape activity orientation drive rotation.
                     val wmPrefix = mutePrefix +
-                        "wm size reset -d $displayId >/dev/null 2>&1 || true; " +
+                        "wm size ${width}x${height} -d $displayId >/dev/null 2>&1 || true; " +
                         "wm density $dpi -d $displayId >/dev/null 2>&1 || true; " +
-                        "wm set-ignore-orientation-request -d $displayId false >/dev/null 2>&1 || true; " +
-                        "wm fixed-to-user-rotation -d $displayId disabled >/dev/null 2>&1 || true; " +
-                        "sleep 0.05; "
+                        "wm set-ignore-orientation-request -d $displayId true >/dev/null 2>&1 || true; " +
+                        "wm fixed-to-user-rotation -d $displayId enabled >/dev/null 2>&1 || true; " +
+                        "sleep 0.08; "
                     var out = RobloxInspector.execRoot(wmPrefix + cmd, timeoutSec = 15L)
                     // After a ReLife reinstall/update, the old VirtualDisplay was destroyed so Android may print
                     // "Warning: Activity not started..." leaving the new VirtualDisplay solid black.
@@ -933,7 +915,7 @@ object LiveDashboard {
             resizeDisplay(targetW, targetH, targetDpi, keepEcoFlag = true)
         }
 
-        fun resizeDisplay(w: Int, h: Int, newDpi: Int, keepEcoFlag: Boolean = false, manual: Boolean = false) {
+        fun resizeDisplay(w: Int, h: Int, newDpi: Int, keepEcoFlag: Boolean = false) {
             if (!rootMode || released || sessions[pkg] !== this) return
             width = w
             height = h
@@ -950,12 +932,13 @@ object LiveDashboard {
                 texture.setSize(w, h)
                 texture.surface
             }.getOrNull()
-            RootDisplayClient.resize(pkg, w, h, newDpi, freshSurface, manual = manual)
+            RootDisplayClient.resize(pkg, w, h, newDpi, freshSurface)
             val dId = RootDisplayClient.displayIds[pkg]
             if (dId != null && dId > 0) {
                 worker.execute {
                     RobloxInspector.execRoot(
-                        "wm density $newDpi -d $dId >/dev/null 2>&1 || true",
+                        "wm size ${w}x${h} -d $dId >/dev/null 2>&1 || true; " +
+                            "wm density $newDpi -d $dId >/dev/null 2>&1 || true",
                         timeoutSec = 4L
                     )
                 }

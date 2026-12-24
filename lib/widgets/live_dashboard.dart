@@ -829,9 +829,9 @@ class _LiveDashboardState extends State<LiveDashboard> {
                                   final toPortrait = feed.width > feed.height;
                                   widget.onResize!(
                                     clone.pkg,
-                                    toPortrait ? 1080 : 854,
-                                    toPortrait ? 1920 : 480,
-                                    toPortrait ? 320 : 160,
+                                    toPortrait ? 1080 : 960,
+                                    toPortrait ? 1920 : 540,
+                                    toPortrait ? 320 : 180,
                                   );
                                 },
                                 icon: Icon(
@@ -845,45 +845,45 @@ class _LiveDashboardState extends State<LiveDashboard> {
                             if (clone != null && feed != null && widget.onResize != null && feed.width > feed.height)
                               GestureDetector(
                                 onTap: () {
-                                  // Cycle FAST (640x360) -> SD (854x480) -> HD (1280x720) -> FAST
-                                  if (feed.width >= 1000) {
+                                  // Cycle FAST (640x360) -> SD (960x540) -> HD (1280x720) -> FAST (all 16-aligned!)
+                                  if (feed.width >= 1100) {
                                     widget.onResize!(clone.pkg, 640, 360, 120);
-                                  } else if (feed.width >= 750) {
+                                  } else if (feed.width >= 800) {
                                     widget.onResize!(clone.pkg, 1280, 720, 220);
                                   } else {
-                                    widget.onResize!(clone.pkg, 854, 480, 160);
+                                    widget.onResize!(clone.pkg, 960, 540, 180);
                                   }
                                 },
                                 child: Container(
                                   margin: const EdgeInsets.symmetric(horizontal: 2),
                                   padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                                   decoration: BoxDecoration(
-                                    color: (feed.width >= 1000
+                                    color: (feed.width >= 1100
                                             ? CyberColors.cyan
-                                            : feed.width >= 750
+                                            : feed.width >= 800
                                                 ? CyberColors.emerald
                                                 : CyberColors.violet)
                                         .withValues(alpha: 0.24),
                                     borderRadius: BorderRadius.circular(5),
                                     border: Border.all(
-                                      color: feed.width >= 1000
+                                      color: feed.width >= 1100
                                           ? CyberColors.cyan
-                                          : feed.width >= 750
+                                          : feed.width >= 800
                                               ? CyberColors.emerald
                                               : CyberColors.violet,
                                       width: 0.9,
                                     ),
                                   ),
                                   child: Text(
-                                    feed.width >= 1000
+                                    feed.width >= 1100
                                         ? 'HD'
-                                        : feed.width >= 750
+                                        : feed.width >= 800
                                             ? 'SD'
                                             : 'FAST',
                                     style: TextStyle(
-                                      color: feed.width >= 1000
+                                      color: feed.width >= 1100
                                           ? CyberColors.cyan
-                                          : feed.width >= 750
+                                          : feed.width >= 800
                                               ? CyberColors.emerald
                                               : CyberColors.violet,
                                       fontSize: 9.5,
