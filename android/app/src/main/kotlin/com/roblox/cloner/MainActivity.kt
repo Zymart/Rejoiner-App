@@ -25,7 +25,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private val ioExec = Executors.newFixedThreadPool(4)
-    private val fastExec = Executors.newSingleThreadExecutor()
+    private val fastExec = Executors.newFixedThreadPool(2)
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
     private var progressSink: EventChannel.EventSink? = null

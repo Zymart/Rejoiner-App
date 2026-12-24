@@ -124,22 +124,31 @@ object RobloxInspector {
         return runCatching {
             val p = ProcessBuilder(args).redirectErrorStream(true).start()
             val sb = StringBuilder()
-            val reader = Thread {
-                runCatching {
-                    p.inputStream.bufferedReader().useLines { lines ->
-                        lines.forEach { sb.append(it).append('\n') }
+            try {
+                // Close stdin immediately so sub-commands never hang waiting for input and FD never leaks.
+                runCatching { p.outputStream.close() }
+                val reader = Thread {
+                    runCatching {
+                        p.inputStream.bufferedReader().useLines { lines ->
+                            lines.forEach { sb.append(it).append('\n') }
+                        }
                     }
+                }.apply {
+                    isDaemon = true
+                    start()
                 }
-            }.apply {
-                isDaemon = true
-                start()
+                val done = p.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+                if (!done) {
+                    p.destroyForcibly()
+                }
+                reader.join(1000L)
+                sb.toString().trim()
+            } finally {
+                runCatching { p.outputStream.close() }
+                runCatching { p.inputStream.close() }
+                runCatching { p.errorStream.close() }
+                runCatching { p.destroyForcibly() }
             }
-            val done = p.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
-            if (!done) {
-                p.destroyForcibly()
-            }
-            reader.join(1000L)
-            sb.toString().trim()
         }.getOrDefault("")
     }
 

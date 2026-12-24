@@ -932,18 +932,20 @@ object RejoinerEngine {
                 } else {
                     st.pingMs = 0
                     st.disconnectStrikes = 0
-                    // Live Dashboard black-screen guard: if VirtualDisplay frame stays >98% pure black
-                    // for 3 consecutive checks (~60s) with no heartbeat, tear down & relaunch fresh!
+                    // Live Dashboard blank-screen guard: if VirtualDisplay frame stays >98% pure BLACK
+                    // OR >98% pure WHITE (stuck Roblox splash!) for 3 consecutive checks (~60s) with no heartbeat,
+                    // tear down & relaunch fresh!
                     if (hosted && root && !inGrace && !st.sawHeartbeatForLaunch) {
-                        if (isVirtualDisplayPureBlack(ctx, pkg)) {
+                        val blankKind = detectVirtualDisplayBlankKind(ctx, pkg)
+                        if (blankKind != null) {
                             st.blackScreenStrikes++
-                            st.state = "BLACK SCREEN"
-                            st.detail = "Black display (${st.blackScreenStrikes}/3)"
+                            st.state = if (blankKind == "WHITE") "WHITE SCREEN" else "BLACK SCREEN"
+                            st.detail = "$blankKind display (${st.blackScreenStrikes}/3)"
                             if (st.blackScreenStrikes >= 3 && cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
                                 st.blackScreenStrikes = 0
                                 st.lastCpuTicks = -1L
                                 st.freezeStrikes = 0
-                                relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Black screen / hung display")
+                                relaunchClone(ctx, pkg, label, idx, total, cfg, st, "$blankKind screen / hung display")
                                 launchedThisTick = true
                             }
                             return@forEachIndexed
@@ -1155,16 +1157,17 @@ object RejoinerEngine {
         return lastGlobalLaunchMs == 0L || elapsed >= (cfg.staggerDelaySec.coerceIn(5, 60) * 1000L)
     }
 
-    private fun isVirtualDisplayPureBlack(ctx: Context, pkg: String): Boolean {
-        val bmp = RootDisplayClient.captureSnapshot(ctx, pkg) ?: return false
+    private fun detectVirtualDisplayBlankKind(ctx: Context, pkg: String): String? {
+        val bmp = RootDisplayClient.captureSnapshot(ctx, pkg) ?: return null
         return try {
             val w = bmp.width
             val h = bmp.height
-            if (w < 16 || h < 16) return false
+            if (w < 16 || h < 16) return null
             val stepX = (w / 16).coerceAtLeast(1)
             val stepY = (h / 16).coerceAtLeast(1)
             var total = 0
             var dark = 0
+            var white = 0
             var y = stepY / 2
             while (y < h) {
                 var x = stepX / 2
@@ -1174,12 +1177,18 @@ object RejoinerEngine {
                     val g = (px shr 8) and 0xFF
                     val b = px and 0xFF
                     if (r <= 12 && g <= 12 && b <= 12) dark++
+                    else if (r >= 244 && g >= 244 && b >= 244) white++
                     total++
                     x += stepX
                 }
                 y += stepY
             }
-            total > 0 && (dark.toFloat() / total.toFloat()) >= 0.98f
+            if (total <= 0) return null
+            when {
+                (dark.toFloat() / total.toFloat()) >= 0.98f -> "BLACK"
+                (white.toFloat() / total.toFloat()) >= 0.98f -> "WHITE"
+                else -> null
+            }
         } finally {
             bmp.recycle()
         }

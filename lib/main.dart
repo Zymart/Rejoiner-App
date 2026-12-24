@@ -76,7 +76,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     _refresh();
     _autoCheckTimer = Timer.periodic(const Duration(minutes: 10), (_) {
       if (!mounted || _cloning || _downloading || _loading || _live.value.updating) return;
-      _refresh(runAutoPipeline: true);
+      _refresh(runAutoPipeline: true, silent: true);
     });
     // Lightweight OTA update poll every 15m so updates appear automatically without hammering hosting quota
     _otaPollTimer = Timer.periodic(const Duration(minutes: 15), (_) {
@@ -388,7 +388,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
 
   Future<void> _pollRejoinerStatus() async {
     try {
-      final st = await ClonerBridge.getRejoinerStatus();
+      final st = await ClonerBridge.getRejoinerStatus().timeout(const Duration(seconds: 6));
       if (mounted) setState(() => _rejoinerStatus = st);
     } catch (_) {}
   }
@@ -411,10 +411,10 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     });
     try {
       if (wasRunning) {
-        await ClonerBridge.stopRejoiner();
+        await ClonerBridge.stopRejoiner().timeout(const Duration(seconds: 8));
         if (mounted) _snack('Rejoiner stopped.');
       } else {
-        final res = await ClonerBridge.startRejoiner();
+        final res = await ClonerBridge.startRejoiner().timeout(const Duration(seconds: 10));
         if (res['ok'] == true) {
           if (mounted) _snack('Rejoiner started! Console mode active.');
         } else {
@@ -457,10 +457,10 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     });
     try {
       if (!nextPaused) {
-        await ClonerBridge.resumeRejoiner();
+        await ClonerBridge.resumeRejoiner().timeout(const Duration(seconds: 8));
         if (mounted) _snack('Rejoiner resumed!');
       } else {
-        await ClonerBridge.pauseRejoiner();
+        await ClonerBridge.pauseRejoiner().timeout(const Duration(seconds: 8));
         if (mounted) _snack('Rejoiner paused (monitoring only).');
       }
       unawaited(_pollRejoinerStatus());
@@ -505,18 +505,19 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     }
   }
 
-  Future<void> _refresh({bool runAutoPipeline = true}) async {
-    setState(() => _loading = true);
+  Future<void> _refresh({bool runAutoPipeline = true, bool silent = false}) async {
+    if (!silent) setState(() => _loading = true);
     try {
-      // Run license check + local readiness/clones/config/status in parallel so ReLife loads 2-3x faster!
-      final licFuture = ClonerBridge.getLicenseStatus(forceCheck: true);
-      final readinessFuture = ClonerBridge.getSystemReadiness();
+      // Run license check + local readiness/clones/config/status in parallel with hard timeouts
+      // so a slow network or busy su call can NEVER trap the Refresh / Stop / Pause spinners!
+      final licFuture = ClonerBridge.getLicenseStatus(forceCheck: true).timeout(const Duration(seconds: 12));
+      final readinessFuture = ClonerBridge.getSystemReadiness().timeout(const Duration(seconds: 10));
       final localFuture = Future.wait([
         readinessFuture,
-        ClonerBridge.listInstalledClones(),
-        ClonerBridge.getDriveSource(),
-        ClonerBridge.getRejoinerConfig(),
-        ClonerBridge.getRejoinerStatus(),
+        ClonerBridge.listInstalledClones().timeout(const Duration(seconds: 10)),
+        ClonerBridge.getDriveSource().timeout(const Duration(seconds: 6)),
+        ClonerBridge.getRejoinerConfig().timeout(const Duration(seconds: 6)),
+        ClonerBridge.getRejoinerStatus().timeout(const Duration(seconds: 8)),
       ]);
 
       final lic = await licFuture;
@@ -587,8 +588,10 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       }).catchError((_) {});
     } catch (e) {
       if (!mounted) return;
-      setState(() => _loading = false);
-      _snack('Load error: $e', error: true);
+      if (!silent) {
+        setState(() => _loading = false);
+        _snack('Load error: $e', error: true);
+      }
     }
   }
 

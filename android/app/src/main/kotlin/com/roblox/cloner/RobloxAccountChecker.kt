@@ -36,7 +36,23 @@ object RobloxAccountChecker {
             if ((now - cached.checkedAtMs) < ttl) return cached
         }
 
-        val (diskUser, diskUid, hasDataDir, appStorageSignedOut) = readDiskAccount(pkg)
+        val (diskUser, diskUid, hasDataDir, appStorageSignedOut, diskShellOk) = readDiskAccount(pkg)
+        if (!diskShellOk) {
+            // Root shell timed out or returned empty — NEVER falsely mark a signed-in clone as LOGGED OUT!
+            val status = if (cached != null && cached.state == LoginState.LOGGED_IN) {
+                cached.copy(checkedAtMs = now)
+            } else {
+                AccountStatus(
+                    state = LoginState.UNKNOWN,
+                    username = cached?.username.orEmpty(),
+                    userId = cached?.userId ?: 0L,
+                    reason = "Session check timed out",
+                    checkedAtMs = now
+                )
+            }
+            cache[pkg] = status
+            return status
+        }
         if (hasDataDir && appStorageSignedOut) {
             val status = AccountStatus(
                 state = LoginState.LOGGED_OUT,
@@ -52,9 +68,30 @@ object RobloxAccountChecker {
         val extraction = extractCookieCandidates(pkg)
         val candidates = extraction.fullCookies
 
+        if (!extraction.scanOk) {
+            // Cookie scan shell failed/timed out — preserve previous LOGGED_IN state, never false-logout!
+            val status = if (cached != null && cached.state == LoginState.LOGGED_IN) {
+                cached.copy(checkedAtMs = now)
+            } else {
+                AccountStatus(
+                    state = LoginState.UNKNOWN,
+                    username = diskUser.ifBlank { cached?.username.orEmpty() },
+                    userId = if (diskUid > 0L) diskUid else (cached?.userId ?: 0L),
+                    reason = "Cookie scan unavailable",
+                    checkedAtMs = now
+                )
+            }
+            cache[pkg] = status
+            return status
+        }
+
         if (candidates.isEmpty()) {
-            // If a warning header was seen without the payload (e.g. encrypted/binary DB split), don't falsely mark logged out.
-            if (extraction.sawTruncatedBanner || (extraction.cookiesDbExists && extraction.cookieRowPresent)) {
+            // If a warning header was seen without the payload (e.g. encrypted/binary DB split),
+            // or the clone was already verified LOGGED_IN with a disk username/uid, never falsely mark LOGGED OUT!
+            if (extraction.sawTruncatedBanner ||
+                (extraction.cookiesDbExists && extraction.cookieRowPresent) ||
+                (cached != null && cached.state == LoginState.LOGGED_IN && (diskUser.isNotBlank() || diskUid > 0L))
+            ) {
                 val status = if (cached != null && cached.state == LoginState.LOGGED_IN) {
                     cached.copy(checkedAtMs = now)
                 } else {
@@ -141,7 +178,8 @@ object RobloxAccountChecker {
         val fullCookies: List<String>,
         val sawTruncatedBanner: Boolean,
         val cookiesDbExists: Boolean,
-        val cookieRowPresent: Boolean
+        val cookieRowPresent: Boolean,
+        val scanOk: Boolean
     )
 
     private fun extractCookieCandidates(pkg: String): CookieExtraction {
@@ -183,7 +221,7 @@ object RobloxAccountChecker {
             echo "ROW:${'$'}row_found"
         """.trimIndent()
         val raw = RobloxInspector.execRoot(cmd, timeoutSec = 10L)
-        if (raw.isBlank()) return CookieExtraction(emptyList(), false, false, false)
+        if (raw.isBlank() || !raw.contains("DB:")) return CookieExtraction(emptyList(), false, false, false, false)
 
         var dbFound = false
         var rowFound = false
@@ -209,7 +247,8 @@ object RobloxAccountChecker {
             fullCookies = collected.toList().reversed(),
             sawTruncatedBanner = sawBanner && collected.isEmpty(),
             cookiesDbExists = dbFound,
-            cookieRowPresent = rowFound
+            cookieRowPresent = rowFound,
+            scanOk = true
         )
     }
 
@@ -239,7 +278,8 @@ object RobloxAccountChecker {
         val username: String,
         val userId: Long,
         val hasDataDir: Boolean,
-        val explicitlySignedOut: Boolean
+        val explicitlySignedOut: Boolean,
+        val shellOk: Boolean
     )
 
     private fun readDiskAccount(pkg: String): DiskAccountInfo {
@@ -250,6 +290,7 @@ object RobloxAccountChecker {
                 "grep -rnEI 'UserName|Username|UserId|userId' '/data/data/$pkg/shared_prefs/' 2>/dev/null | head -n 20",
             timeoutSec = 8L
         )
+        val shellOk = raw.contains("__DIR_OK__") || raw.contains("__DIR_NO__")
         val hasDir = raw.contains("__DIR_OK__")
         val hasAppStorage = raw.contains("__APPSTORAGE_OK__")
         val badUsers = setOf("null", "none", "true", "false", "unknown", "empty")
@@ -269,7 +310,7 @@ object RobloxAccountChecker {
             Regex("\"User[nN]ame\"\\s*:\\s*\"\"").containsMatchIn(raw)
         val signedOut = hasAppStorage && user.isBlank() && uid <= 0L && (explicitEmptyUid || explicitEmptyUser)
 
-        return DiskAccountInfo(user, uid, hasDir, signedOut)
+        return DiskAccountInfo(user, uid, hasDir, signedOut, shellOk)
     }
 
     private enum class CookieState { VALID, REVOKED, NET_ERROR }
