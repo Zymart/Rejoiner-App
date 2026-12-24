@@ -159,21 +159,8 @@ object AxmlBinaryEditor {
                         }
                         "application" -> {
                             insideApplication = true
-                            // Inject SYSTEM_ALERT_WINDOW right before <application> if absent
-                            if (insideManifest && !manifestInjectedPerm) {
-                                manifestInjectedPerm = true
-                                val sysAlert = "android.permission.SYSTEM_ALERT_WINDOW"
-                                if (sysAlert !in existingPermNames) {
-                                    existingPermNames.add(sysAlert)
-                                    patchedEvents.add(
-                                        XmlEvent.StartTag(
-                                            ev.line, null, null, "uses-permission",
-                                            mutableListOf(AxmlAttr(ANDROID_NS, "name", 0x01010003, sysAlert, TYPE_STRING, 0, sysAlert))
-                                        )
-                                    )
-                                    patchedEvents.add(XmlEvent.EndTag(ev.line, null, null, "uses-permission"))
-                                }
-                            }
+                            // Floating windows removed — do not inject SYSTEM_ALERT_WINDOW.
+                            manifestInjectedPerm = true
                             setOrReplaceStrAttr(ev, "label", 0x01010001, cfg.newLabel)
                             // Ensure extractNativeLibs isn't breaking page-aligned installs
                             patchedEvents.add(ev)
@@ -240,7 +227,7 @@ object AxmlBinaryEditor {
                         patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.orig_pkg", TYPE_STRING, strVal = origPkg))
                         patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.label", TYPE_STRING, strVal = cfg.newLabel))
                         patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.slot_number", TYPE_INT_DEC, intVal = cfg.slotNumber))
-                        patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.floating", TYPE_INT_BOOLEAN, intVal = if (cfg.floatingEnabled && !cfg.headlessMode) -1 else 0))
+                        patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.floating", TYPE_INT_BOOLEAN, intVal = 0))
                         if (cfg.headlessMode) {
                             patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.headless", TYPE_INT_BOOLEAN, intVal = -1))
                         }
@@ -294,6 +281,17 @@ object AxmlBinaryEditor {
         require(named("provider", "com.robloxcloner.runtime.CloneBootstrapProvider") == 1 &&
                 named("meta-data", "com.robloxcloner.slot_number") == 1 &&
                 ((!hasService && !hasMeta) || (hasService && hasMeta))) { "Use Cloner to refresh this clone." }
+        // Force com.robloxcloner.floating = false on every upgraded clone so no legacy floating mode survives.
+        for (ev in doc.events) {
+            if (ev is XmlEvent.StartTag && ev.name == "meta-data") {
+                val key = ev.attrs.firstOrNull { it.name == "name" && it.ns == ANDROID_NS }?.strData
+                val valAttr = ev.attrs.firstOrNull { it.name == "value" && it.ns == ANDROID_NS }
+                if (valAttr != null && key == "com.robloxcloner.floating") {
+                    valAttr.valueType = TYPE_INT_BOOLEAN
+                    valAttr.intData = 0
+                }
+            }
+        }
         if (hasService && hasMeta) {
             for (ev in doc.events) {
                 if (ev is XmlEvent.StartTag && ev.name == "meta-data" &&
@@ -302,7 +300,7 @@ object AxmlBinaryEditor {
                     val valAttr = ev.attrs.firstOrNull { it.name == "value" && it.ns == ANDROID_NS }
                     if (valAttr != null) {
                         valAttr.valueType = TYPE_INT_DEC
-                        valAttr.intData = 2
+                        valAttr.intData = 3
                     }
                 }
             }
@@ -344,7 +342,7 @@ object AxmlBinaryEditor {
                 )
                 patchedEvents.add(XmlEvent.StartTag(ev.line, null, null, "service", liveAttrs))
                 patchedEvents.add(XmlEvent.EndTag(ev.line, null, null, "service"))
-                patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.live_version", TYPE_INT_DEC, intVal = 2))
+                patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.live_version", TYPE_INT_DEC, intVal = 3))
             }
             patchedEvents.add(ev)
             if (ev is XmlEvent.StartTag && ev.name == "queries" && !hostQueryAdded) addLiveHostQuery(ev.line)

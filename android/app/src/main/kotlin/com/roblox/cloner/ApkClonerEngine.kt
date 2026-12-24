@@ -159,7 +159,7 @@ object ApkClonerEngine {
                 newPkg = req.targetPkg,
                 newLabel = req.cloneLabel,
                 slotNumber = req.slotNumber,
-                floatingEnabled = req.floatingEnabled,
+                floatingEnabled = false,
                 spoofIdentity = req.spoofIdentity,
                 keepAwake = req.keepAwake,
                 badgeColorArgb = req.badgeColorArgb,
@@ -322,11 +322,7 @@ object ApkClonerEngine {
                                     "dumpsys deviceidle whitelist +'${req.targetPkg}' >/dev/null 2>&1"
                             )
                         }
-                        if (req.floatingEnabled && !req.headlessMode) {
-                            val m = RobloxInspector.getRealScreenMetrics(ctx)
-                            val tileBounds = RobloxInspector.computeSlotBounds(m, req.tileIndex, req.tileTotal)
-                            RobloxInspector.writeCloneFloatingBounds(req.targetPkg, tileBounds, m.width, m.height, req.tileIndex, req.tileTotal)
-                        }
+                        // Floating mode permanently removed — never write floating window bounds into new clones.
                         // Give PackageManager a brief moment to settle before a back-to-back clone install
                         outApkFile.delete()
                         Thread.sleep(1500L)
@@ -449,6 +445,14 @@ object ApkClonerEngine {
             check(output.lineSequence().any { it.trim() == "Success" }) {
                 Regex("INSTALL_[A-Z_]+").find(output)?.value ?: "Android did not confirm the update."
             }
+            // Strip only leftover floating-window bounds keys; never touch Roblox login cookies or app data.
+            val prefFile = "/data/data/$pkg/shared_prefs/${pkg}_preferences.xml"
+            RobloxInspector.execRoot(
+                "if [ -f '$prefFile' ]; then " +
+                    "grep -vE 'name=\"(app_cloner_(current|original)_window|free_form_window)_(left|top|right|bottom)\"|name=\"app_cloner_window_screen_(w|h)\"|name=\"relife_tile_(index|count)\"' '$prefFile' > '$prefFile.tmp' 2>/dev/null && " +
+                    "mv '$prefFile.tmp' '$prefFile' 2>/dev/null || rm -f '$prefFile.tmp'; fi",
+                timeoutSec = 10L
+            )
             return true
         } finally {
             unsigned.delete()

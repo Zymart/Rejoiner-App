@@ -163,7 +163,7 @@ public final class RootDisplayDaemon {
                         (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270)) {
                     e.autoLandscapeRequested = true;
                     System.err.println(TAG + " requesting upright landscape resize for " + e.pkg);
-                    sendResized(e.replyTo, e.pkg, e.displayId, 1280, 720, 180);
+                    sendResized(e.replyTo, e.pkg, e.displayId, 1280, 720, 220);
                 }
             }
         } catch (Throwable ignored) {

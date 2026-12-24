@@ -240,8 +240,10 @@ class RejoinerTab extends StatelessWidget {
             onTap: busy ? null : onToggleRejoiner,
           ),
           const SizedBox(height: 10),
-          const Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          const Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 14,
+            runSpacing: 6,
             children: [
               _MiniStatChip(icon: Icons.grid_view_rounded, label: 'Up to 9 Live', color: CyberColors.violet),
               _MiniStatChip(icon: Icons.eco_rounded, label: 'Eco 320p AFK', color: CyberColors.emerald),

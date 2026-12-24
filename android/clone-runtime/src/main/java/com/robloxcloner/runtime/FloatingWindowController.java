@@ -118,11 +118,7 @@ public final class FloatingWindowController implements Application.ActivityLifec
     };
 
     public static synchronized void attach(Application application) {
-        if (sInstance == null) {
-            sInstance = new FloatingWindowController(application);
-            application.registerActivityLifecycleCallbacks(sInstance);
-            application.registerComponentCallbacks(sInstance.configCallbacks);
-        }
+        // Floating windows are permanently removed — clones always run as normal fullscreen Roblox apps.
     }
 
     static Activity resumedActivity() {

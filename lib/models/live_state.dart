@@ -10,8 +10,8 @@ class LiveFeed {
 
   const LiveFeed({
     this.textureId = -1,
-    this.width = 720,
-    this.height = 1280,
+    this.width = 1080,
+    this.height = 1920,
     this.ready = false,
     this.blocked = false,
     this.needsUpdate = false,
@@ -20,8 +20,8 @@ class LiveFeed {
   });
 
   factory LiveFeed.fromMap(Map data) {
-    final w = (data['width'] as num?)?.toInt() ?? 720;
-    final h = (data['height'] as num?)?.toInt() ?? 1280;
+    final w = (data['width'] as num?)?.toInt() ?? 1080;
+    final h = (data['height'] as num?)?.toInt() ?? 1920;
     return LiveFeed(
       textureId: (data['textureId'] as num?)?.toInt() ?? -1,
       width: w,

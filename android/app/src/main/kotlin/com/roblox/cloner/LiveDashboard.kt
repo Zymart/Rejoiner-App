@@ -26,18 +26,18 @@ object LiveDashboard {
     private const val KEY_LIVE_ENABLED = "live_enabled"
     private const val KEY_MUTED_PKGS = "muted_pkgs"
     private const val KEY_ECO_MODE = "eco_mode"
-    private const val LIVE_VERSION = 2
+    private const val LIVE_VERSION = 3
     private const val SERVICE = "com.robloxcloner.runtime.LiveSessionService"
     private const val PERMISSION = "com.roblox.cloner.permission.LIVE_SESSION"
-    // Portrait: 720x1280 @ 220dpi (524dp wide; even if WebView ignores wm density and uses 320dpi it stays 360dp!)
-    // Landscape: 1280x720 @ 180dpi (crisp standard 720p tablet landscape)
+    // Portrait: 1080x1920 @ 320dpi (540dp wide if wm density applies; 411dp standard phone width even if WebView ignores it and uses 420dpi!)
+    // Landscape: 1280x720 @ 220dpi (crisp standard 720p tablet landscape)
     // Eco / Ultra-AFK: 320x180 @ 100dpi (16x fewer pixels — lets low-RAM cloud phones hold 6-9+ clones smoothly!)
     private const val LAND_WIDTH = 1280
     private const val LAND_HEIGHT = 720
-    private const val LAND_DPI = 180
-    private const val PORT_WIDTH = 720
-    private const val PORT_HEIGHT = 1280
-    private const val PORT_DPI = 220
+    private const val LAND_DPI = 220
+    private const val PORT_WIDTH = 1080
+    private const val PORT_HEIGHT = 1920
+    private const val PORT_DPI = 320
     private const val ECO_WIDTH = 320
     private const val ECO_HEIGHT = 180
     private const val ECO_DPI = 100
@@ -277,6 +277,9 @@ object LiveDashboard {
                 return Support(reason = "Outside your clone limit.")
             if (!pm.hasSigningCertificate(pkg, cloneCert, PackageManager.CERT_INPUT_RAW_X509))
                 return Support(reason = "Different clone signature. Re-clone via ReLife.")
+            if (meta.getBoolean("com.robloxcloner.floating", false) ||
+                meta.getInt("com.robloxcloner.live_version", 0) < LIVE_VERSION)
+                return Support(reason = "Old floating clone — tap Update to switch to normal mode.", legacy = true)
             if (RobloxInspector.isRootAvailable()) Support(uid = info.uid)
             else Support(reason = "Grant root (su) for Live Dashboard.")
         }.getOrElse { Support(reason = "Could not verify this clone.") }
@@ -899,7 +902,7 @@ object LiveDashboard {
             isEco = false
             val targetW = if (savedWidth >= 480) savedWidth else PORT_WIDTH
             val targetH = if (savedHeight >= 480) savedHeight else PORT_HEIGHT
-            val targetDpi = if (savedDpi in 120..360) savedDpi else PORT_DPI
+            val targetDpi = if (savedDpi in 120..420) savedDpi else PORT_DPI
             resizeDisplay(targetW, targetH, targetDpi, keepEcoFlag = true)
         }
 

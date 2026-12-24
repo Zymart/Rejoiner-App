@@ -14,7 +14,7 @@ import android.util.Log;
 /**
  * Bootstrap ContentProvider injected into cloned Roblox / Delta APKs with highest initOrder.
  * Runs BEFORE Application.onCreate() and BEFORE Roblox native Loader / FirebaseInitProvider,
- * wiring up package-name/signature hooks, per-clone Android ID spoofing, and floating windows.
+ * wiring up package-name/signature hooks and per-clone Android ID spoofing (normal fullscreen mode — no floating windows).
  */
 public final class CloneBootstrapProvider extends ContentProvider {
     private static final String TAG = "RobloxClonerRuntime";
@@ -24,7 +24,7 @@ public final class CloneBootstrapProvider extends ContentProvider {
     public static String clonePkg = "com.roblox.clienv";
     public static String cloneLabel = "Roblox Delta";
     public static int slotNumber = 1;
-    public static boolean floatingEnabled = true;
+    public static boolean floatingEnabled = false;
     public static boolean spoofIdentity = true;
     public static boolean keepScreenOn = true;
     public static int badgeColor = 0xFF00F0FF;
@@ -53,7 +53,7 @@ public final class CloneBootstrapProvider extends ContentProvider {
                 origPkg = meta.getString("com.robloxcloner.orig_pkg", "com.roblox.client");
                 cloneLabel = meta.getString("com.robloxcloner.label", "Roblox Delta");
                 slotNumber = meta.getInt("com.robloxcloner.slot_number", 1);
-                floatingEnabled = meta.getBoolean("com.robloxcloner.floating", true);
+                floatingEnabled = false;
                 spoofIdentity = meta.getBoolean("com.robloxcloner.spoof_id", true);
                 keepScreenOn = meta.getBoolean("com.robloxcloner.keep_awake", true);
                 badgeColor = meta.getInt("com.robloxcloner.badge_color", 0xFF00F0FF);
@@ -67,11 +67,8 @@ public final class CloneBootstrapProvider extends ContentProvider {
             }
             PackageHook.install(ctx, origPkg, clonePkg);
 
-            Context appCtx = ctx.getApplicationContext();
-            if (appCtx instanceof Application && isMainProcess(ctx, clonePkg)) {
-                FloatingWindowController.attach((Application) appCtx);
-            }
-            Log.i(TAG, "Clone runtime active: " + clonePkg + " (" + cloneLabel + ", slot=" + slotNumber + ", floating=" + floatingEnabled + ")");
+            // Floating windows are permanently removed — never attach FloatingWindowController.
+            Log.i(TAG, "Clone runtime active: " + clonePkg + " (" + cloneLabel + ", slot=" + slotNumber + ", mode=normal)");
         } catch (Throwable t) {
             Log.w(TAG, "Runtime init warning: " + t.getMessage());
         }

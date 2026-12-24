@@ -342,7 +342,7 @@ class MainActivity : FlutterActivity() {
                     targetPkg = args["targetPkg"]?.toString() ?: "com.roblox.clienv",
                     cloneLabel = args["cloneLabel"]?.toString() ?: "Roblox Delta 1",
                     slotNumber = (args["slotNumber"] as? Number)?.toInt() ?: 1,
-                    floatingEnabled = args["floatingEnabled"] as? Boolean ?: true,
+                    floatingEnabled = false,
                     spoofIdentity = args["spoofIdentity"] as? Boolean ?: true,
                     keepAwake = args["keepAwake"] as? Boolean ?: true,
                     badgeColorArgb = (args["badgeColorArgb"] as? Number)?.toInt() ?: 0xFF00F0FF.toInt(),

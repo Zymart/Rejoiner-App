@@ -48,10 +48,10 @@ class DashboardModeControl extends StatelessWidget {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: const Text('Enable live previews?'),
+        title: const Text('Update old clones?'),
         content: Text(
-          'Android will close ${packages.length == 1 ? "this game" : "these ${packages.length} games"} during the update. '
-          'Your clones stay installed and keep their data. No new download is needed.\n\n'
+          'Removes old floating window code from ${packages.length == 1 ? "this clone" : "these ${packages.length} clones"} and switches ${packages.length == 1 ? "it" : "them"} to normal fullscreen mode inside Live Dashboard.\n\n'
+          'Your clones stay installed and keep their accounts & data. No new download is needed.\n\n'
           'Without root, confirm one update at a time in Android.',
         ),
         actions: [
@@ -484,8 +484,8 @@ class DashboardModeControl extends StatelessWidget {
                     onPressed: onUpgrade == null ? null : () => _confirmUpdate(context),
                     icon: const Icon(Icons.system_update_alt_rounded, size: 17),
                     label: Text(mode.pendingUpdates.length == 1
-                        ? 'Update 1 clone for live view'
-                        : 'Update ${mode.pendingUpdates.length} clones for live view'),
+                        ? 'Update 1 old clone (remove floating)'
+                        : 'Update ${mode.pendingUpdates.length} old clones (remove floating)'),
                   ),
                 ),
               ),
@@ -812,9 +812,9 @@ class _LiveDashboardState extends State<LiveDashboard> {
                                   final toPortrait = feed.width > feed.height;
                                   widget.onResize!(
                                     clone.pkg,
-                                    toPortrait ? 720 : 1280,
-                                    toPortrait ? 1280 : 720,
-                                    toPortrait ? 220 : 180,
+                                    toPortrait ? 1080 : 1280,
+                                    toPortrait ? 1920 : 720,
+                                    toPortrait ? 320 : 220,
                                   );
                                 },
                                 icon: Icon(

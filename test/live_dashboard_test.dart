@@ -102,7 +102,7 @@ void main() {
     ));
     await tester.tap(find.text('Roblox 1'));
     await tester.tap(find.text('Roblox 2'));
-    final button = find.text('Update 1 clone for live view');
+    final button = find.text('Update 1 old clone (remove floating)');
     await tester.tap(button);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Cancel'));

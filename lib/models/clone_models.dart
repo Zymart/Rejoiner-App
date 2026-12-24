@@ -245,7 +245,7 @@ class CloneBuildRequest {
     required this.targetPkg,
     required this.cloneLabel,
     required this.slotNumber,
-    this.floatingEnabled = true,
+    this.floatingEnabled = false,
     this.spoofIdentity = true,
     this.keepAwake = true,
     this.badgeColorArgb = 0xFF00F0FF,
