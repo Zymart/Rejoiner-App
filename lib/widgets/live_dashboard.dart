@@ -1,6 +1,6 @@
 import 'package:flutter/gestures.dart' show PointerEvent;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show DeviceOrientation, SystemChrome;
+import 'package:flutter/services.dart' show DeviceOrientation, SystemChrome, SystemUiMode;
 
 import '../models/clone_models.dart';
 import '../models/live_state.dart';
@@ -475,6 +475,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
   bool _kbOpen = false;
   bool _updatingKb = false;
   bool _deviceLandscape = false;
+  bool _topBarCollapsed = false;
 
   void _syncExpandedOrientation() {
     final pkg = _expanded;
@@ -483,18 +484,21 @@ class _LiveDashboardState extends State<LiveDashboard> {
         _deviceLandscape = false;
         SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
       }
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       return;
     }
     final feed = widget.feeds[pkg];
     final wantLandscape = feed != null && feed.width > feed.height;
     if (wantLandscape && !_deviceLandscape) {
       _deviceLandscape = true;
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
       SystemChrome.setPreferredOrientations(const [
         DeviceOrientation.landscapeLeft,
         DeviceOrientation.landscapeRight,
       ]);
     } else if (!wantLandscape && _deviceLandscape) {
       _deviceLandscape = false;
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
     }
   }
@@ -513,6 +517,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
       _deviceLandscape = false;
       SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
     }
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     if (_expanded != null) widget.onFocusChanged?.call(null);
     _kbFocus.dispose();
     _kbCtrl.dispose();
@@ -559,6 +564,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
       _expanded = pkg;
       _rotated = false;
       _kbOpen = false;
+      _topBarCollapsed = false;
     });
     widget.onFocusChanged?.call(pkg);
     _syncExpandedOrientation();
@@ -572,6 +578,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
     setState(() {
       _expanded = null;
       _kbOpen = false;
+      _topBarCollapsed = false;
     });
     _syncExpandedOrientation();
   }
@@ -580,87 +587,19 @@ class _LiveDashboardState extends State<LiveDashboard> {
     final pkg = _expanded;
     final clone = widget.clones.where((item) => item.pkg == pkg).firstOrNull;
     final feed = widget.feeds[pkg];
-    // The tab's Scaffold already consumed its safe-area insets, but our overlay
-    // covers the entire screen, including the app bar and bottom navigation.
     final view = View.of(context);
+    final safeTop = _deviceLandscape ? 0.0 : (view.padding.top / view.devicePixelRatio);
+    final kbBottom = MediaQuery.viewInsetsOf(context).bottom;
+
     return Positioned.fill(
       child: Material(
         color: Colors.black,
         child: Padding(
-          padding: EdgeInsets.fromViewPadding(view.padding, view.devicePixelRatio) +
-              EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-          child: Column(
+          padding: EdgeInsets.only(bottom: kbBottom),
+          child: Stack(
             children: [
-              Row(
-                children: [
-                  IconButton(
-                    tooltip: 'Back to dashboard',
-                    onPressed: _collapse,
-                    icon: const Icon(Icons.arrow_back_rounded),
-                  ),
-                  Expanded(
-                    child: Text(
-                      clone == null ? 'Session unavailable' : _name(clone),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                  if (clone != null && widget.onSendText != null)
-                    IconButton(
-                      tooltip: _kbOpen ? 'Hide keyboard' : 'Show keyboard',
-                      onPressed: _toggleSystemKeyboard,
-                      icon: Icon(
-                        _kbOpen ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded,
-                        color: _kbOpen ? CyberColors.emerald : null,
-                      ),
-                    ),
-                  if (clone != null && widget.onMute != null)
-                    IconButton(
-                      tooltip: widget.muted.contains(clone.pkg) ? 'Unmute audio' : 'Mute audio',
-                      onPressed: () => widget.onMute!(clone.pkg, !widget.muted.contains(clone.pkg)),
-                      icon: Icon(
-                        widget.muted.contains(clone.pkg) ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                        color: widget.muted.contains(clone.pkg) ? CyberColors.amber : null,
-                      ),
-                    ),
-                  if (clone != null && widget.onRestart != null)
-                    IconButton(
-                      tooltip: 'Restart instance',
-                      onPressed: () => widget.onRestart!(clone.pkg),
-                      icon: const Icon(Icons.restart_alt_rounded),
-                    ),
-                  if (clone != null && feed != null && widget.onResize != null)
-                    IconButton(
-                      tooltip: feed.width > feed.height ? 'Switch display to Portrait' : 'Switch display to Landscape',
-                      onPressed: () {
-                        final toPortrait = feed.width > feed.height;
-                        widget.onResize!(
-                          clone.pkg,
-                          toPortrait ? 600 : 1066,
-                          toPortrait ? 1066 : 600,
-                          toPortrait ? 200 : 133,
-                        );
-                      },
-                      icon: Icon(
-                        feed.width > feed.height
-                            ? Icons.stay_current_portrait_rounded
-                            : Icons.stay_current_landscape_rounded,
-                      ),
-                    ),
-                  IconButton(
-                    tooltip: _rotated ? 'Reset view' : 'Rotate view',
-                    onPressed: () => setState(() => _rotated = !_rotated),
-                    icon: const Icon(Icons.screen_rotation_rounded),
-                  ),
-                  if (clone != null)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 16),
-                      child: Text('#${clone.slotNumber}', style: const TextStyle(color: CyberColors.emerald)),
-                    ),
-                ],
-              ),
-              Expanded(
+              // Full-bleed edge-to-edge game surface so landscape fills 100% width & height (no boxed shrink!)
+              Positioned.fill(
                 child: Center(
                   child: clone != null && feed != null && _hasFrame(feed)
                       ? RotatedBox(
@@ -681,23 +620,179 @@ class _LiveDashboardState extends State<LiveDashboard> {
                         ),
                 ),
               ),
+              // Sleek compact top bar pinned to the very top edge (floating over game, zero vertical shrink)
+              Positioned(
+                top: safeTop,
+                left: 0,
+                right: 0,
+                child: _topBarCollapsed
+                    ? Align(
+                        alignment: Alignment.topLeft,
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.65),
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(color: Colors.white24),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  tooltip: 'Back to dashboard',
+                                  constraints: const BoxConstraints(minWidth: 34, minHeight: 32),
+                                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                                  onPressed: _collapse,
+                                  icon: const Icon(Icons.arrow_back_rounded, size: 17, color: Colors.white),
+                                ),
+                                Text(
+                                  clone == null ? 'Live' : _name(clone),
+                                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 11.5),
+                                ),
+                                IconButton(
+                                  tooltip: 'Show controls',
+                                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                                  onPressed: () => setState(() => _topBarCollapsed = false),
+                                  icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: CyberColors.emerald),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      )
+                    : Container(
+                        height: 36,
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              Colors.black.withValues(alpha: 0.78),
+                              Colors.black.withValues(alpha: 0.32),
+                            ],
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            IconButton(
+                              tooltip: 'Back to dashboard',
+                              constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                              padding: EdgeInsets.zero,
+                              onPressed: _collapse,
+                              icon: const Icon(Icons.arrow_back_rounded, size: 19, color: Colors.white),
+                            ),
+                            Expanded(
+                              child: Text(
+                                clone == null ? 'Session unavailable' : _name(clone),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5, color: Colors.white),
+                              ),
+                            ),
+                            if (clone != null && widget.onSendText != null)
+                              IconButton(
+                                tooltip: _kbOpen ? 'Hide keyboard' : 'Show keyboard',
+                                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                                padding: EdgeInsets.zero,
+                                onPressed: _toggleSystemKeyboard,
+                                icon: Icon(
+                                  _kbOpen ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded,
+                                  size: 18,
+                                  color: _kbOpen ? CyberColors.emerald : Colors.white,
+                                ),
+                              ),
+                            if (clone != null && widget.onMute != null)
+                              IconButton(
+                                tooltip: widget.muted.contains(clone.pkg) ? 'Unmute audio' : 'Mute audio',
+                                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                                padding: EdgeInsets.zero,
+                                onPressed: () => widget.onMute!(clone.pkg, !widget.muted.contains(clone.pkg)),
+                                icon: Icon(
+                                  widget.muted.contains(clone.pkg) ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                                  size: 18,
+                                  color: widget.muted.contains(clone.pkg) ? CyberColors.amber : Colors.white,
+                                ),
+                              ),
+                            if (clone != null && widget.onRestart != null)
+                              IconButton(
+                                tooltip: 'Restart instance',
+                                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                                padding: EdgeInsets.zero,
+                                onPressed: () => widget.onRestart!(clone.pkg),
+                                icon: const Icon(Icons.restart_alt_rounded, size: 18, color: Colors.white),
+                              ),
+                            if (clone != null && feed != null && widget.onResize != null)
+                              IconButton(
+                                tooltip: feed.width > feed.height ? 'Switch display to Portrait' : 'Switch display to Landscape',
+                                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                                padding: EdgeInsets.zero,
+                                onPressed: () {
+                                  final toPortrait = feed.width > feed.height;
+                                  widget.onResize!(
+                                    clone.pkg,
+                                    toPortrait ? 600 : 1066,
+                                    toPortrait ? 1066 : 600,
+                                    toPortrait ? 200 : 133,
+                                  );
+                                },
+                                icon: Icon(
+                                  feed.width > feed.height
+                                      ? Icons.stay_current_portrait_rounded
+                                      : Icons.stay_current_landscape_rounded,
+                                  size: 18,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            IconButton(
+                              tooltip: _rotated ? 'Reset view' : 'Rotate view',
+                              constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                              padding: EdgeInsets.zero,
+                              onPressed: () => setState(() => _rotated = !_rotated),
+                              icon: const Icon(Icons.screen_rotation_rounded, size: 18, color: Colors.white),
+                            ),
+                            if (clone != null)
+                              Padding(
+                                padding: const EdgeInsets.only(left: 2, right: 4),
+                                child: Text(
+                                  '#${clone.slotNumber}',
+                                  style: const TextStyle(color: CyberColors.emerald, fontWeight: FontWeight.w900, fontSize: 12),
+                                ),
+                              ),
+                            IconButton(
+                              tooltip: 'Hide top bar',
+                              constraints: const BoxConstraints(minWidth: 30, minHeight: 34),
+                              padding: EdgeInsets.zero,
+                              onPressed: () => setState(() => _topBarCollapsed = true),
+                              icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 18, color: Colors.white70),
+                            ),
+                          ],
+                        ),
+                      ),
+              ),
               if (clone != null && widget.onSendText != null)
-                SizedBox(
-                  height: 1,
-                  width: 1,
-                  child: Opacity(
-                    opacity: 0,
-                    child: TextField(
-                      focusNode: _kbFocus,
-                      controller: _kbCtrl,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      onChanged: (v) => _onKbChanged(clone.pkg, v),
-                      onSubmitted: (_) {
-                        widget.onSendKey?.call(clone.pkg, 66); // KEYCODE_ENTER
-                        _resetKbSentinel();
-                        if (_kbOpen) _kbFocus.requestFocus();
-                      },
+                Positioned(
+                  bottom: 0,
+                  left: 0,
+                  child: SizedBox(
+                    height: 1,
+                    width: 1,
+                    child: Opacity(
+                      opacity: 0,
+                      child: TextField(
+                        focusNode: _kbFocus,
+                        controller: _kbCtrl,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        onChanged: (v) => _onKbChanged(clone.pkg, v),
+                        onSubmitted: (_) {
+                          widget.onSendKey?.call(clone.pkg, 66); // KEYCODE_ENTER
+                          _resetKbSentinel();
+                          if (_kbOpen) _kbFocus.requestFocus();
+                        },
+                      ),
                     ),
                   ),
                 ),
