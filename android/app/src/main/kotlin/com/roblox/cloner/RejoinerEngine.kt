@@ -843,18 +843,18 @@ object RejoinerEngine {
                     st.hiddenWindowStrikes = 0
                 }
 
-                // 3) Delta Executor key prompt helper (only when license file is missing/empty)
-                // DeltaKeyHelper operates on the primary screen. Never tap dashboard controls.
-                if (root && !inGrace && !hosted && windowIsVisible &&
-                    pkg in missingKeys
-                ) {
+                // 3) Delta Executor key prompt helper (works in BOTH Floating Mode AND Live Dashboard Mode!)
+                // Respects full 3-min startupGraceSec (!inGrace); catches both missing and expired keys.
+                val shouldProbeKey = (pkg in missingKeys) || (hosted && !st.sawHeartbeatForLaunch)
+                if (root && !inGrace && (hosted || windowIsVisible) && shouldProbeKey) {
                     val triggered = DeltaKeyHelper.triggerReceiveKeyAndNotify(
                         ctx = ctx,
                         pkg = pkg,
                         label = label,
                         username = st.username,
                         slotIndex = idx,
-                        totalSlots = total
+                        totalSlots = total,
+                        liveHosted = hosted
                     ) { msg -> sendWebhookAsync(cfg, msg) }
                     if (triggered) {
                         st.state = "KEY NEEDED"

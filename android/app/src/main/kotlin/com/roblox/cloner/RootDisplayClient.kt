@@ -1,12 +1,16 @@
 package com.roblox.cloner
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.os.ParcelFileDescriptor
 import android.view.Surface
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -33,6 +37,8 @@ object RootDisplayClient {
     @Volatile var lastError: String = ""
         private set
     val displayIds = ConcurrentHashMap<String, Int>()
+    private val snapshotLatches = ConcurrentHashMap<String, CountDownLatch>()
+    private val snapshotOk = ConcurrentHashMap<String, Boolean>()
 
     private val replyMessenger = Messenger(Handler(Looper.getMainLooper()) { msg ->
         val b = msg.data
@@ -57,6 +63,10 @@ object RootDisplayClient {
                 val h = b.getInt("height", 0)
                 val dpi = b.getInt("dpi", 133)
                 if (w > 0 && h > 0) listener?.onResized(pkg, displayId, w, h, dpi)
+            }
+            RootDisplayDaemon.EV_SNAPSHOT -> {
+                snapshotOk[pkg] = b.getBoolean("ok", false)
+                snapshotLatches.remove(pkg)?.countDown()
             }
         }
         true
@@ -234,6 +244,46 @@ object RootDisplayClient {
             }
         }
         runCatching { target.send(msg) }
+    }
+
+    fun captureSnapshot(ctx: Context, pkg: String): Bitmap? {
+        val target = daemon ?: return null
+        if (!displayIds.containsKey(pkg)) return null
+        val outFile = File(ctx.cacheDir, "vcap_${System.nanoTime()}.png")
+        val latch = CountDownLatch(1)
+        snapshotOk.remove(pkg)
+        snapshotLatches[pkg] = latch
+        var pfd: ParcelFileDescriptor? = null
+        return try {
+            pfd = ParcelFileDescriptor.open(
+                outFile,
+                ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE
+            )
+            val msg = Message.obtain(null, RootDisplayDaemon.CMD_SNAPSHOT).apply {
+                replyTo = replyMessenger
+                data = Bundle().apply {
+                    putString("pkg", pkg)
+                    putParcelable("pfd", pfd)
+                }
+            }
+            target.send(msg)
+            runCatching { pfd.close() }
+            pfd = null
+            val finished = latch.await(2200L, TimeUnit.MILLISECONDS)
+            val ok = finished && snapshotOk.remove(pkg) == true
+            if (ok && outFile.exists() && outFile.length() > 512L) {
+                BitmapFactory.decodeFile(outFile.absolutePath)
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            snapshotLatches.remove(pkg)
+            snapshotOk.remove(pkg)
+            runCatching { pfd?.close() }
+            runCatching { outFile.delete() }
+        }
     }
 
     fun close(pkg: String, killApp: Boolean) {
