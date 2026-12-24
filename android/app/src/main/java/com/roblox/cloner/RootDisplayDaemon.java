@@ -68,6 +68,8 @@ public final class RootDisplayDaemon {
         final int displayId;
         int width;
         int height;
+        int touchW;
+        int touchH;
         int rotStreak = 0;
         long manualResizeUntilMs = 0L;
         boolean surfacePaused = false;
@@ -76,6 +78,7 @@ public final class RootDisplayDaemon {
         Messenger replyTo;
         long downTime = 0L;
         long lastEventTime = 0L;
+        Runnable pendingUpRunnable = null;
         final LinkedHashMap<Integer, PointerState> pointers = new LinkedHashMap<>();
 
         Entry(String pkg, VirtualDisplay vd, int displayId, int width, int height, Surface surface, Messenger replyTo) {
@@ -84,6 +87,8 @@ public final class RootDisplayDaemon {
             this.displayId = displayId;
             this.width = width;
             this.height = height;
+            this.touchW = width;
+            this.touchH = height;
             this.surface = surface;
             this.replyTo = replyTo;
         }
@@ -100,7 +105,11 @@ public final class RootDisplayDaemon {
             props.id = id;
             props.toolType = MotionEvent.TOOL_TYPE_FINGER;
             coords.pressure = 1f;
-            coords.size = 1f;
+            coords.size = 0.04f;
+            coords.touchMajor = 8f;
+            coords.touchMinor = 8f;
+            coords.toolMajor = 8f;
+            coords.toolMinor = 8f;
         }
     }
 
@@ -168,6 +177,7 @@ public final class RootDisplayDaemon {
                 }
                 Display d = e.vd.getDisplay();
                 if (d == null) continue;
+                refreshCachedTouchSize(e, d);
                 int rot = d.getRotation();
                 boolean rotatedSideways = (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270);
                 if (!rotatedSideways) {
@@ -468,6 +478,7 @@ public final class RootDisplayDaemon {
         }
 
         Entry entry = new Entry(pkg, vd, displayId, width, height, surface, reply);
+        refreshCachedTouchSize(entry, disp);
         entries.put(pkg, entry);
         // Host (ReLife) launches the clone on displayId via UID 0 `am start --display <id>` upon EV_READY.
         sendEvent(reply, EV_READY, pkg, displayId, "");
@@ -713,7 +724,10 @@ public final class RootDisplayDaemon {
             e.vd.resize(w, h, dpi);
             e.width = w;
             e.height = h;
+            e.touchW = w;
+            e.touchH = h;
             e.rotStreak = 0;
+            refreshCachedTouchSize(e, e.vd.getDisplay());
             if (manual) {
                 e.manualResizeUntilMs = SystemClock.uptimeMillis() + 8000L;
             }
@@ -732,6 +746,34 @@ public final class RootDisplayDaemon {
         }
     }
 
+    private void refreshCachedTouchSize(Entry e, Display d) {
+        if (e == null) return;
+        int w = e.width;
+        int h = e.height;
+        if (d != null) {
+            try {
+                android.graphics.Point sz = new android.graphics.Point();
+                d.getRealSize(sz);
+                if (sz.x > 0 && sz.y > 0) {
+                    w = sz.x;
+                    h = sz.y;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        e.touchW = w;
+        e.touchH = h;
+    }
+
+    private void flushPendingUp(Entry e) {
+        if (e != null && e.pendingUpRunnable != null) {
+            Runnable r = e.pendingUpRunnable;
+            e.pendingUpRunnable = null;
+            handler.removeCallbacks(r);
+            r.run();
+        }
+    }
+
     private void handleTouch(String pkg, Bundle b) {
         Entry e = entries.get(pkg);
         if (e == null) return;
@@ -740,25 +782,14 @@ public final class RootDisplayDaemon {
         float nx = b.getFloat("x", Float.NaN);
         float ny = b.getFloat("y", Float.NaN);
         if (pointer < 0 || !Float.isFinite(nx) || !Float.isFinite(ny)) return;
-        // Always map normalized touch against the VirtualDisplay's live logical size so clicks NEVER drift!
-        int touchW = e.width;
-        int touchH = e.height;
-        try {
-            Display d = e.vd != null ? e.vd.getDisplay() : null;
-            if (d != null) {
-                android.graphics.Point sz = new android.graphics.Point();
-                d.getRealSize(sz);
-                if (sz.x > 0 && sz.y > 0) {
-                    touchW = sz.x;
-                    touchH = sz.y;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
+        // Pure in-memory math using cached live Display size (zero blocking Binder IPC per touch!).
+        int touchW = e.touchW > 0 ? e.touchW : e.width;
+        int touchH = e.touchH > 0 ? e.touchH : e.height;
         float px = Math.max(0f, Math.min(touchW - 1f, nx * touchW));
         float py = Math.max(0f, Math.min(touchH - 1f, ny * touchH));
 
         if ("cancel".equals(action)) {
+            flushPendingUp(e);
             if (!e.pointers.isEmpty()) {
                 injectMotion(e, MotionEvent.ACTION_CANCEL, null);
                 e.pointers.clear();
@@ -766,9 +797,10 @@ public final class RootDisplayDaemon {
             return;
         }
 
-        PointerState ps = e.pointers.get(pointer);
-        int evAction;
         if ("down".equals(action)) {
+            // If a prior quick-tap UP is waiting for its 32ms hold window, complete it immediately before the new tap!
+            flushPendingUp(e);
+            PointerState ps = e.pointers.get(pointer);
             long nowMs = SystemClock.uptimeMillis();
             // Clear stale stuck pointers (e.g. dropped ACTION_UP during rotation/lag) so clicks never freeze.
             if (!e.pointers.isEmpty() && (nowMs - e.lastEventTime) > 4000L) {
@@ -785,35 +817,62 @@ public final class RootDisplayDaemon {
             ps = new PointerState(Integer.numberOfTrailingZeros(~used));
             ps.lastX = px;
             ps.lastY = py;
+            ps.coords.x = px;
+            ps.coords.y = py;
             e.pointers.put(pointer, ps);
-            evAction = e.pointers.size() == 1 ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_POINTER_DOWN;
-        } else if (ps == null) {
+            int evAction = e.pointers.size() == 1 ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_POINTER_DOWN;
+            injectMotion(e, evAction, ps);
             return;
-        } else if ("move".equals(action)) {
-            evAction = MotionEvent.ACTION_MOVE;
+        }
+
+        PointerState ps = e.pointers.get(pointer);
+        if (ps == null) return;
+
+        if ("move".equals(action)) {
             ps.moveCount++;
             ps.lastX = px;
             ps.lastY = py;
+            ps.coords.x = px;
+            ps.coords.y = py;
+            injectMotion(e, MotionEvent.ACTION_MOVE, ps);
         } else if ("up".equals(action)) {
-            // If finger moved since last event (fast swipe/flick), synthesize a final ACTION_MOVE
-            // before ACTION_UP so Android VelocityTracker / ScrollView never misfires a swipe as a click!
+            // Only synthesize a final flick ACTION_MOVE for genuine large swipes (>30px), NEVER on normal finger taps!
             float dx = Float.isNaN(ps.lastX) ? 0f : (px - ps.lastX);
             float dy = Float.isNaN(ps.lastY) ? 0f : (py - ps.lastY);
-            if ((dx * dx + dy * dy) > 16f || (ps.moveCount == 0 && (dx * dx + dy * dy) > 4f)) {
+            if ((dx * dx + dy * dy) > 900f) {
                 ps.coords.x = px;
                 ps.coords.y = py;
                 ps.coords.pressure = 1f;
                 injectMotion(e, MotionEvent.ACTION_MOVE, ps);
             }
-            evAction = e.pointers.size() == 1 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_POINTER_UP;
-            ps.coords.pressure = 0f;
-        } else {
-            return;
+            final int upAction = e.pointers.size() == 1 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_POINTER_UP;
+            final PointerState targetPs = ps;
+            final float upX = px;
+            final float upY = py;
+            long heldMs = SystemClock.uptimeMillis() - e.downTime;
+            // Ensure single-finger taps span at least 32ms (1-2 Roblox/WebView frames) so bundled IPC taps
+            // never get dropped as 1ms micro-pulses!
+            if (upAction == MotionEvent.ACTION_UP && heldMs < 32L) {
+                long delayMs = Math.max(12L, 32L - heldMs);
+                final Runnable upTask = () -> {
+                    e.pendingUpRunnable = null;
+                    if (e.pointers.get(pointer) != targetPs) return;
+                    targetPs.coords.x = upX;
+                    targetPs.coords.y = upY;
+                    targetPs.coords.pressure = 0f;
+                    injectMotion(e, MotionEvent.ACTION_UP, targetPs);
+                    e.pointers.remove(pointer);
+                };
+                e.pendingUpRunnable = upTask;
+                handler.postDelayed(upTask, delayMs);
+            } else {
+                ps.coords.x = px;
+                ps.coords.y = py;
+                ps.coords.pressure = 0f;
+                injectMotion(e, upAction, ps);
+                e.pointers.remove(pointer);
+            }
         }
-        ps.coords.x = px;
-        ps.coords.y = py;
-        injectMotion(e, evAction, ps);
-        if ("up".equals(action)) e.pointers.remove(pointer);
     }
 
     private void injectMotion(Entry e, int action, PointerState changed) {
@@ -1046,6 +1105,10 @@ public final class RootDisplayDaemon {
     private void closeDisplay(String pkg, boolean killApp) {
         Entry e = entries.remove(pkg);
         if (e != null) {
+            if (e.pendingUpRunnable != null) {
+                handler.removeCallbacks(e.pendingUpRunnable);
+                e.pendingUpRunnable = null;
+            }
             try { e.vd.release(); } catch (Throwable ignored) {}
             try { if (e.surface != null) e.surface.release(); } catch (Throwable ignored) {}
             sendEvent(e.replyTo, EV_CLOSED, pkg, e.displayId, "");
