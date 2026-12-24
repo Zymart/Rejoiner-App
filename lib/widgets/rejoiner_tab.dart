@@ -23,6 +23,8 @@ class RejoinerTab extends StatelessWidget {
   final ValueChanged<String>? onStopLive;
   final ValueChanged<List<String>>? onRestartAllLive;
   final ValueChanged<List<String>>? onStopAllLive;
+  final LiveMute? onMuteLive;
+  final LiveMuteAll? onMuteAllLive;
   final LiveResize? onResizeLive;
   final LiveSendText? onSendTextLive;
   final LiveSendKey? onSendKeyLive;
@@ -45,6 +47,8 @@ class RejoinerTab extends StatelessWidget {
     this.onStopLive,
     this.onRestartAllLive,
     this.onStopAllLive,
+    this.onMuteLive,
+    this.onMuteAllLive,
     this.onResizeLive,
     this.onSendTextLive,
     this.onSendKeyLive,
@@ -145,6 +149,8 @@ class RejoinerTab extends StatelessWidget {
           onStop: busy ? null : onStopLive,
           onRestartAll: busy ? null : onRestartAllLive,
           onStopAll: busy ? null : onStopAllLive,
+          onMute: busy ? null : onMuteLive,
+          onMuteAll: busy ? null : onMuteAllLive,
         ),
         const SizedBox(height: 12),
         if (!running) ...[
@@ -188,10 +194,12 @@ class RejoinerTab extends StatelessWidget {
           LiveDashboard(
             clones: clones,
             feeds: mode.feeds,
+            muted: mode.muted,
             onLaunch: busy || mode.scanning ? null : onLaunchLive,
             onTouch: onLiveTouch,
             onRestart: busy ? null : onRestartLive,
             onStop: busy ? null : onStopLive,
+            onMute: busy ? null : onMuteLive,
             onResize: onResizeLive,
             onSendText: onSendTextLive,
             onSendKey: onSendKeyLive,

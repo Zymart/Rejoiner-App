@@ -375,6 +375,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
                 }
               }
             : null,
+        onMuteLive: isOwner ? _live.setMuted : null,
+        onMuteAllLive: isOwner ? _live.setMutedAll : null,
         onResizeLive: isOwner ? _live.resize : null,
         onSendTextLive: isOwner ? _live.sendText : null,
         onSendKeyLive: isOwner ? _live.sendKey : null,

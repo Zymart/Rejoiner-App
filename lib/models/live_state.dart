@@ -38,12 +38,21 @@ class LiveState {
   ];
   final String message;
   final Map<String, LiveFeed> feeds;
+  final Set<String> muted;
 
-  const LiveState({this.enabled = false, this.updating = false, this.scanning = false, this.message = '', this.feeds = const {}});
+  const LiveState({
+    this.enabled = false,
+    this.updating = false,
+    this.scanning = false,
+    this.message = '',
+    this.feeds = const {},
+    this.muted = const {},
+  });
 
   factory LiveState.fromMap(Map data) {
     final incoming = data['feeds'];
     final active = data['enabled'] == true;
+    final rawMuted = data['muted'];
     return LiveState(
       enabled: active,
       scanning: active && data['scanning'] == true,
@@ -54,6 +63,11 @@ class LiveState {
           for (final entry in incoming.entries)
             if (entry.key is String && entry.value is Map)
               entry.key as String: LiveFeed.fromMap(entry.value as Map),
+      },
+      muted: {
+        if (rawMuted is List)
+          for (final item in rawMuted)
+            if (item is String && item.isNotEmpty) item,
       },
     );
   }

@@ -24,6 +24,7 @@ import java.util.concurrent.Executors
 object LiveDashboard {
     private const val PREF_LIVE = "relife_live_mode"
     private const val KEY_LIVE_ENABLED = "live_enabled"
+    private const val KEY_MUTED_PKGS = "muted_pkgs"
     private const val LIVE_VERSION = 2
     private const val SERVICE = "com.robloxcloner.runtime.LiveSessionService"
     private const val PERMISSION = "com.roblox.cloner.permission.LIVE_SESSION"
@@ -57,6 +58,7 @@ object LiveDashboard {
     private var updating = false
     private val notices = mutableMapOf<String, String>()
     private val active = ConcurrentHashMap.newKeySet<String>()
+    private val muted = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var selected = false
     @Volatile private var generation = 0L
     @Volatile var focusedPkg: String? = null
@@ -85,6 +87,8 @@ object LiveDashboard {
         engine?.let { detach(it) }
         app = ctx.applicationContext
         engine = flutter
+        muted.clear()
+        muted.addAll(app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE).getStringSet(KEY_MUTED_PKGS, emptySet()).orEmpty())
         RootDisplayClient.setListener(rootListener)
         channel = MethodChannel(flutter.dartExecutor.binaryMessenger, "com.roblox.cloner/live").also {
             // Restore persisted Live Dashboard choice so reopening/updating ReLife never resets to floating mode.
@@ -142,6 +146,18 @@ object LiveDashboard {
                     "stopAll" -> {
                         val pkgs = call.argument<List<String>>("packages").orEmpty()
                         if (enabled()) stopMany(pkgs)
+                        result.success(null)
+                    }
+                    "mute" -> {
+                        val pkg = call.argument<String>("pkg").orEmpty()
+                        val mute = call.argument<Boolean>("muted") == true
+                        if (enabled() && pkg.isNotBlank()) setMutedMany(listOf(pkg), mute)
+                        result.success(null)
+                    }
+                    "muteAll" -> {
+                        val pkgs = call.argument<List<String>>("packages").orEmpty()
+                        val mute = call.argument<Boolean>("muted") == true
+                        if (enabled()) setMutedMany(pkgs, mute)
                         result.success(null)
                     }
                     "resize" -> {
@@ -427,6 +443,24 @@ object LiveDashboard {
         RootDisplayClient.sendKey(pkg, keyCode, 0, -1)
     }
 
+    private fun setMutedMany(requested: List<String>, mute: Boolean) {
+        val targets = requested.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (targets.isEmpty()) return
+        if (mute) muted.addAll(targets) else muted.removeAll(targets.toSet())
+        app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE)
+            .edit().putStringSet(KEY_MUTED_PKGS, muted.toSet()).apply()
+        publish()
+        worker.execute {
+            if (!RobloxInspector.isRootAvailable()) return@execute
+            val opMode = if (mute) "ignore" else "allow"
+            val cmd = targets.joinToString("; ") { p ->
+                val safe = p.replace("'", "")
+                "appops set '$safe' PLAY_AUDIO $opMode >/dev/null 2>&1; cmd appops set '$safe' PLAY_AUDIO $opMode >/dev/null 2>&1"
+            }
+            RobloxInspector.execRoot(cmd, timeoutSec = 8L)
+        }
+    }
+
     private fun stopOne(pkg: String) {
         val prev = sessions.remove(pkg)
         active.remove(pkg)
@@ -614,7 +648,7 @@ object LiveDashboard {
                 "width" to s.width, "height" to s.height, "message" to s.detail)
         }
         return mapOf("enabled" to enabled(), "feeds" to feeds, "message" to message,
-            "updating" to updating, "scanning" to scanning)
+            "updating" to updating, "scanning" to scanning, "muted" to muted.toList())
     }
 
     private fun publish() {
@@ -713,7 +747,11 @@ object LiveDashboard {
                             "am start --display $displayId -p '$safePkg' -a android.intent.action.MAIN -f 0x10000000 2>&1"
                         }
                     }
-                    val wmPrefix = "wm density $dpi -d $displayId >/dev/null 2>&1; " +
+                    val mutePrefix = if (muted.contains(pkg)) {
+                        "appops set '$safePkg' PLAY_AUDIO ignore >/dev/null 2>&1; "
+                    } else ""
+                    val wmPrefix = mutePrefix +
+                        "wm density $dpi -d $displayId >/dev/null 2>&1; " +
                         "wm set-ignore-orientation-request -d $displayId true >/dev/null 2>&1; " +
                         "wm fixed-to-user-rotation -d $displayId enabled >/dev/null 2>&1; "
                     var out = RobloxInspector.execRoot(wmPrefix + cmd, timeoutSec = 15L)

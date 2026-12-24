@@ -9,6 +9,8 @@ typedef LiveTouch = void Function(String pkg, String action, int pointer, double
 typedef LiveResize = void Function(String pkg, int width, int height, int dpi);
 typedef LiveSendText = void Function(String pkg, String text, {bool enter});
 typedef LiveSendKey = void Function(String pkg, int keyCode);
+typedef LiveMute = void Function(String pkg, bool muted);
+typedef LiveMuteAll = void Function(List<String> packages, bool muted);
 
 class DashboardModeControl extends StatelessWidget {
   const DashboardModeControl({
@@ -22,6 +24,8 @@ class DashboardModeControl extends StatelessWidget {
     this.onStop,
     this.onRestartAll,
     this.onStopAll,
+    this.onMute,
+    this.onMuteAll,
   });
 
   final bool isOwner;
@@ -33,6 +37,8 @@ class DashboardModeControl extends StatelessWidget {
   final ValueChanged<String>? onStop;
   final ValueChanged<List<String>>? onRestartAll;
   final ValueChanged<List<String>>? onStopAll;
+  final LiveMute? onMute;
+  final LiveMuteAll? onMuteAll;
 
   Future<void> _confirmUpdate(BuildContext context) async {
     final packages = mode.pendingUpdates;
@@ -190,6 +196,46 @@ class DashboardModeControl extends StatelessWidget {
                       ),
                     ),
                   ],
+                  if (onMuteAll != null) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                              Navigator.pop(sheet);
+                              onMuteAll!(allPkgs, true);
+                            },
+                            style: OutlinedButton.styleFrom(
+                              side: BorderSide(color: CyberColors.cyan.withValues(alpha: 0.6)),
+                              foregroundColor: CyberColors.cyan,
+                              padding: const EdgeInsets.symmetric(vertical: 11),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            icon: const Icon(Icons.volume_off_rounded, size: 17),
+                            label: const Text('Mute All', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12)),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                              Navigator.pop(sheet);
+                              onMuteAll!(allPkgs, false);
+                            },
+                            style: OutlinedButton.styleFrom(
+                              side: const BorderSide(color: CyberColors.border),
+                              foregroundColor: CyberColors.textPrimary,
+                              padding: const EdgeInsets.symmetric(vertical: 11),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            icon: const Icon(Icons.volume_up_rounded, size: 17),
+                            label: const Text('Unmute All', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 14),
                   const Text(
                     'INDIVIDUAL INSTANCES',
@@ -250,6 +296,20 @@ class DashboardModeControl extends StatelessWidget {
                               ],
                             ),
                           ),
+                          if (onMute != null)
+                            IconButton(
+                              tooltip: mode.muted.contains(c.pkg) ? 'Unmute ${_name(c)}' : 'Mute ${_name(c)}',
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () {
+                                Navigator.pop(sheet);
+                                onMute!(c.pkg, !mode.muted.contains(c.pkg));
+                              },
+                              icon: Icon(
+                                mode.muted.contains(c.pkg) ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                                color: mode.muted.contains(c.pkg) ? CyberColors.amber : CyberColors.textSecondary,
+                                size: 19,
+                              ),
+                            ),
                           if (onRestart != null)
                             IconButton(
                               tooltip: 'Restart ${_name(c)}',
@@ -375,10 +435,12 @@ class LiveDashboard extends StatefulWidget {
     super.key,
     required this.clones,
     required this.feeds,
+    this.muted = const {},
     this.onLaunch,
     this.onTouch,
     this.onRestart,
     this.onStop,
+    this.onMute,
     this.onResize,
     this.onSendText,
     this.onSendKey,
@@ -387,10 +449,12 @@ class LiveDashboard extends StatefulWidget {
 
   final List<RejoinerCloneStatus> clones;
   final Map<String, LiveFeed> feeds;
+  final Set<String> muted;
   final ValueChanged<String>? onLaunch;
   final LiveTouch? onTouch;
   final ValueChanged<String>? onRestart;
   final ValueChanged<String>? onStop;
+  final LiveMute? onMute;
   final LiveResize? onResize;
   final LiveSendText? onSendText;
   final LiveSendKey? onSendKey;
@@ -510,6 +574,15 @@ class _LiveDashboardState extends State<LiveDashboard> {
                       icon: Icon(
                         _kbOpen ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded,
                         color: _kbOpen ? CyberColors.emerald : null,
+                      ),
+                    ),
+                  if (clone != null && widget.onMute != null)
+                    IconButton(
+                      tooltip: widget.muted.contains(clone.pkg) ? 'Unmute audio' : 'Mute audio',
+                      onPressed: () => widget.onMute!(clone.pkg, !widget.muted.contains(clone.pkg)),
+                      icon: Icon(
+                        widget.muted.contains(clone.pkg) ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                        color: widget.muted.contains(clone.pkg) ? CyberColors.amber : null,
                       ),
                     ),
                   if (clone != null && widget.onRestart != null)
@@ -667,8 +740,13 @@ class _LiveDashboardState extends State<LiveDashboard> {
                     child: Text(_name(clone), maxLines: 1, overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                   ),
+                  if (widget.muted.contains(clone.pkg))
+                    const Padding(
+                      padding: EdgeInsets.only(right: 4),
+                      child: Icon(Icons.volume_off_rounded, size: 13, color: CyberColors.amber),
+                    ),
                   if (ready) const Icon(Icons.open_in_full_rounded, size: 14, color: CyberColors.textSecondary),
-                  if (widget.onRestart != null || widget.onStop != null)
+                  if (widget.onRestart != null || widget.onStop != null || widget.onMute != null)
                     SizedBox(
                       width: 24,
                       height: 24,
@@ -680,8 +758,27 @@ class _LiveDashboardState extends State<LiveDashboard> {
                         onSelected: (act) {
                           if (act == 'restart') widget.onRestart?.call(clone.pkg);
                           if (act == 'stop') widget.onStop?.call(clone.pkg);
+                          if (act == 'mute') widget.onMute?.call(clone.pkg, !widget.muted.contains(clone.pkg));
                         },
                         itemBuilder: (_) => [
+                          if (widget.onMute != null)
+                            PopupMenuItem(
+                              value: 'mute',
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    widget.muted.contains(clone.pkg) ? Icons.volume_up_rounded : Icons.volume_off_rounded,
+                                    size: 16,
+                                    color: CyberColors.amber,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    widget.muted.contains(clone.pkg) ? 'Unmute instance' : 'Mute instance',
+                                    style: const TextStyle(fontSize: 12.5),
+                                  ),
+                                ],
+                              ),
+                            ),
                           if (widget.onRestart != null)
                             const PopupMenuItem(
                               value: 'restart',

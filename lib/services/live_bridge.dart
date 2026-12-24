@@ -92,6 +92,16 @@ class LiveBridge extends ValueNotifier<LiveState> {
     await _channel.invokeMethod<void>('stopAll', {'packages': packages});
   }
 
+  Future<void> setMuted(String pkg, bool muted) async {
+    if (_closed || !_owner || !value.enabled || pkg.isEmpty) return;
+    await _channel.invokeMethod<void>('mute', {'pkg': pkg, 'muted': muted});
+  }
+
+  Future<void> setMutedAll(List<String> packages, bool muted) async {
+    if (_closed || !_owner || !value.enabled || packages.isEmpty) return;
+    await _channel.invokeMethod<void>('muteAll', {'packages': packages, 'muted': muted});
+  }
+
   Future<void> resize(String pkg, int width, int height, int dpi) async {
     if (_closed || !_owner || !value.enabled || pkg.isEmpty) return;
     await _channel.invokeMethod<void>('resize', {
