@@ -477,21 +477,6 @@ object LicenseManager {
         return JSONObject()
     }
 
-    fun hasActiveSession(): Boolean = activeSession != null
-
-    fun refreshSavedSessionAsync(ctx: Context) {
-        if (isLicensedInSession()) return
-        val appCtx = ctx.applicationContext
-        val savedKey = getSavedKey(appCtx)
-        if (savedKey.isBlank()) return
-        Thread {
-            runCatching { verifyAndActivate(appCtx, savedKey) }
-        }.apply {
-            isDaemon = true
-            start()
-        }
-    }
-
     fun isLicensedInSession(): Boolean {
         val cur = activeSession ?: return false
         if (!cur.valid) return false

@@ -91,118 +91,6 @@ object RejoinerEngine {
         }
     }
 
-    data class ModeProfile(
-        val gameMode: String = "same", // "same" | "different"
-        val targetPlaceId: String = "",
-        val targetGameName: String = "",
-        val privateServerUrl: String = "",
-        val perCloneTargets: Map<String, CloneTarget> = emptyMap(),
-        val scriptMode: String = "same", // "same" | "different"
-        val sharedScripts: CloneScript = CloneScript(),
-        val perCloneScripts: Map<String, CloneScript> = emptyMap()
-    ) {
-        fun toJson(): JSONObject = JSONObject().apply {
-            put("gameMode", if (gameMode == "different") "different" else "same")
-            put("targetPlaceId", targetPlaceId)
-            put("targetGameName", targetGameName)
-            put("privateServerUrl", privateServerUrl)
-            val targetsObj = JSONObject()
-            perCloneTargets.forEach { (k, v) -> targetsObj.put(k, v.toJson()) }
-            put("perCloneTargets", targetsObj)
-            put("scriptMode", if (scriptMode == "different") "different" else "same")
-            put("scripts", JSONObject(sharedScripts.scripts))
-            val scriptsObj = JSONObject()
-            perCloneScripts.forEach { (k, v) -> scriptsObj.put(k, v.toJson()) }
-            put("perCloneScripts", scriptsObj)
-        }
-
-        fun toMap(): Map<String, Any?> = mapOf(
-            "gameMode" to (if (gameMode == "different") "different" else "same"),
-            "targetPlaceId" to targetPlaceId,
-            "targetGameName" to targetGameName,
-            "privateServerUrl" to privateServerUrl,
-            "perCloneTargets" to perCloneTargets.mapValues { it.value.toMap() },
-            "scriptMode" to (if (scriptMode == "different") "different" else "same"),
-            "scripts" to sharedScripts.scripts,
-            "perCloneScripts" to perCloneScripts.mapValues { it.value.toMap() }
-        )
-
-        companion object {
-            fun fromJson(obj: JSONObject): ModeProfile {
-                val targetsMap = mutableMapOf<String, CloneTarget>()
-                val tObj = obj.optJSONObject("perCloneTargets")
-                if (tObj != null) {
-                    val keys = tObj.keys()
-                    while (keys.hasNext()) {
-                        val k = keys.next()
-                        val v = tObj.optJSONObject(k) ?: continue
-                        targetsMap[k] = CloneTarget.fromJson(v)
-                    }
-                }
-                val scriptsMap = mutableMapOf<String, CloneScript>()
-                val sObj = obj.optJSONObject("perCloneScripts")
-                if (sObj != null) {
-                    val keys = sObj.keys()
-                    while (keys.hasNext()) {
-                        val k = keys.next()
-                        val v = sObj.optJSONObject(k) ?: continue
-                        scriptsMap[k] = CloneScript.fromJson(v)
-                    }
-                }
-                return ModeProfile(
-                    gameMode = if (obj.optString("gameMode", "same") == "different") "different" else "same",
-                    targetPlaceId = obj.optString("targetPlaceId", "").trim(),
-                    targetGameName = obj.optString("targetGameName", "").trim(),
-                    privateServerUrl = obj.optString("privateServerUrl", "").trim(),
-                    perCloneTargets = targetsMap,
-                    scriptMode = if (obj.optString("scriptMode", "same") == "different") "different" else "same",
-                    sharedScripts = CloneScript.fromJson(obj, shared = true),
-                    perCloneScripts = scriptsMap
-                )
-            }
-
-            fun fromMap(map: Map<*, *>, fallback: ModeProfile = ModeProfile()): ModeProfile {
-                val rawTargets = map["perCloneTargets"] as? Map<*, *>
-                val nextTargets = if (rawTargets != null) {
-                    val built = mutableMapOf<String, CloneTarget>()
-                    rawTargets.forEach { (k, v) ->
-                        val pkgKey = k?.toString()?.trim().orEmpty()
-                        if (pkgKey.isNotEmpty() && v is Map<*, *>) {
-                            built[pkgKey] = CloneTarget.fromMap(v)
-                        }
-                    }
-                    built
-                } else fallback.perCloneTargets
-
-                val rawScripts = map["perCloneScripts"] as? Map<*, *>
-                val nextScripts = if (rawScripts != null) {
-                    val built = mutableMapOf<String, CloneScript>()
-                    rawScripts.forEach { (k, v) ->
-                        val pkgKey = k?.toString()?.trim().orEmpty()
-                        if (pkgKey.isNotEmpty() && v is Map<*, *>) {
-                            built[pkgKey] = CloneScript.fromMap(v)
-                        }
-                    }
-                    built
-                } else fallback.perCloneScripts
-
-                val rawMode = map["gameMode"]?.toString()?.trim()
-                val rawScriptMode = map["scriptMode"]?.toString()?.trim()
-                return ModeProfile(
-                    gameMode = if (rawMode == "different") "different" else if (rawMode == "same") "same" else fallback.gameMode,
-                    targetPlaceId = map["targetPlaceId"]?.toString()?.trim() ?: fallback.targetPlaceId,
-                    targetGameName = map["targetGameName"]?.toString()?.trim() ?: fallback.targetGameName,
-                    privateServerUrl = map["privateServerUrl"]?.toString()?.trim() ?: fallback.privateServerUrl,
-                    perCloneTargets = nextTargets,
-                    scriptMode = if (rawScriptMode == "different") "different" else if (rawScriptMode == "same") "same" else fallback.scriptMode,
-                    sharedScripts = if (map["scripts"] is Map<*, *> || map.containsKey("selectedScript"))
-                        CloneScript.fromMap(map, shared = true) else fallback.sharedScripts,
-                    perCloneScripts = nextScripts
-                )
-            }
-        }
-    }
-
     data class Config(
         val gameMode: String = "same", // "same" | "different"
         val targetPlaceId: String = "",
@@ -212,7 +100,6 @@ object RejoinerEngine {
         val scriptMode: String = "same", // "same" | "different"
         val sharedScripts: CloneScript = CloneScript(),
         val perCloneScripts: Map<String, CloneScript> = emptyMap(),
-        val liveProfile: ModeProfile? = null,
         val autoStartOnBoot: Boolean = true,
         val autoTileOnLaunch: Boolean = true,
         val antiFreezeEnabled: Boolean = true,
@@ -226,20 +113,6 @@ object RejoinerEngine {
         val startupGraceSec: Int = 180,
         val checkIntervalSec: Int = 20
     ) {
-        fun normalProfile(): ModeProfile = ModeProfile(
-            gameMode = gameMode,
-            targetPlaceId = targetPlaceId,
-            targetGameName = targetGameName,
-            privateServerUrl = privateServerUrl,
-            perCloneTargets = perCloneTargets,
-            scriptMode = scriptMode,
-            sharedScripts = sharedScripts,
-            perCloneScripts = perCloneScripts
-        )
-
-        fun activeProfile(liveMode: Boolean): ModeProfile =
-            if (liveMode) (liveProfile ?: normalProfile()) else normalProfile()
-
         fun toJson(): JSONObject = JSONObject().apply {
             put("gameMode", if (gameMode == "different") "different" else "same")
             put("targetPlaceId", targetPlaceId)
@@ -253,7 +126,6 @@ object RejoinerEngine {
             val scriptsObj = JSONObject()
             perCloneScripts.forEach { (k, v) -> scriptsObj.put(k, v.toJson()) }
             put("perCloneScripts", scriptsObj)
-            if (liveProfile != null) put("liveProfile", liveProfile.toJson())
             put("autoStartOnBoot", autoStartOnBoot)
             put("autoTileOnLaunch", autoTileOnLaunch)
             put("antiFreezeEnabled", antiFreezeEnabled)
@@ -268,29 +140,28 @@ object RejoinerEngine {
             put("checkIntervalSec", checkIntervalSec.coerceIn(10, 60))
         }
 
-        fun toMap(): Map<String, Any?> = linkedMapOf<String, Any?>().apply {
-            put("gameMode", if (gameMode == "different") "different" else "same")
-            put("targetPlaceId", targetPlaceId)
-            put("targetGameName", targetGameName)
-            put("privateServerUrl", privateServerUrl)
-            put("perCloneTargets", perCloneTargets.mapValues { it.value.toMap() })
-            put("scriptMode", if (scriptMode == "different") "different" else "same")
-            put("scripts", sharedScripts.scripts)
-            put("perCloneScripts", perCloneScripts.mapValues { it.value.toMap() })
-            if (liveProfile != null) put("liveProfile", liveProfile.toMap())
-            put("autoStartOnBoot", autoStartOnBoot)
-            put("autoTileOnLaunch", autoTileOnLaunch)
-            put("antiFreezeEnabled", antiFreezeEnabled)
-            put("autoRelaunchCrashed", autoRelaunchCrashed)
-            put("autoUpdateClones", autoUpdateClones)
-            put("keepAwake", keepAwake)
-            put("fpsOptimization", fpsOptimization)
-            put("webhookEnabled", webhookEnabled)
-            put("webhookUrl", webhookUrl)
-            put("staggerDelaySec", staggerDelaySec)
-            put("startupGraceSec", startupGraceSec)
-            put("checkIntervalSec", checkIntervalSec)
-        }
+        fun toMap(): Map<String, Any?> = mapOf(
+            "gameMode" to (if (gameMode == "different") "different" else "same"),
+            "targetPlaceId" to targetPlaceId,
+            "targetGameName" to targetGameName,
+            "privateServerUrl" to privateServerUrl,
+            "perCloneTargets" to perCloneTargets.mapValues { it.value.toMap() },
+            "scriptMode" to (if (scriptMode == "different") "different" else "same"),
+            "scripts" to sharedScripts.scripts,
+            "perCloneScripts" to perCloneScripts.mapValues { it.value.toMap() },
+            "autoStartOnBoot" to autoStartOnBoot,
+            "autoTileOnLaunch" to autoTileOnLaunch,
+            "antiFreezeEnabled" to antiFreezeEnabled,
+            "autoRelaunchCrashed" to autoRelaunchCrashed,
+            "autoUpdateClones" to autoUpdateClones,
+            "keepAwake" to keepAwake,
+            "fpsOptimization" to fpsOptimization,
+            "webhookEnabled" to webhookEnabled,
+            "webhookUrl" to webhookUrl,
+            "staggerDelaySec" to staggerDelaySec,
+            "startupGraceSec" to startupGraceSec,
+            "checkIntervalSec" to checkIntervalSec
+        )
 
         companion object {
             fun fromJson(obj: JSONObject): Config {
@@ -314,7 +185,6 @@ object RejoinerEngine {
                         scriptsMap[k] = CloneScript.fromJson(v)
                     }
                 }
-                val liveObj = obj.optJSONObject("liveProfile")
                 return Config(
                     gameMode = if (obj.optString("gameMode", "same") == "different") "different" else "same",
                     targetPlaceId = obj.optString("targetPlaceId", "").trim(),
@@ -324,7 +194,6 @@ object RejoinerEngine {
                     scriptMode = if (obj.optString("scriptMode", "same") == "different") "different" else "same",
                     sharedScripts = CloneScript.fromJson(obj, shared = true),
                     perCloneScripts = scriptsMap,
-                    liveProfile = liveObj?.let { ModeProfile.fromJson(it) },
                     autoStartOnBoot = obj.optBoolean("autoStartOnBoot", true),
                     autoTileOnLaunch = obj.optBoolean("autoTileOnLaunch", true),
                     antiFreezeEnabled = obj.optBoolean("antiFreezeEnabled", true),
@@ -448,12 +317,6 @@ object RejoinerEngine {
 
         val rawMode = map["gameMode"]?.toString()?.trim()
         val rawScriptMode = map["scriptMode"]?.toString()?.trim()
-        val rawLiveProfile = map["liveProfile"] as? Map<*, *>
-        val nextLiveProfile = if (rawLiveProfile != null) {
-            ModeProfile.fromMap(rawLiveProfile, cur.liveProfile ?: cur.normalProfile())
-        } else {
-            cur.liveProfile
-        }
         val cfg = Config(
             gameMode = if (rawMode == "different") "different" else if (rawMode == "same") "same" else cur.gameMode,
             targetPlaceId = map["targetPlaceId"]?.toString()?.trim() ?: cur.targetPlaceId,
@@ -464,7 +327,6 @@ object RejoinerEngine {
             sharedScripts = if (map["scripts"] is Map<*, *> || map.containsKey("selectedScript"))
                 CloneScript.fromMap(map, shared = true) else cur.sharedScripts,
             perCloneScripts = nextScripts,
-            liveProfile = nextLiveProfile,
             autoStartOnBoot = (map["autoStartOnBoot"] as? Boolean) ?: cur.autoStartOnBoot,
             autoTileOnLaunch = (map["autoTileOnLaunch"] as? Boolean) ?: cur.autoTileOnLaunch,
             antiFreezeEnabled = (map["antiFreezeEnabled"] as? Boolean) ?: cur.antiFreezeEnabled,
@@ -567,7 +429,7 @@ object RejoinerEngine {
             runCatching { RejoinerService.restoreService(appCtx) }
         } else {
             persistRuntimeState(appCtx)
-            if (!live) RejoinerOverlayController.showOrUpdate(appCtx, isPaused = false)
+            RejoinerOverlayController.showOrUpdate(appCtx, isPaused = false)
             restartSchedulerLoop(appCtx, cfg)
         }
     }
@@ -575,8 +437,6 @@ object RejoinerEngine {
     @Synchronized
     fun start(ctx: Context, skipPurge: Boolean = false, restoreFromSaved: Boolean = false): Boolean {
         val appCtx = ctx.applicationContext
-        LiveDashboard.ensureInitializedForService(appCtx)
-        val liveMode = LiveDashboard.enabled() || LiveDashboard.isPersistedEnabled(appCtx)
         val cfg = loadConfig(appCtx)
         val saved = if (restoreFromSaved) readPersistedRuntimeState(appCtx) else null
         val restoredPaused = saved?.optBoolean("paused", false) ?: false
@@ -594,7 +454,7 @@ object RejoinerEngine {
                 0
             }
             lastGlobalLaunchMs = 0L
-            if (!skipPurge && !restoreFromSaved && !liveMode) {
+            if (!skipPurge && !restoreFromSaved && !LiveDashboard.enabled()) {
                 DeltaCrashWatcher.markBaseline()
                 pendingInitialPurge.set(true)
                 slotStates.values.forEach {
@@ -613,13 +473,9 @@ object RejoinerEngine {
         }
         persistRuntimeState(appCtx)
         pendingHeartbeatSetup.set(true)
-        if (liveMode) {
-            RejoinerOverlayController.hide()
-        } else {
-            RejoinerOverlayController.showOrUpdate(appCtx, paused.get())
-        }
+        RejoinerOverlayController.showOrUpdate(appCtx, paused.get())
         // Keep display changes off the service main thread.
-        pendingDisplaySetup.set(!liveMode)
+        pendingDisplaySetup.set(!LiveDashboard.enabled())
         restartSchedulerLoop(appCtx, cfg)
         if (!restoreFromSaved) {
             sendWebhookAsync(cfg, "🟢 **ReLife Auto-Rejoiner Started** — Monitoring clones every ${cfg.checkIntervalSec}s (stagger ${cfg.staggerDelaySec}s).")
@@ -712,11 +568,7 @@ object RejoinerEngine {
         if (!running.get()) return
         paused.set(true)
         persistRuntimeState(ctx.applicationContext)
-        if (LiveDashboard.enabled()) {
-            RejoinerOverlayController.hide()
-        } else {
-            RejoinerOverlayController.showOrUpdate(ctx.applicationContext, isPaused = true)
-        }
+        RejoinerOverlayController.showOrUpdate(ctx.applicationContext, isPaused = true)
         slotStates.values.forEach {
             it.freezeStrikes = 0
             it.lastCpuTicks = -1L
@@ -733,11 +585,7 @@ object RejoinerEngine {
         paused.set(false)
         lastGlobalLaunchMs = 0L
         persistRuntimeState(ctx.applicationContext)
-        if (LiveDashboard.enabled()) {
-            RejoinerOverlayController.hide()
-        } else {
-            RejoinerOverlayController.showOrUpdate(ctx.applicationContext, isPaused = false)
-        }
+        RejoinerOverlayController.showOrUpdate(ctx.applicationContext, isPaused = false)
         sendWebhookAsync(loadConfig(ctx.applicationContext), "▶️ **ReLife Auto-Rejoiner Resumed**")
     }
 
@@ -792,10 +640,7 @@ object RejoinerEngine {
             RejoinerOverlayController.refreshGeometry(ctx)
         }
         if (pendingHeartbeatSetup.getAndSet(false)) {
-            runCatching {
-                val installedPkgs = RobloxInspector.listInstalledClones(ctx).mapNotNull { it["pkg"] as? String }
-                DeltaHeartbeatManager.ensureScriptInstalled(ctx, installedPkgs)
-            }
+            runCatching { DeltaHeartbeatManager.ensureScriptInstalled(ctx) }
         }
 
         if (pendingInitialPurge.getAndSet(false) && root && !LiveDashboard.enabled()) {
@@ -833,17 +678,13 @@ object RejoinerEngine {
         }
 
         val allClones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx, includeBounds = false, forceMemRefresh = false)
-        LiveDashboard.ensureInitializedForService(ctx)
-        val liveMode = LiveDashboard.enabled() || LiveDashboard.isPersistedEnabled(ctx)
-        val standardClones = allClones.filterNot { c ->
-            c["isHeadless"] == true || c["pkg"].toString().startsWith("com.roblox.live")
+        val liveMode = LiveDashboard.enabled()
+        val clones = allClones.filter { c ->
+            val headless = c["isHeadless"] == true || c["pkg"].toString().startsWith("com.roblox.live")
+            if (liveMode) headless else !headless
         }
-        // Use standard com.roblox.clien* clones for BOTH Floating & Live Dashboard modes (1 set of clones!),
-        // falling back to com.roblox.live* only if no standard clones are installed.
-        val clones = if (liveMode) standardClones.ifEmpty { allClones } else standardClones
-        // Sync Delta key across ALL clones (Floating + Live share the same device/IP/HWID key),
-        // while keeping each mode's scripts independent per its own profile!
-        val storage = if (root) DeltaCloneStorage.sync(ctx, installed = allClones) else DeltaCloneStorage.Result()
+        // New clones create storage only after their first game launch.
+        val storage = if (root) DeltaCloneStorage.sync(ctx, installed = clones) else DeltaCloneStorage.Result()
         val missingKeys = storage.missingKeys
         val pkgList = clones.map { it["pkg"].toString() }
         // Single lightweight batched root call reads PID + VmRSS + CPU ticks for ALL clones at once!
@@ -874,14 +715,10 @@ object RejoinerEngine {
             val pid = pStat?.first ?: 0
             val ramMb = pStat?.second ?: ((clone["ramMb"] as? Number)?.toInt() ?: 0)
             val cpuTicks = pStat?.third ?: -1L
-            // A live binding covers non-root/startup cases, but on rooted devices `/proc` is authoritative:
-            // if a hosted Live clone crashes silently (pid == 0 && ramMb == 0), let Rejoiner detect and relaunch it!
+            // A live binding also covers startup, and devices where /proc is unavailable.
+            // Reissuing a VIEW intent just because RAM is unknown can restart a healthy game.
             val hosted = LiveDashboard.hosting(pkg)
-            val isRunning = if (hosted && root) {
-                pid > 0 || ramMb > 0
-            } else {
-                hosted || pid > 0 || ramMb > 0
-            }
+            val isRunning = hosted || pid > 0 || ramMb > 0
             val st = slotStates.getOrPut(pkg) { SlotRuntime() }
             if (LiveDashboard.waiting(pkg)) {
                 st.state = "WAITING"
@@ -993,19 +830,18 @@ object RejoinerEngine {
                     st.hiddenWindowStrikes = 0
                 }
 
-                // 3) Delta Executor key prompt helper (catches BOTH missing license files AND expired keys!)
-                // Works in BOTH Floating Mode (screen capture + input swipe) and Live Mode (VirtualDisplay snapshot + touch).
-                // Respects full startupGraceSec (!inGrace); pixel-vision + 5m cooldown prevents blind taps.
-                val shouldProbeKey = (pkg in missingKeys) || (hosted && !st.sawHeartbeatForLaunch)
-                if (root && !inGrace && (hosted || windowIsVisible) && shouldProbeKey) {
+                // 3) Delta Executor key prompt helper (only when license file is missing/empty)
+                // DeltaKeyHelper operates on the primary screen. Never tap dashboard controls.
+                if (root && !inGrace && !hosted && windowIsVisible &&
+                    pkg in missingKeys
+                ) {
                     val triggered = DeltaKeyHelper.triggerReceiveKeyAndNotify(
                         ctx = ctx,
                         pkg = pkg,
                         label = label,
                         username = st.username,
                         slotIndex = idx,
-                        totalSlots = total,
-                        liveHosted = hosted
+                        totalSlots = total
                     ) { msg -> sendWebhookAsync(cfg, msg) }
                     if (triggered) {
                         st.state = "KEY NEEDED"
@@ -1017,7 +853,7 @@ object RejoinerEngine {
                 // 4) Non-aggressive in-game heartbeat check (NEVER kills a healthy lagging clone!)
                 val nowSec = now / 1000L
                 val launchSec = if (st.lastLaunchMs > 0L) st.lastLaunchMs / 1000L else 0L
-                val hb = if (st.userId > 0L) DeltaHeartbeatManager.readHeartbeat(st.userId, pkg) else null
+                val hb = if (st.userId > 0L) DeltaHeartbeatManager.readHeartbeat(st.userId) else null
                 // Accept recent heartbeats written even before a service restart (3 min tolerance when launchSec == 0)
                 val hbIsRelevant = hb != null && hb.placeId > 0L && (
                     if (launchSec > 0L) hb.tsSec >= launchSec - 15L
@@ -1044,7 +880,6 @@ object RejoinerEngine {
                             st.pingMs = 0
                             st.freezeStrikes = 0
                             st.lastCpuTicks = -1L
-                            DeltaHeartbeatManager.clearHeartbeat(st.userId, pkg)
                             if (root) RobloxInspector.stopPackage(pkg)
                             Thread.sleep(600L)
                             relaunchClone(ctx, pkg, label, idx, total, cfg, st, "In-game $errLabel")
@@ -1076,36 +911,13 @@ object RejoinerEngine {
                     }
                 } else {
                     st.pingMs = 0
-                    // Live Dashboard visual fallback: catches Roblox "Disconnected (Error 278/277/267)"
-                    // even when Delta wasn't injected or heartbeat hadn't loaded yet!
-                    val visualDisc = hosted && root && !inGrace &&
-                        DeltaHeartbeatManager.detectDisconnectDialogOnLiveDisplay(ctx, pkg)
-                    if (visualDisc) {
-                        st.disconnectStrikes++
-                        st.state = "DISCONNECTED"
-                        st.detail = "Disconnected (${st.disconnectStrikes}/2)"
-                        if (st.disconnectStrikes >= 2 && cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
-                            st.disconnectStrikes = 0
-                            st.sawHeartbeatForLaunch = false
-                            st.pingMs = 0
-                            st.freezeStrikes = 0
-                            st.lastCpuTicks = -1L
-                            DeltaHeartbeatManager.clearHeartbeat(st.userId, pkg)
-                            RobloxInspector.stopPackage(pkg)
-                            Thread.sleep(600L)
-                            relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Disconnected dialog detected")
-                            launchedThisTick = true
-                        }
-                        return@forEachIndexed
-                    } else {
-                        st.disconnectStrikes = 0
-                    }
+                    st.disconnectStrikes = 0
                     // Only detect Home/Lobby if WE actually launched this clone in this session (`st.lastLaunchMs > 0L`),
                     // it is well past grace (+60s buffer), AND heartbeat stayed completely missing for 4 consecutive checks.
                     val cloneTarget = targetForClone(cfg, pkg)
                     val hasConfiguredTarget = cloneTarget.placeId.isNotBlank() || cloneTarget.privateServerUrl.isNotBlank()
                     val wellPastGrace = st.lastLaunchMs > 0L && elapsedSinceLaunchSec >= (cfg.startupGraceSec + 60L)
-                    val canCheckLobby = wellPastGrace &&
+                    val canCheckLobby = !hosted && wellPastGrace &&
                         st.userId > 0L &&
                         hasConfiguredTarget &&
                         cpuAlive &&
@@ -1309,18 +1121,14 @@ object RejoinerEngine {
     ) {
         val now = System.currentTimeMillis()
         val deepLink = resolveLaunchUri(targetForClone(cfg, pkg))
-        // Only null delegates to floating mode. If Live Mode is persisted, NEVER fall back to floating windows!
+        // Only null delegates to floating mode. A clone awaiting setup must stay off display zero.
         val ok = LiveDashboard.launch(ctx, pkg, deepLink) ?: run {
-            if (LiveDashboard.isPersistedEnabled(ctx) || pkg.startsWith("com.roblox.live")) {
-                false
-            } else {
-                if (cfg.autoTileOnLaunch && RobloxInspector.isRootAvailable()) {
-                    val m = RobloxInspector.getRealScreenMetrics(ctx)
-                    val rect = RobloxInspector.computeSlotBounds(m, idx, total)
-                    RobloxInspector.writeCloneFloatingBounds(pkg, rect, m.width, m.height, idx, total)
-                }
-                launchFloating(ctx, pkg, deepLink, retryExisting = !LiveDashboard.enabled())
+            if (cfg.autoTileOnLaunch && RobloxInspector.isRootAvailable()) {
+                val m = RobloxInspector.getRealScreenMetrics(ctx)
+                val rect = RobloxInspector.computeSlotBounds(m, idx, total)
+                RobloxInspector.writeCloneFloatingBounds(pkg, rect, m.width, m.height, idx, total)
             }
+            launchFloating(ctx, pkg, deepLink, retryExisting = !LiveDashboard.enabled())
         }
         st.lastLaunchMs = now
         lastGlobalLaunchMs = now
@@ -1338,17 +1146,15 @@ object RejoinerEngine {
     }
 
     private fun targetForClone(cfg: Config, pkg: String): CloneTarget {
-        val isLive = LiveDashboard.enabled() || pkg.startsWith("com.roblox.live")
-        val prof = cfg.activeProfile(isLive)
-        if (prof.gameMode == "different") {
-            prof.perCloneTargets[pkg]?.let { t ->
+        if (cfg.gameMode == "different") {
+            cfg.perCloneTargets[pkg]?.let { t ->
                 if (t.placeId.isNotBlank() || t.privateServerUrl.isNotBlank()) return t
             }
         }
         return CloneTarget(
-            placeId = prof.targetPlaceId,
-            privateServerUrl = prof.privateServerUrl,
-            gameName = prof.targetGameName
+            placeId = cfg.targetPlaceId,
+            privateServerUrl = cfg.privateServerUrl,
+            gameName = cfg.targetGameName
         )
     }
 
@@ -1456,11 +1262,11 @@ object RejoinerEngine {
             includeBounds = false,
             forceMemRefresh = false
         )
-        val liveMode = LiveDashboard.enabled() || LiveDashboard.isPersistedEnabled(ctx)
-        val standardClones = allClones.filterNot { c ->
-            c["isHeadless"] == true || c["pkg"].toString().startsWith("com.roblox.live")
+        val liveMode = LiveDashboard.enabled()
+        val clones = allClones.filter { c ->
+            val headless = c["isHeadless"] == true || c["pkg"].toString().startsWith("com.roblox.live")
+            if (liveMode) headless else !headless
         }
-        val clones = if (liveMode) standardClones.ifEmpty { allClones } else standardClones
         val isPaused = running.get() && paused.get()
         val isPurging = purgingNow.get()
         val cloneItems = clones.map { c ->

@@ -78,8 +78,6 @@ class RejoinerService : Service() {
                 if (RejoinerEngine.loadConfig(this).keepAwake) {
                     acquireWakeLock()
                 }
-                LiveDashboard.ensureInitializedForService(applicationContext)
-                LicenseManager.refreshSavedSessionAsync(applicationContext)
                 RejoinerEngine.start(this, skipPurge = false, restoreFromSaved = false)
                 return START_STICKY
             }
@@ -100,8 +98,6 @@ class RejoinerService : Service() {
                 if (RejoinerEngine.loadConfig(this).keepAwake) {
                     acquireWakeLock()
                 }
-                LiveDashboard.ensureInitializedForService(applicationContext)
-                LicenseManager.refreshSavedSessionAsync(applicationContext)
                 RejoinerEngine.start(this, skipPurge = true, restoreFromSaved = true)
                 return START_STICKY
             }
