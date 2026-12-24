@@ -27,6 +27,7 @@ class DashboardModeControl extends StatelessWidget {
     this.onStopAll,
     this.onMute,
     this.onMuteAll,
+    this.onToggleEco,
   });
 
   final bool isOwner;
@@ -40,6 +41,7 @@ class DashboardModeControl extends StatelessWidget {
   final ValueChanged<List<String>>? onStopAll;
   final LiveMute? onMute;
   final LiveMuteAll? onMuteAll;
+  final ValueChanged<bool>? onToggleEco;
 
   Future<void> _confirmUpdate(BuildContext context) async {
     final packages = mode.pendingUpdates;
@@ -346,51 +348,136 @@ class DashboardModeControl extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final active = mode.enabled;
-    return Material(
-      color: CyberColors.surface,
-      shape: RoundedRectangleBorder(
-        side: BorderSide(color: active ? CyberColors.emerald.withValues(alpha: .5) : CyberColors.border),
-        borderRadius: BorderRadius.circular(14),
+    final eco = mode.ecoMode;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: eco
+              ? [const Color(0xFF0E1B1A), const Color(0xFF0A0F18)]
+              : [const Color(0xFF141729), const Color(0xFF0B0E17)],
+        ),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: eco
+              ? CyberColors.emerald.withValues(alpha: 0.55)
+              : active
+                  ? CyberColors.violet.withValues(alpha: 0.45)
+                  : CyberColors.border,
+          width: 1.2,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: (eco ? CyberColors.emerald : CyberColors.violet).withValues(alpha: 0.14),
+            blurRadius: 22,
+            offset: const Offset(0, 8),
+          ),
+        ],
       ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
-                Icon(Icons.grid_view_rounded, size: 18, color: active ? CyberColors.emerald : CyberColors.textSecondary),
-                const SizedBox(width: 8),
-                const Expanded(
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: eco
+                          ? [CyberColors.emerald, CyberColors.cyan]
+                          : [CyberColors.violet, CyberColors.cyan],
+                    ),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(
+                    eco ? Icons.eco_rounded : Icons.grid_view_rounded,
+                    size: 18,
+                    color: CyberColors.bg,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('Live Dashboard', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                      const Text('Live Dashboard', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, letterSpacing: 0.2)),
                       Text(
-                        'Live previews • Up to 9 instances',
-                        style: TextStyle(fontSize: 11, color: CyberColors.emerald),
+                        eco ? 'ECO Ultra-AFK • 320×180 idle' : 'Full Live • Up to 9 instances',
+                        style: TextStyle(
+                          fontSize: 10.8,
+                          fontWeight: FontWeight.w600,
+                          color: eco ? CyberColors.emerald : CyberColors.cyan,
+                        ),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(width: 6),
-                if (active && (onRestartAll != null || onRestart != null || onStop != null))
+                if (onToggleEco != null)
+                  GestureDetector(
+                    onTap: () => onToggleEco!(!eco),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOutCubic,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: eco
+                            ? CyberColors.emerald.withValues(alpha: 0.2)
+                            : Colors.white.withValues(alpha: 0.06),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: eco ? CyberColors.emerald : Colors.white.withValues(alpha: 0.14),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.eco_rounded,
+                            size: 13,
+                            color: eco ? CyberColors.emerald : CyberColors.textSecondary,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            eco ? 'ECO ON' : 'ECO',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 0.6,
+                              color: eco ? CyberColors.emerald : CyberColors.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                if (active && (onRestartAll != null || onRestart != null || onStop != null)) ...[
+                  const SizedBox(width: 4),
                   IconButton(
                     tooltip: 'Live instance controls',
                     visualDensity: VisualDensity.compact,
                     onPressed: () => _openInstanceSettings(context),
-                    icon: const Icon(Icons.tune_rounded, size: 19, color: CyberColors.emerald),
+                    icon: const Icon(Icons.tune_rounded, size: 19, color: CyberColors.cyan),
                   ),
+                ],
               ],
             ),
             if (active && (mode.scanning || mode.updating))
               const Padding(
-                padding: EdgeInsets.only(bottom: 10),
-                child: LinearProgressIndicator(),
+                padding: EdgeInsets.only(top: 10, bottom: 2),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.all(Radius.circular(6)),
+                  child: LinearProgressIndicator(minHeight: 3),
+                ),
               )
             else if (active && mode.pendingUpdates.isNotEmpty)
               Padding(
-                padding: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.only(top: 10),
                 child: SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
@@ -404,8 +491,8 @@ class DashboardModeControl extends StatelessWidget {
               ),
             if (mode.message.isNotEmpty)
               Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Text(mode.message, style: const TextStyle(fontSize: 12, color: CyberColors.textSecondary)),
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(mode.message, style: const TextStyle(fontSize: 11.5, color: CyberColors.textSecondary)),
               ),
           ],
         ),
@@ -427,6 +514,7 @@ class LiveDashboard extends StatefulWidget {
     required this.clones,
     required this.feeds,
     this.muted = const {},
+    this.ecoMode = false,
     this.onLaunch,
     this.onTouch,
     this.onRestart,
@@ -441,6 +529,7 @@ class LiveDashboard extends StatefulWidget {
   final List<RejoinerCloneStatus> clones;
   final Map<String, LiveFeed> feeds;
   final Set<String> muted;
+  final bool ecoMode;
   final ValueChanged<String>? onLaunch;
   final LiveTouch? onTouch;
   final ValueChanged<String>? onRestart;
@@ -945,15 +1034,49 @@ class _LiveDashboardState extends State<LiveDashboard> {
             AspectRatio(
               aspectRatio: 16 / 9,
               child: ColoredBox(
-                color: Colors.black,
+                color: const Color(0xFF07090F),
                 child: Center(
                   child: ready && feed != null
                       ? (_expanded == clone.pkg
                           ? null
-                          : AspectRatio(
-                              aspectRatio: feed.width / feed.height,
-                              child: Texture(textureId: feed.textureId, filterQuality: FilterQuality.low),
-                            ))
+                          : (widget.ecoMode || feed.isEco)
+                              ? Container(
+                                  width: double.infinity,
+                                  height: double.infinity,
+                                  decoration: const BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                      colors: [Color(0xFF0D1D1A), Color(0xFF0D1120)],
+                                    ),
+                                  ),
+                                  padding: const EdgeInsets.all(8),
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      const Icon(Icons.eco_rounded, color: CyberColors.emerald, size: 22),
+                                      const SizedBox(height: 4),
+                                      const Text(
+                                        'ECO · 320×180',
+                                        style: TextStyle(
+                                          color: CyberColors.emerald,
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w900,
+                                          letterSpacing: 0.7,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        clone.ramMb > 0 ? '${clone.ramMb}MB • Tap for HD' : 'AFK • Tap for HD',
+                                        style: const TextStyle(color: CyberColors.textSecondary, fontSize: 9.5),
+                                      ),
+                                    ],
+                                  ),
+                                )
+                              : AspectRatio(
+                                  aspectRatio: feed.width / feed.height,
+                                  child: Texture(textureId: feed.textureId, filterQuality: FilterQuality.low),
+                                ))
                       : Padding(
                           padding: const EdgeInsets.all(6),
                           child: Row(

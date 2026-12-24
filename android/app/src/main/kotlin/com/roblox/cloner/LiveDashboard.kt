@@ -25,17 +25,22 @@ object LiveDashboard {
     private const val PREF_LIVE = "relife_live_mode"
     private const val KEY_LIVE_ENABLED = "live_enabled"
     private const val KEY_MUTED_PKGS = "muted_pkgs"
+    private const val KEY_ECO_MODE = "eco_mode"
     private const val LIVE_VERSION = 2
     private const val SERVICE = "com.robloxcloner.runtime.LiveSessionService"
     private const val PERMISSION = "com.roblox.cloner.permission.LIVE_SESSION"
     // Portrait: 720x1280 @ 220dpi (524dp wide; even if WebView ignores wm density and uses 320dpi it stays 360dp!)
     // Landscape: 1280x720 @ 180dpi (crisp standard 720p tablet landscape)
+    // Eco / Ultra-AFK: 320x180 @ 100dpi (16x fewer pixels — lets low-RAM cloud phones hold 6-9+ clones smoothly!)
     private const val LAND_WIDTH = 1280
     private const val LAND_HEIGHT = 720
     private const val LAND_DPI = 180
     private const val PORT_WIDTH = 720
     private const val PORT_HEIGHT = 1280
     private const val PORT_DPI = 220
+    private const val ECO_WIDTH = 320
+    private const val ECO_HEIGHT = 180
+    private const val ECO_DPI = 100
     private const val START = 1
     private const val TOUCH = 2
     private const val END = 3
@@ -60,6 +65,7 @@ object LiveDashboard {
     private val active = ConcurrentHashMap.newKeySet<String>()
     private val muted = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var selected = false
+    @Volatile private var ecoMode = false
     @Volatile private var generation = 0L
     @Volatile var focusedPkg: String? = null
         private set
@@ -98,8 +104,10 @@ object LiveDashboard {
         engine?.let { detach(it) }
         app = ctx.applicationContext
         engine = flutter
+        val livePrefs = app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE)
         muted.clear()
-        muted.addAll(app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE).getStringSet(KEY_MUTED_PKGS, emptySet()).orEmpty())
+        muted.addAll(livePrefs.getStringSet(KEY_MUTED_PKGS, emptySet()).orEmpty())
+        ecoMode = livePrefs.getBoolean(KEY_ECO_MODE, false)
         worker.execute {
             if (RobloxInspector.isRootAvailable()) {
                 RobloxInspector.execRoot("echo -900 > /proc/${android.os.Process.myPid()}/oom_score_adj 2>/dev/null || true", timeoutSec = 3L)
@@ -200,8 +208,23 @@ object LiveDashboard {
                     }
                     "focus" -> {
                         val pkg = call.argument<String>("pkg").orEmpty()
-                        focusedPkg = if (enabled() && pkg.isNotBlank()) pkg else null
+                        val nextFocus = if (enabled() && pkg.isNotBlank()) pkg else null
+                        val prevFocus = focusedPkg
+                        focusedPkg = nextFocus
+                        if (ecoMode && enabled()) {
+                            if (prevFocus != null && prevFocus != nextFocus) {
+                                sessions[prevFocus]?.enterEco()
+                            }
+                            if (nextFocus != null) {
+                                sessions[nextFocus]?.exitEco()
+                            }
+                        }
                         result.success(null)
+                    }
+                    "eco" -> {
+                        val enableEco = call.argument<Boolean>("enabled") == true
+                        setEcoMode(enableEco)
+                        result.success(snapshot())
                     }
                     else -> result.notImplemented()
                 }
@@ -594,7 +617,7 @@ object LiveDashboard {
                     }
                 }
                 if (idx + 1 < targets.size) {
-                    runCatching { Thread.sleep(600) }
+                    runCatching { Thread.sleep(900) }
                 }
             }
         }
@@ -663,10 +686,20 @@ object LiveDashboard {
             return
         }
         val isGameJoin = uri.isNotBlank()
-        val initW = if (isGameJoin) LAND_WIDTH else PORT_WIDTH
-        val initH = if (isGameJoin) LAND_HEIGHT else PORT_HEIGHT
-        val initDpi = if (isGameJoin) LAND_DPI else PORT_DPI
-        val session = Session(pkg, uid, texture, uri, rootMode = useRoot, width = initW, height = initH, dpi = initDpi)
+        val fullW = if (isGameJoin) LAND_WIDTH else PORT_WIDTH
+        val fullH = if (isGameJoin) LAND_HEIGHT else PORT_HEIGHT
+        val fullDpi = if (isGameJoin) LAND_DPI else PORT_DPI
+        val startInEco = ecoMode && focusedPkg != pkg
+        val initW = if (startInEco) ECO_WIDTH else fullW
+        val initH = if (startInEco) ECO_HEIGHT else fullH
+        val initDpi = if (startInEco) ECO_DPI else fullDpi
+        val session = Session(
+            pkg, uid, texture, uri,
+            rootMode = useRoot,
+            width = initW, height = initH, dpi = initDpi,
+            savedWidth = fullW, savedHeight = fullH, savedDpi = fullDpi,
+            isEco = startInEco
+        )
         sessions[pkg] = session
         active.add(pkg)
         blocked.remove(pkg)
@@ -683,6 +716,20 @@ object LiveDashboard {
         publish()
     }
 
+    private fun setEcoMode(enable: Boolean) {
+        ecoMode = enable
+        app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_ECO_MODE, enable).apply()
+        sessions.forEach { (pkg, s) ->
+            if (enable) {
+                if (pkg != focusedPkg) s.enterEco()
+            } else {
+                s.exitEco()
+            }
+        }
+        publish()
+    }
+
     private fun snapshot(): Map<String, Any> {
         if (!LicenseManager.isLicensedInSession()) return mapOf("enabled" to false)
         val feeds = mutableMapOf<String, Map<String, Any>>()
@@ -690,10 +737,11 @@ object LiveDashboard {
             "blocked" to (pkg in blocked), "needsUpdate" to (pkg in legacy)) }
         sessions.forEach { (pkg, s) ->
             feeds[pkg] = mapOf("textureId" to s.texture.id(), "ready" to s.ready,
-                "width" to s.width, "height" to s.height, "message" to s.detail)
+                "width" to s.width, "height" to s.height, "message" to s.detail, "isEco" to s.isEco)
         }
         return mapOf("enabled" to enabled(), "feeds" to feeds, "message" to message,
-            "updating" to updating, "scanning" to scanning, "muted" to muted.toList())
+            "updating" to updating, "scanning" to scanning, "muted" to muted.toList(),
+            "ecoMode" to ecoMode)
     }
 
     private fun publish() {
@@ -708,7 +756,11 @@ object LiveDashboard {
         val rootMode: Boolean = false,
         var width: Int = PORT_WIDTH,
         var height: Int = PORT_HEIGHT,
-        var dpi: Int = PORT_DPI
+        var dpi: Int = PORT_DPI,
+        var savedWidth: Int = PORT_WIDTH,
+        var savedHeight: Int = PORT_HEIGHT,
+        var savedDpi: Int = PORT_DPI,
+        var isEco: Boolean = false
     ) : ServiceConnection {
         var ready = false
         var detail = "Opening game…"
@@ -833,11 +885,37 @@ object LiveDashboard {
             resizeDisplay(w, h, newDpi)
         }
 
-        fun resizeDisplay(w: Int, h: Int, newDpi: Int) {
+        fun enterEco() {
+            if (!rootMode || released || sessions[pkg] !== this || isEco) return
+            savedWidth = width
+            savedHeight = height
+            savedDpi = dpi
+            isEco = true
+            resizeDisplay(ECO_WIDTH, ECO_HEIGHT, ECO_DPI, keepEcoFlag = true)
+        }
+
+        fun exitEco() {
+            if (!rootMode || released || sessions[pkg] !== this || !isEco) return
+            isEco = false
+            val targetW = if (savedWidth >= 480) savedWidth else PORT_WIDTH
+            val targetH = if (savedHeight >= 480) savedHeight else PORT_HEIGHT
+            val targetDpi = if (savedDpi in 120..360) savedDpi else PORT_DPI
+            resizeDisplay(targetW, targetH, targetDpi, keepEcoFlag = true)
+        }
+
+        fun resizeDisplay(w: Int, h: Int, newDpi: Int, keepEcoFlag: Boolean = false) {
             if (!rootMode || released || sessions[pkg] !== this) return
             width = w
             height = h
             dpi = newDpi
+            if (!keepEcoFlag) {
+                isEco = (w <= 360 && h <= 240)
+                if (!isEco) {
+                    savedWidth = w
+                    savedHeight = h
+                    savedDpi = newDpi
+                }
+            }
             val freshSurface = runCatching {
                 texture.setSize(w, h)
                 texture.surface

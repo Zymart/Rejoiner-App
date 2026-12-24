@@ -123,6 +123,18 @@ class LiveBridge extends ValueNotifier<LiveState> {
     });
   }
 
+  Future<void> setEcoMode(bool enabled) async {
+    if (_closed || !_owner) return;
+    try {
+      final data = await _channel.invokeMapMethod<dynamic, dynamic>('eco', {'enabled': enabled});
+      if (!_closed && data != null) value = LiveState.fromMap(data);
+    } on PlatformException {
+      // Ignore if engine is detaching.
+    } on MissingPluginException {
+      // Ignore if engine is detaching.
+    }
+  }
+
   Future<void> setFocus(String? pkg) async {
     if (_closed || !_owner) return;
     try {

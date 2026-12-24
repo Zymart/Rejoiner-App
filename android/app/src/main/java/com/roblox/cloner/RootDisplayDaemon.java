@@ -155,6 +155,8 @@ public final class RootDisplayDaemon {
                 Display d = e.vd.getDisplay();
                 if (d == null) continue;
                 int rot = d.getRotation();
+                // Skip auto-landscape while in Eco / Ultra-AFK Mode (320x180).
+                if (e.width <= 360 && e.height <= 240) continue;
                 // If a portrait VirtualDisplay gets rotated 90/270 by Roblox entering a landscape game,
                 // ask ReLife to resize its Flutter SurfaceProducer first and send back the fresh 1066x600 Surface!
                 if (e.width < e.height && !e.autoLandscapeRequested &&
@@ -392,8 +394,8 @@ public final class RootDisplayDaemon {
     private void openDisplay(String pkg, Bundle b, Messenger reply) {
         if (pkg.isEmpty()) return;
         Surface surface = b.getParcelable("surface");
-        int width = Math.max(320, b.getInt("width", 640));
-        int height = Math.max(240, b.getInt("height", 360));
+        int width = Math.max(240, b.getInt("width", 640));
+        int height = Math.max(180, b.getInt("height", 360));
         int dpi = Math.max(80, Math.min(480, b.getInt("dpi", 160)));
         String comp = b.getString("component", "");
         String uri = b.getString("uri", "");
@@ -656,9 +658,9 @@ public final class RootDisplayDaemon {
     private void resizeDisplay(String pkg, Bundle b) {
         Entry e = entries.get(pkg);
         if (e == null || e.vd == null) return;
-        int w = Math.max(320, b.getInt("width", e.width));
-        int h = Math.max(320, b.getInt("height", e.height));
-        int dpi = Math.max(80, Math.min(480, b.getInt("dpi", 200)));
+        int w = Math.max(240, b.getInt("width", e.width));
+        int h = Math.max(180, b.getInt("height", e.height));
+        int dpi = Math.max(80, Math.min(480, b.getInt("dpi", 180)));
         Surface newSurface = b.getParcelable("surface");
         try {
             // Detach -> resize -> re-attach fresh Surface so BufferQueue matches new (w, h) with ZERO stretching!

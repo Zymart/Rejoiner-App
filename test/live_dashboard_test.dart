@@ -68,7 +68,7 @@ void main() {
     expect(find.text('Floating windows'), findsNothing);
     expect(find.byType(Texture), findsNWidgets(2));
     expect(find.text('Live Dashboard'), findsOneWidget);
-    expect(find.text('Live previews • Up to 9 instances'), findsOneWidget);
+    expect(find.text('Full Live • Up to 9 instances'), findsOneWidget);
   });
 
   testWidgets('Live Dashboard stays active for both clients and owners', (tester) async {

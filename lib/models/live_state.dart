@@ -5,33 +5,41 @@ class LiveFeed {
   final bool ready;
   final bool blocked;
   final bool needsUpdate;
+  final bool isEco;
   final String message;
 
   const LiveFeed({
     this.textureId = -1,
-    this.width = 640,
-    this.height = 360,
+    this.width = 720,
+    this.height = 1280,
     this.ready = false,
     this.blocked = false,
     this.needsUpdate = false,
+    this.isEco = false,
     this.message = '',
   });
 
-  factory LiveFeed.fromMap(Map data) => LiveFeed(
-        textureId: (data['textureId'] as num?)?.toInt() ?? -1,
-        width: (data['width'] as num?)?.toInt() ?? 640,
-        height: (data['height'] as num?)?.toInt() ?? 360,
-        ready: data['ready'] == true,
-        blocked: data['blocked'] == true || data['needsUpdate'] == true,
-        needsUpdate: data['needsUpdate'] == true,
-        message: data['message']?.toString() ?? '',
-      );
+  factory LiveFeed.fromMap(Map data) {
+    final w = (data['width'] as num?)?.toInt() ?? 720;
+    final h = (data['height'] as num?)?.toInt() ?? 1280;
+    return LiveFeed(
+      textureId: (data['textureId'] as num?)?.toInt() ?? -1,
+      width: w,
+      height: h,
+      ready: data['ready'] == true,
+      blocked: data['blocked'] == true || data['needsUpdate'] == true,
+      needsUpdate: data['needsUpdate'] == true,
+      isEco: data['isEco'] == true || (w <= 360 && h <= 240),
+      message: data['message']?.toString() ?? '',
+    );
+  }
 }
 
 class LiveState {
   final bool enabled;
   final bool updating;
   final bool scanning;
+  final bool ecoMode;
   List<String> get pendingUpdates => [
     for (final entry in feeds.entries)
       if (entry.value.needsUpdate) entry.key,
@@ -44,6 +52,7 @@ class LiveState {
     this.enabled = false,
     this.updating = false,
     this.scanning = false,
+    this.ecoMode = false,
     this.message = '',
     this.feeds = const {},
     this.muted = const {},
@@ -57,6 +66,7 @@ class LiveState {
       enabled: active,
       scanning: active && data['scanning'] == true,
       updating: active && data['updating'] == true,
+      ecoMode: data['ecoMode'] == true,
       message: data['message']?.toString() ?? '',
       feeds: {
         if (active && incoming is Map)

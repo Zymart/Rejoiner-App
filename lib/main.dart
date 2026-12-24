@@ -376,6 +376,14 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         onSendTextLive: _live.sendText,
         onSendKeyLive: _live.sendKey,
         onFocusLive: _live.setFocus,
+        onToggleEco: (enable) async {
+          await _live.setEcoMode(enable);
+          if (mounted) {
+            _snack(enable
+                ? 'ECO Ultra-AFK ON — idle clones shrunk to 320×180 (tap any card for HD).'
+                : 'ECO Ultra-AFK OFF — restored full HD Live previews.');
+          }
+        },
       );
 
   Future<void> _pollRejoinerStatus() async {

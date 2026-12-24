@@ -29,6 +29,7 @@ class RejoinerTab extends StatelessWidget {
   final LiveSendText? onSendTextLive;
   final LiveSendKey? onSendKeyLive;
   final ValueChanged<String?>? onFocusLive;
+  final ValueChanged<bool>? onToggleEco;
 
   const RejoinerTab({
     super.key,
@@ -53,6 +54,7 @@ class RejoinerTab extends StatelessWidget {
     this.onSendTextLive,
     this.onSendKeyLive,
     this.onFocusLive,
+    this.onToggleEco,
   });
 
   @override
@@ -149,6 +151,7 @@ class RejoinerTab extends StatelessWidget {
           onStopAll: busy ? null : onStopAllLive,
           onMute: busy ? null : onMuteLive,
           onMuteAll: busy ? null : onMuteAllLive,
+          onToggleEco: busy ? null : onToggleEco,
         ),
         const SizedBox(height: 12),
         if (!running) ...[
@@ -191,6 +194,7 @@ class RejoinerTab extends StatelessWidget {
             clones: clones,
             feeds: mode.feeds,
             muted: mode.muted,
+            ecoMode: mode.ecoMode,
             onLaunch: busy || mode.scanning ? null : onLaunchLive,
             onTouch: onLiveTouch,
             onRestart: busy ? null : onRestartLive,
