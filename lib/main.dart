@@ -6,6 +6,7 @@ import 'services/live_bridge.dart';
 import 'theme/cyber_theme.dart';
 import 'widgets/configure_tab.dart';
 import 'widgets/cyber_chrome.dart';
+import 'widgets/delta_file_manager_screen.dart';
 import 'widgets/owner_tab.dart';
 import 'widgets/rejoiner_tab.dart';
 
@@ -44,6 +45,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
   bool _autoUpdateClones = false;
   bool _togglingRejoiner = false;
   bool _requestedRoot = false;
+  bool _rootWarningDismissed = false;
+  bool _checkingRoot = false;
   int _autoSelfUpdateTriggeredEpoch = -1;
   String _autoSelfUpdateTriggeredVer = '';
   String _autoSelfUpdateTriggeredUrl = '';
@@ -507,8 +510,9 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     try {
       // Run license check + local readiness/clones/config/status in parallel so ReLife loads 2-3x faster!
       final licFuture = ClonerBridge.getLicenseStatus(forceCheck: true);
+      final readinessFuture = ClonerBridge.getSystemReadiness();
       final localFuture = Future.wait([
-        ClonerBridge.getSystemReadiness(),
+        readinessFuture,
         ClonerBridge.listInstalledClones(),
         ClonerBridge.getDriveSource(),
         ClonerBridge.getRejoinerConfig(),
@@ -519,8 +523,14 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       if (!mounted) return;
       unawaited(_live.setOwner(lic.valid && lic.isOwner));
       if (!lic.valid) {
+        SystemReadiness? earlyReadiness;
+        try {
+          earlyReadiness = await readinessFuture;
+        } catch (_) {}
+        if (!mounted) return;
         setState(() {
           _license = lic;
+          if (earlyReadiness != null) _readiness = earlyReadiness;
           _loading = false;
         });
         return;
@@ -1293,6 +1303,146 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     _refresh();
   }
 
+  void _openDeltaFileManager() {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const DeltaFileManagerScreen()),
+    );
+  }
+
+  Future<void> _recheckRootGate() async {
+    if (_checkingRoot) return;
+    setState(() => _checkingRoot = true);
+    try {
+      await ClonerBridge.grantRootPermissions();
+      final fresh = await ClonerBridge.getSystemReadiness();
+      if (!mounted) return;
+      setState(() {
+        _readiness = fresh;
+        _checkingRoot = false;
+      });
+      if (fresh.root) {
+        _snack('Root access verified!');
+      } else {
+        _snack('Still no Root (su) detected. Enable Root in your cloud phone settings first.', error: true);
+      }
+    } catch (_) {
+      if (mounted) setState(() => _checkingRoot = false);
+    }
+  }
+
+  Widget _buildNoRootWarningGate() {
+    return CyberGridBackground(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: Container(
+                constraints: const BoxConstraints(maxWidth: 420),
+                padding: const EdgeInsets.all(22),
+                decoration: BoxDecoration(
+                  color: CyberColors.surface.withValues(alpha: 0.96),
+                  borderRadius: BorderRadius.circular(22),
+                  border: Border.all(color: CyberColors.crimson, width: 1.5),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(Icons.gpp_bad_rounded, color: CyberColors.crimson, size: 30),
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'CLOUD PHONE NOT ROOTED',
+                            style: TextStyle(
+                              color: CyberColors.crimson,
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 0.6,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Root (Superuser / su) access was NOT detected on this device. ReLife requires a rooted cloud phone to work properly:',
+                      style: TextStyle(color: CyberColors.textPrimary, fontSize: 13, fontWeight: FontWeight.w600, height: 1.4),
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: CyberColors.bg.withValues(alpha: 0.75),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: CyberColors.border),
+                      ),
+                      child: const Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '• Silent clone install & in-place updates\n'
+                            '• Auto-Rejoiner monitoring & anti-freeze\n'
+                            '• Automatic Delta key & AutoExecute syncing\n'
+                            '• Built-in Delta File Manager & Live Dashboard',
+                            style: TextStyle(color: CyberColors.textSecondary, fontSize: 12, height: 1.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'How to fix: Enable Root in your cloud phone settings (UGPhone / SeaPhone / Redfinger) or grant Superuser to ReLife in Magisk / KernelSU, then tap Re-Check Root below.',
+                      style: TextStyle(color: CyberColors.amber, fontSize: 11.8, height: 1.4),
+                    ),
+                    const SizedBox(height: 18),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        onPressed: _checkingRoot ? null : _recheckRootGate,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: CyberColors.emerald,
+                          foregroundColor: CyberColors.bg,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+                        ),
+                        icon: _checkingRoot
+                            ? const SizedBox(
+                                width: 17,
+                                height: 17,
+                                child: CircularProgressIndicator(strokeWidth: 2.2, color: CyberColors.bg),
+                              )
+                            : const Icon(Icons.verified_user_rounded, size: 19),
+                        label: Text(
+                          _checkingRoot ? 'CHECKING ROOT...' : 'RE-CHECK ROOT ACCESS',
+                          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: TextButton(
+                        onPressed: () => setState(() => _rootWarningDismissed = true),
+                        child: const Text(
+                          'Continue Anyway (Limited Mode)',
+                          style: TextStyle(color: CyberColors.textMuted, fontSize: 12, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final lic = _license;
@@ -1305,6 +1455,9 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
           ),
         ),
       );
+    }
+    if (_readiness != null && !_readiness!.root && !_rootWarningDismissed) {
+      return _buildNoRootWarningGate();
     }
     if (lic == null || !lic.valid) {
       return CyberGridBackground(
@@ -1462,6 +1615,11 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
               ),
             ],
             IconButton(
+              tooltip: 'Delta File Manager',
+              onPressed: _openDeltaFileManager,
+              icon: const Icon(Icons.folder_special_rounded, color: CyberColors.emerald, size: 21),
+            ),
+            IconButton(
               onPressed: (_loading || _cloning) ? null : _refresh,
               icon: _loading
                   ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: CyberColors.cyan))
@@ -1527,6 +1685,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
                         _snack('Already up to date.');
                       }
                     },
+                    onOpenFileManager: _openDeltaFileManager,
                   ),
                   if (isOwner)
                     OwnerTab(

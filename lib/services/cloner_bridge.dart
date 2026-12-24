@@ -383,4 +383,49 @@ class ClonerBridge {
       'message': res?['message']?.toString() ?? '',
     };
   }
+
+  static Future<Map<String, dynamic>> fmGetOverview() async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmGetOverview');
+    if (res == null) return const {};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> fmListDir(String path) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmListDir', {'path': path});
+    if (res == null) return const {'ok': false, 'error': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> fmReadFile(String path) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmReadFile', {'path': path});
+    if (res == null) return const {'ok': false, 'error': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> fmWriteFile(String path, String content) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'fmWriteFile',
+      {'path': path, 'content': content},
+    );
+    if (res == null) return const {'ok': false, 'error': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> fmDeletePath(String path) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmDeletePath', {'path': path});
+    if (res == null) return const {'ok': false, 'error': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> fmCreateDir(String path) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmCreateDir', {'path': path});
+    if (res == null) return const {'ok': false, 'error': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> fmSyncAllNow() async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmSyncAllNow');
+    if (res == null) return const {'ok': false, 'message': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
 }

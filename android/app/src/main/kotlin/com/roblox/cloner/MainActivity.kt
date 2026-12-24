@@ -608,6 +608,57 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+            "fmGetOverview" -> ioExec.execute {
+                val res = DeltaFileManager.getOverview(this)
+                mainHandler.post { result.success(res) }
+            }
+
+            "fmListDir" -> {
+                val path = call.argument<String>("path").orEmpty()
+                ioExec.execute {
+                    val res = DeltaFileManager.listDir(this, path)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "fmReadFile" -> {
+                val path = call.argument<String>("path").orEmpty()
+                ioExec.execute {
+                    val res = DeltaFileManager.readFile(this, path)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "fmWriteFile" -> {
+                val path = call.argument<String>("path").orEmpty()
+                val content = call.argument<String>("content").orEmpty()
+                ioExec.execute {
+                    val res = DeltaFileManager.writeFile(this, path, content)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "fmDeletePath" -> {
+                val path = call.argument<String>("path").orEmpty()
+                ioExec.execute {
+                    val res = DeltaFileManager.deletePath(this, path)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "fmCreateDir" -> {
+                val path = call.argument<String>("path").orEmpty()
+                ioExec.execute {
+                    val res = DeltaFileManager.createDir(this, path)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "fmSyncAllNow" -> ioExec.execute {
+                val res = DeltaFileManager.syncAllNow(this)
+                mainHandler.post { result.success(res) }
+            }
+
             else -> result.notImplemented()
         }
     }

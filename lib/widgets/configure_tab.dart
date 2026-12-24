@@ -16,6 +16,7 @@ class ConfigureTab extends StatefulWidget {
   final Future<void> Function(String preset) onApplyGrid;
   final Future<void> Function() onGrantPermissions;
   final Future<void> Function() onCheckUpdates;
+  final VoidCallback? onOpenFileManager;
 
   const ConfigureTab({
     super.key,
@@ -29,6 +30,7 @@ class ConfigureTab extends StatefulWidget {
     required this.onApplyGrid,
     required this.onGrantPermissions,
     required this.onCheckUpdates,
+    this.onOpenFileManager,
   });
 
   @override
@@ -191,6 +193,63 @@ class _ConfigureTabState extends State<ConfigureTab> {
             ),
           ),
         ),
+        if (widget.onOpenFileManager != null) ...[
+          const SizedBox(height: 12),
+          Container(
+            decoration: BoxDecoration(
+              color: CyberColors.surface.withValues(alpha: 0.94),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: CyberColors.cyan.withValues(alpha: 0.5)),
+            ),
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: widget.onOpenFileManager,
+                borderRadius: BorderRadius.circular(16),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(9),
+                        decoration: BoxDecoration(
+                          color: CyberColors.cyan.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                        child: const Icon(Icons.folder_special_rounded, color: CyberColors.cyan, size: 22),
+                      ),
+                      const SizedBox(width: 13),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'DELTA FILE MANAGER',
+                              style: TextStyle(
+                                color: CyberColors.textPrimary,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 0.7,
+                              ),
+                            ),
+                            SizedBox(height: 2),
+                            Text(
+                              'Manage ReLife Shared Master, AutoExecute scripts & clone folders',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: CyberColors.textSecondary, fontSize: 11.5),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Icon(Icons.arrow_forward_ios_rounded, color: CyberColors.cyan, size: 16),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 16),
         _sectionCard(
           icon: Icons.shield_rounded,
