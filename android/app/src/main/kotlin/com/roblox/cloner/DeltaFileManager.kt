@@ -21,6 +21,7 @@ object DeltaFileManager {
 
     private fun masterDir(ctx: Context): File = File(ctx.noBackupFilesDir, "relife_shared_delta").apply {
         File(this, "autoexecute").mkdirs()
+        File(this, "workspace").mkdirs()
     }
 
     private fun sq(s: String): String = "'" + s.replace("'", "'\\''") + "'"
@@ -66,12 +67,14 @@ object DeltaFileManager {
     }
 
     private fun mediaFixSnippet(dstSq: String, parentSq: String, isDir: Boolean): String {
-        val mode = if (isDir) "770" else "660"
+        val mode = if (isDir) "775" else "664"
         return "case $dstSq in /data/media/*) " +
             "owner=\$(stat -c '%u:%g' $parentSq 2>/dev/null) || owner=''; " +
-            "[ -n \"\$owner\" ] && chown -R \"\$owner\" $dstSq 2>/dev/null || :; " +
-            "if [ -d $dstSq ]; then find $dstSq -type d -exec chmod 770 {} + 2>/dev/null; find $dstSq -type f -exec chmod 660 {} + 2>/dev/null; " +
-            "else chmod $mode $dstSq 2>/dev/null || :; fi ;; esac"
+            "case \"\$owner\" in ''|0:0|0:*) owner='1023:1023' ;; esac; " +
+            "chown -R \"\$owner\" $dstSq 2>/dev/null || :; " +
+            "if [ -d $dstSq ]; then find $dstSq -type d -exec chmod 775 {} + 2>/dev/null; find $dstSq -type f -exec chmod 664 {} + 2>/dev/null; " +
+            "else chmod $mode $dstSq 2>/dev/null || :; fi; " +
+            "chcon -R u:object_r:media_rw_data_file:s0 $dstSq 2>/dev/null || : ;; esac"
     }
 
     fun getOverview(ctx: Context): Map<String, Any?> {
@@ -79,12 +82,14 @@ object DeltaFileManager {
         val storageRoot = resolveStorageRoot()
         val mDir = masterDir(ctx)
         val mAuto = File(mDir, "autoexecute")
+        val mWorkspace = File(mDir, "workspace")
         val mLicense = File(mDir, "license")
         val masterScripts = mAuto.listFiles()
             ?.filter { it.isFile }
             ?.map { it.name }
             ?.sorted()
             ?: emptyList()
+        val masterWorkspaceCount = mWorkspace.listFiles()?.size ?: 0
 
         val rawClones = RobloxInspector.listInstalledClones(ctx).toMutableList()
         if (rawClones.none { it["pkg"] == "com.roblox.client" }) {
@@ -104,9 +109,11 @@ object DeltaFileManager {
         var hasOriginalShared = false
         var originalSharedPath = ""
         var originalSharedAuto = ""
+        var originalSharedWorkspace = ""
         var originalSharedLicense = ""
         var originalSharedHasLicense = false
         var originalSharedAutoCount = 0
+        var originalSharedWorkspaceCount = 0
         var storageFreeMb = 0L
         var storageTotalMb = 0L
         val cloneMeta = mutableMapOf<String, Map<String, String>>()
@@ -119,12 +126,14 @@ object DeltaFileManager {
             sb.appendLine(
                 "for sd in \"\$SROOT/Delta\" \"\$SROOT/delta\"; do " +
                     "if [ -d \"\$sd\" ] && [ ! -L \"\$sd\" ]; then " +
-                    "au=''; lc=''; hl=0; ac=0; " +
+                    "au=''; ws=''; lc=''; hl=0; ac=0; wc=0; " +
                     "for a in \"\$sd\"/[Aa]uto[Ee]xecute; do [ -d \"\$a\" ] && au=\"\$a\" && break; done; " +
                     "if [ -n \"\$au\" ]; then ac=\$(ls -1A \"\$au\" 2>/dev/null | wc -l | tr -d ' '); fi; " +
+                    "for w in \"\$sd\"/[Ww]orkspace; do [ -d \"\$w\" ] && ws=\"\$w\" && break; done; " +
+                    "if [ -n \"\$ws\" ]; then wc=\$(ls -1A \"\$ws\" 2>/dev/null | wc -l | tr -d ' '); fi; " +
                     "for c in \"\$sd\"/[Ii]nternals/[Cc]ache \"\$sd\"/[Ee]xternals/[Ii]nternals/[Cc]ache; do " +
                     "if [ -d \"\$c\" ]; then lc=\"\$c/license\"; [ -s \"\$lc\" ] && hl=1; break; fi; done; " +
-                    "echo \"SHARED|\$sd|\$au|\$lc|\$hl|\$ac\"; break; fi; done"
+                    "echo \"SHARED|\$sd|\$au|\$lc|\$hl|\$ac|\$ws|\$wc\"; break; fi; done"
             )
             for (c in rawClones) {
                 val pkg = c["pkg"]?.toString() ?: continue
@@ -154,13 +163,15 @@ object DeltaFileManager {
                         storageTotalMb = (cols[1].trim().toLongOrNull() ?: 0L) / 1024L
                         storageFreeMb = (cols[2].trim().toLongOrNull() ?: 0L) / 1024L
                     }
-                    cols.firstOrNull() == "SHARED" && cols.size >= 6 -> {
+                    cols.firstOrNull() == "SHARED" && cols.size >= 8 -> {
                         hasOriginalShared = true
                         originalSharedPath = cols[1]
                         originalSharedAuto = cols[2]
                         originalSharedLicense = cols[3]
                         originalSharedHasLicense = cols[4] == "1"
                         originalSharedAutoCount = cols[5].toIntOrNull() ?: 0
+                        originalSharedWorkspace = cols[6]
+                        originalSharedWorkspaceCount = cols[7].toIntOrNull() ?: 0
                     }
                     cols.firstOrNull() == "CLONE" && cols.size >= 9 -> {
                         cloneMeta[cols[1]] = mapOf(
@@ -206,11 +217,15 @@ object DeltaFileManager {
             "hasOriginalSharedDelta" to hasOriginalShared,
             "originalSharedPath" to originalSharedPath,
             "originalSharedAutoPath" to originalSharedAuto,
+            "originalSharedWorkspacePath" to originalSharedWorkspace,
+            "originalSharedWorkspaceCount" to originalSharedWorkspaceCount,
             "originalSharedLicensePath" to originalSharedLicense,
             "originalSharedHasLicense" to originalSharedHasLicense,
             "originalSharedAutoCount" to originalSharedAutoCount,
             "masterPath" to mDir.canonicalPath,
             "masterAutoPath" to mAuto.canonicalPath,
+            "masterWorkspacePath" to mWorkspace.canonicalPath,
+            "masterWorkspaceCount" to masterWorkspaceCount,
             "masterLicensePath" to mLicense.canonicalPath,
             "masterHasLicense" to (mLicense.exists() && mLicense.length() > 0L),
             "masterScripts" to masterScripts,
@@ -790,8 +805,33 @@ object DeltaFileManager {
         return res == "OK" && dest.exists() && dest.length() > 0L
     }
 
-    // Syncs Delta key, Setup Rejoiner scripts, and any custom user scripts inside
-    // ReLife Shared Master autoexecute/ to every detected clone folder + original Shared Delta.
+    // Copies all files/folders from a clone's Workspace (or original /sdcard/Delta/Workspace)
+    // into ReLife Shared Master workspace/ and immediately syncs them across all detected clones.
+    fun pullWorkspaceToMaster(ctx: Context, rawSrcWorkspace: String): Map<String, Any?> {
+        val src = normalizePath(rawSrcWorkspace) ?: return mapOf("ok" to false, "message" to "Invalid workspace path.")
+        if (!RobloxInspector.isRootAvailable()) {
+            return mapOf("ok" to false, "message" to "Root access required to pull Workspace.")
+        }
+        val mWs = File(masterDir(ctx), "workspace").apply { mkdirs() }
+        val srcSq = sq(src)
+        val dstSq = sq(mWs.absolutePath)
+        val pullOut = RobloxInspector.execRoot(
+            "if [ ! -d $srcSq ]; then echo NO_SRC; exit 0; fi; " +
+                "cp -a $srcSq/. $dstSq/ 2>/dev/null || cp -r $srcSq/. $dstSq/ 2>/dev/null; " +
+                "chmod -R a+rwX $dstSq 2>/dev/null || :; echo OK",
+            timeoutSec = 20L
+        ).trim()
+        if (pullOut == "NO_SRC") return mapOf("ok" to false, "message" to "Source Workspace folder not found.")
+        val syncRes = syncAllNow(ctx)
+        val count = mWs.listFiles()?.size ?: 0
+        return mapOf(
+            "ok" to (syncRes["ok"] == true),
+            "message" to "Pulled $count Workspace item(s) into ReLife Shared Master & synced to all clones!"
+        )
+    }
+
+    // Syncs Delta key, Setup Rejoiner scripts, custom AutoExecute scripts, AND Shared Workspace
+    // inside ReLife Shared Master to every detected clone folder + original Shared Delta.
     fun syncAllNow(ctx: Context): Map<String, Any?> {
         if (!RobloxInspector.isRootAvailable()) {
             return mapOf("ok" to false, "message" to "Root access required to sync clone folders.")
@@ -804,21 +844,30 @@ object DeltaFileManager {
         val customFiles = File(mDir, "autoexecute").listFiles()
             ?.filter { it.isFile && !it.name.startsWith("relife_") && it.length() <= MAX_READ_BYTES }
             ?: emptyList()
+        val masterWsDir = File(mDir, "workspace")
+        val hasWorkspaceItems = (masterWsDir.listFiles()?.isNotEmpty() == true)
+
         var customSynced = 0
-        if (customFiles.isNotEmpty()) {
+        var wsSynced = 0
+        if (customFiles.isNotEmpty() || hasWorkspaceItems) {
             val overview = getOverview(ctx)
-            val targetDirs = mutableListOf<String>()
+            val autoTargetDirs = mutableListOf<String>()
+            val wsTargetDirs = mutableListOf<String>()
             val origAuto = overview["originalSharedAutoPath"]?.toString().orEmpty()
-            if (origAuto.isNotBlank()) targetDirs.add(origAuto)
+            if (origAuto.isNotBlank()) autoTargetDirs.add(origAuto)
+            val origWs = overview["originalSharedWorkspacePath"]?.toString().orEmpty()
+            if (origWs.isNotBlank()) wsTargetDirs.add(origWs)
             @Suppress("UNCHECKED_CAST")
             val clones = overview["clones"] as? List<Map<String, Any?>> ?: emptyList()
             for (c in clones) {
                 val auto = c["autoexecutePath"]?.toString().orEmpty()
-                if (auto.isNotBlank()) targetDirs.add(auto)
+                if (auto.isNotBlank()) autoTargetDirs.add(auto)
+                val ws = c["workspacePath"]?.toString().orEmpty()
+                if (ws.isNotBlank()) wsTargetDirs.add(ws)
             }
-            if (targetDirs.isNotEmpty()) {
-                val sb = StringBuilder()
-                for (dir in targetDirs.distinct()) {
+            val sb = StringBuilder()
+            if (customFiles.isNotEmpty()) {
+                for (dir in autoTargetDirs.distinct()) {
                     val dSq = sq(dir)
                     for (cf in customFiles) {
                         val safeName = cf.name.replace(Regex("""[^A-Za-z0-9._-]"""), "_")
@@ -833,17 +882,32 @@ object DeltaFileManager {
                         )
                     }
                 }
-                val out = RobloxInspector.execRoot(sb.toString(), timeoutSec = 10L)
+            }
+            if (hasWorkspaceItems) {
+                val wsSrcSq = sq(masterWsDir.absolutePath)
+                for (wDir in wsTargetDirs.distinct()) {
+                    val wSq = sq(wDir)
+                    val parentSq = sq(wDir.substringBeforeLast('/').ifEmpty { "/" })
+                    sb.appendLine(
+                        "if [ -d $wSq ] && [ ! -L $wSq ]; then " +
+                            "(cp -a $wsSrcSq/. $wSq/ 2>/dev/null || cp -r $wsSrcSq/. $wSq/ 2>/dev/null) && (" +
+                            mediaFixSnippet(wSq, parentSq, isDir = true) +
+                            ") && echo WS_OK; fi"
+                    )
+                }
+            }
+            if (sb.isNotEmpty()) {
+                val out = RobloxInspector.execRoot(sb.toString(), timeoutSec = 20L)
                 customSynced = out.lines().count { it.trim() == "C_OK" }
+                wsSynced = out.lines().count { it.trim() == "WS_OK" }
             }
         }
 
         val warn = storageRes.warning
-        val msg = when {
-            warn.isNotEmpty() -> warn
-            customSynced > 0 -> "Synced Delta key, Setup Rejoiner & $customSynced custom script copy(s)!"
-            else -> "Synced Delta key & Setup Rejoiner scripts to all detected clones!"
-        }
+        val parts = mutableListOf("Delta key & scripts")
+        if (customSynced > 0) parts.add("$customSynced custom .lua")
+        if (wsSynced > 0) parts.add("Workspace ($wsSynced clone(s))")
+        val msg = if (warn.isNotEmpty()) warn else "Synced ${parts.joinToString(" + ")}!"
         return mapOf(
             "ok" to warn.isEmpty(),
             "message" to msg,

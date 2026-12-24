@@ -58,6 +58,18 @@ object DeltaCloneStorage {
     fun clearKey(ctx: Context) {
         stateFile(ctx).delete()
         AtomicFile(File(ctx.noBackupFilesDir, "buang-import.json")).delete()
+        runCatching { File(ctx.noBackupFilesDir, "relife_shared_delta/license").delete() }
+        DeltaKeyHelper.clearAutoEnterHistory()
+    }
+
+    @Synchronized
+    fun getSavedKey(ctx: Context): String {
+        val stateKey = readState(stateFile(ctx)).optString("key").trim()
+        if (stateKey.length >= 4) return stateKey
+        val masterLicense = File(ctx.noBackupFilesDir, "relife_shared_delta/license")
+        return runCatching {
+            if (masterLicense.exists()) masterLicense.readText().trim() else ""
+        }.getOrDefault("")
     }
 
     @Synchronized
@@ -133,18 +145,22 @@ object DeltaCloneStorage {
                 state.put("key", submitted)
                 state.remove("delivered")
                 save(file, state)
+                DeltaKeyHelper.clearAutoEnterHistory()
             }
             if (!RobloxInspector.isRootAvailable()) return Result("Clone file sync requires root access.")
             val key = state.optString("key")
             val keyPath = if (key.isEmpty()) "" else stage(key)
             val replaceAll = submitted.isNotEmpty() && submitted == key
+            if (replaceAll) DeltaKeyHelper.clearAutoEnterHistory()
 
             // Maintain ReLife's built-in Shared Master store (source of truth for all existing
             // and newly spawned clone folders when no built-in /sdcard/Delta shared folder exists).
             val masterDir = File(ctx.noBackupFilesDir, "relife_shared_delta")
             val masterAutoDir = File(masterDir, "autoexecute")
+            val masterWorkspaceDir = File(masterDir, "workspace")
             runCatching {
                 masterAutoDir.mkdirs()
+                masterWorkspaceDir.mkdirs()
                 val masterLicense = File(masterDir, "license")
                 if (key.isNotEmpty()) {
                     if (!masterLicense.exists() || masterLicense.readText() != key) {
@@ -258,6 +274,23 @@ object DeltaCloneStorage {
             }
             for (group in families) {
                 cmd.appendLine("sync_family '$keyPath' ${group.values.joinToString(" ")}")
+            }
+            // Auto-sync ReLife Shared Master workspace/ into every detected clone Workspace & /sdcard/Delta/Workspace
+            if (masterWorkspaceDir.listFiles()?.isNotEmpty() == true) {
+                val wsSrc = masterWorkspaceDir.absolutePath.replace("'", "'\\''")
+                cmd.appendLine("ws_src='$wsSrc'")
+                cmd.appendLine(
+                    "for w in \"\$shared_root\"/[Dd]elta/[Ww]orkspace \"\$data_root\"/com.roblox.*/files/gloop/external/[Ww]orkspace \"\$data_root\"/com.roblox.*/files/gloop/gloop/external/[Ww]orkspace \"\$data_root\"/com.roblox.*/files/[Dd]elta/[Ww]orkspace; do " +
+                        "[ -d \"\$w\" ] && [ ! -L \"\$w\" ] || continue; " +
+                        "cp -rn \"\$ws_src\"/. \"\$w\"/ 2>/dev/null || cp -a \"\$ws_src\"/. \"\$w\"/ 2>/dev/null || :; " +
+                        "case \"\$w\" in /data/media/*) " +
+                        "ow=\$(stat -c '%u:%g' \"\$w\" 2>/dev/null) || ow=''; " +
+                        "case \"\$ow\" in ''|0:0|0:*) ow='1023:1023' ;; esac; " +
+                        "chown -R \"\$ow\" \"\$w\" 2>/dev/null || :; " +
+                        "find \"\$w\" -type d -exec chmod 775 {} + 2>/dev/null; " +
+                        "find \"\$w\" -type f -exec chmod 664 {} + 2>/dev/null; " +
+                        "chcon -R u:object_r:media_rw_data_file:s0 \"\$w\" 2>/dev/null || : ;; esac; done"
+                )
             }
             cmd.appendLine("echo sync_done")
             val lines = RobloxInspector.execRoot(cmd.toString(), timeoutSec = 15L).lines().toSet()

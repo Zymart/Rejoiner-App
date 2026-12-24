@@ -735,6 +735,14 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+            "fmPullWorkspaceToMaster" -> {
+                val path = call.argument<String>("path").orEmpty()
+                ioExec.execute {
+                    val res = DeltaFileManager.pullWorkspaceToMaster(this, path)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
             "fmSyncAllNow" -> ioExec.execute {
                 val res = DeltaFileManager.syncAllNow(this)
                 mainHandler.post { result.success(res) }

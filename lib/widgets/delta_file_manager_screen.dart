@@ -1480,11 +1480,15 @@ class _DeltaFileManagerScreenState extends State<DeltaFileManagerScreen> {
     final hasOrig = _overview['hasOriginalSharedDelta'] == true;
     final origPath = _overview['originalSharedPath']?.toString() ?? '';
     final origAuto = _overview['originalSharedAutoPath']?.toString() ?? '';
+    final origWs = _overview['originalSharedWorkspacePath']?.toString() ?? '';
+    final origWsCount = (_overview['originalSharedWorkspaceCount'] as num?)?.toInt() ?? 0;
     final origLic = _overview['originalSharedLicensePath']?.toString() ?? '';
     final origHasLic = _overview['originalSharedHasLicense'] == true;
 
     final masterPath = _overview['masterPath']?.toString() ?? '';
     final masterAuto = _overview['masterAutoPath']?.toString() ?? '';
+    final masterWs = _overview['masterWorkspacePath']?.toString() ?? '';
+    final masterWsCount = (_overview['masterWorkspaceCount'] as num?)?.toInt() ?? 0;
     final masterLic = _overview['masterLicensePath']?.toString() ?? '';
     final masterHasLic = _overview['masterHasLicense'] == true;
     final masterScripts = (_overview['masterScripts'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? const [];
@@ -1574,11 +1578,14 @@ class _DeltaFileManagerScreenState extends State<DeltaFileManagerScreen> {
                 children: [
                   _quickChip(Icons.vpn_key_rounded, 'Master License', CyberColors.amber, () => _openCodeEditor(masterLic, displayName: 'Master Delta License')),
                   _quickChip(Icons.code_rounded, 'Master Scripts (${masterScripts.length})', CyberColors.cyan, () => _openInPane(_paneA, masterAuto, switchToTab: 1)),
+                  if (masterWs.isNotEmpty)
+                    _quickChip(Icons.workspaces_rounded, 'Master Workspace ($masterWsCount)', CyberColors.violet, () => _openInPane(_paneA, masterWs, switchToTab: 1)),
                   if (masterPath.isNotEmpty)
                     _quickChip(Icons.note_add_rounded, 'New .lua', CyberColors.emerald, () => _promptNewItem(isDir: false, targetDir: masterAuto)),
                   if (hasOrig) ...[
                     _quickChip(Icons.folder_open_rounded, '/sdcard/Delta', CyberColors.violet, () => _openInPane(_paneA, origPath, switchToTab: 1)),
                     if (origAuto.isNotEmpty) _quickChip(Icons.code_rounded, 'Shared Auto', CyberColors.emerald, () => _openInPane(_paneA, origAuto, switchToTab: 1)),
+                    if (origWs.isNotEmpty) _quickChip(Icons.workspaces_rounded, 'Shared Workspace ($origWsCount)', CyberColors.violet, () => _openInPane(_paneA, origWs, switchToTab: 1)),
                     if (origLic.isNotEmpty) _quickChip(Icons.vpn_key_rounded, origHasLic ? 'Shared Key OK' : 'Shared Key', CyberColors.amber, () => _openCodeEditor(origLic, displayName: 'Shared License')),
                   ],
                 ],
@@ -1597,7 +1604,7 @@ class _DeltaFileManagerScreenState extends State<DeltaFileManagerScreen> {
                   icon: _syncing
                       ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2, color: CyberColors.bg))
                       : const Icon(Icons.sync_rounded, size: 18),
-                  label: Text(_syncing ? 'SYNCING CLONES...' : 'SYNC KEY & SCRIPTS TO ALL CLONES', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12)),
+                  label: Text(_syncing ? 'SYNCING CLONES...' : 'SYNC KEY, SCRIPTS & WORKSPACE TO ALL CLONES', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 11.5)),
                 ),
               ),
             ],
@@ -1655,7 +1662,20 @@ class _DeltaFileManagerScreenState extends State<DeltaFileManagerScreen> {
                       _quickChip(Icons.folder_open_rounded, 'Files', CyberColors.cyan, () => _openInPane(_paneB, deltaRoot, switchToTab: 2)),
                       if (autoPath.isNotEmpty) _quickChip(Icons.code_rounded, 'Auto ($autoCount)', CyberColors.emerald, () => _openInPane(_paneB, autoPath, switchToTab: 2)),
                       if (licPath.isNotEmpty) _quickChip(Icons.vpn_key_rounded, 'License', CyberColors.amber, () => _openCodeEditor(licPath, displayName: '$label • license')),
-                      if (wsPath.isNotEmpty) _quickChip(Icons.workspaces_rounded, 'Workspace', CyberColors.violet, () => _openInPane(_paneB, wsPath, switchToTab: 2)),
+                      if (wsPath.isNotEmpty) ...[
+                        _quickChip(Icons.workspaces_rounded, 'Workspace', CyberColors.violet, () => _openInPane(_paneB, wsPath, switchToTab: 2)),
+                        _quickChip(Icons.cloud_upload_rounded, 'Pull WS → Shared', CyberColors.cyan, () async {
+                          if (_busyOp) return;
+                          setState(() => _busyOp = true);
+                          try {
+                            final res = await ClonerBridge.fmPullWorkspaceToMaster(wsPath);
+                            if (mounted) _snack(res['message']?.toString() ?? 'Done', error: res['ok'] != true);
+                            await _loadOverview();
+                          } finally {
+                            if (mounted) setState(() => _busyOp = false);
+                          }
+                        }),
+                      ],
                     ],
                   ),
                 ],

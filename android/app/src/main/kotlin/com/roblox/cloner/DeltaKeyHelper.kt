@@ -56,10 +56,17 @@ object DeltaKeyHelper {
 
     private val inFlight = AtomicBoolean(false)
     private val lastNotifyByPkg = ConcurrentHashMap<String, Long>()
+    private val lastAutoEnteredKeyByPkg = ConcurrentHashMap<String, String>()
     private val lastGlobalLinkSentMs = AtomicLong(0L)
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var peekLatch: CountDownLatch? = null
     @Volatile private var peekResult: String = ""
+
+    fun clearAutoEnterHistory() {
+        lastAutoEnteredKeyByPkg.clear()
+        lastNotifyByPkg.clear()
+        lastGlobalLinkSentMs.set(0L)
+    }
 
     fun onPeekClipboardResult(text: String) {
         peekResult = text.trim()
@@ -124,6 +131,18 @@ object DeltaKeyHelper {
             }
             if (vision == null || vision.blueScore < 14) {
                 return false
+            }
+
+            // If ReLife ALREADY has a saved Delta key (e.g. from Put Delta Key or Master License)
+            // and Delta still popped up "Welcome Back!", automatically type the saved key into
+            // "Enter Key" and tap "Continue" ONCE before asking for a brand-new key link!
+            val savedKey = DeltaCloneStorage.getSavedKey(ctx).filterNot { it.isWhitespace() }
+            if (savedKey.length >= 6 && lastAutoEnteredKeyByPkg[pkg] != savedKey) {
+                lastAutoEnteredKeyByPkg[pkg] = savedKey
+                val unlocked = tryAutoEnterSavedKey(ctx, pkg, liveHosted, liveW, liveH, box, vision, savedKey)
+                if (unlocked) {
+                    return false
+                }
             }
 
             lastNotifyByPkg[pkg] = now
@@ -498,6 +517,66 @@ object DeltaKeyHelper {
 
     private fun ensureClipboardAccess(ctx: Context) {
         RobloxInspector.execRoot("cmd appops set ${ctx.packageName} READ_CLIPBOARD allow >/dev/null 2>&1", timeoutSec = 4L)
+    }
+
+    private fun tryAutoEnterSavedKey(
+        ctx: Context,
+        pkg: String,
+        liveHosted: Boolean,
+        liveW: Int,
+        liveH: Int,
+        box: Rect,
+        vision: DeltaPanelCoords,
+        savedKey: String
+    ): Boolean {
+        return runCatching {
+            // 1) Tap "Enter Key" box
+            if (liveHosted && liveW > 0 && liveH > 0) {
+                val nx = (vision.cx.toFloat() / liveW.toFloat()).coerceIn(0f, 1f)
+                val ny = (vision.enterKeyY.toFloat() / liveH.toFloat()).coerceIn(0f, 1f)
+                pressVirtualDisplay(pkg, nx, ny, 150L)
+            } else {
+                pressScreen(vision.cx, vision.enterKeyY, 150)
+            }
+            Thread.sleep(380L)
+
+            // 2) Inject the saved Delta key directly
+            if (liveHosted) {
+                RootDisplayClient.sendText(pkg, savedKey, false)
+                Thread.sleep((450L + savedKey.length * 22L).coerceAtMost(2400L))
+            } else {
+                val safeKey = savedKey.replace(Regex("""['"`$\\;<>|&()\s]"""), "")
+                if (safeKey.isNotEmpty()) {
+                    RobloxInspector.execRoot("input text '$safeKey'", timeoutSec = 6L)
+                }
+                Thread.sleep(500L)
+            }
+
+            // 3) Tap the blue "Continue" button
+            if (liveHosted && liveW > 0 && liveH > 0) {
+                val nx = (vision.cx.toFloat() / liveW.toFloat()).coerceIn(0f, 1f)
+                val ny = (vision.continueY.toFloat() / liveH.toFloat()).coerceIn(0f, 1f)
+                pressVirtualDisplay(pkg, nx, ny, 150L)
+            } else {
+                pressScreen(vision.cx, vision.continueY, 150)
+            }
+
+            // 4) Wait for Delta to validate the key with PlatoBoost and dismiss "Welcome Back!"
+            Thread.sleep(3500L)
+            val after = if (liveHosted) {
+                val bmp = RootDisplayClient.captureSnapshot(ctx, pkg)
+                if (bmp != null) {
+                    try {
+                        detectDeltaWelcomePanelOnBitmap(bmp, Rect(0, 0, bmp.width, bmp.height))
+                    } finally {
+                        bmp.recycle()
+                    }
+                } else null
+            } else {
+                detectDeltaWelcomePanel(ctx, box)
+            }
+            after == null || after.blueScore < 14
+        }.getOrDefault(false)
     }
 
     private fun pressScreen(x: Int, y: Int, holdMs: Int = 150) {

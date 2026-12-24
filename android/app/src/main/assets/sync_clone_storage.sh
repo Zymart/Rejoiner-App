@@ -5,12 +5,14 @@ fix_file_access() {
     case "$dst" in
         /data/media/*)
             # Lower ext4/f2fs behind Android 10 sdcardfs & Android 11-15 FUSE.
-            # Match parent dir's owner (media_rw / ext_data_rw) and keep group-readable (0660)
-            # so Delta NEVER gets EACCES reading license or Autoexecute scripts!
+            # Match parent dir's owner (fallback 1023:1023 media_rw if root-owned), keep 0664
+            # and restore media_rw_data_file SELinux context so Delta NEVER hits EACCES!
             parent="${dst%/*}"
             owner=$(stat -c '%u:%g' "$parent" 2>/dev/null) || owner=""
-            if [ -n "$owner" ]; then chown "$owner" "$dst" 2>/dev/null || :; fi
-            chmod 660 "$dst" 2>/dev/null || :
+            case "$owner" in ''|0:0|0:*) owner="1023:1023" ;; esac
+            chown "$owner" "$dst" 2>/dev/null || :
+            chmod 664 "$dst" 2>/dev/null || :
+            chcon u:object_r:media_rw_data_file:s0 "$dst" 2>/dev/null || :
             ;;
         *)
             owner=$(stat -c '%u:%g' "/data/data/$pkg" 2>/dev/null) || owner=""

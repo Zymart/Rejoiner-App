@@ -498,6 +498,12 @@ class ClonerBridge {
     return res.map((k, v) => MapEntry(k.toString(), v));
   }
 
+  static Future<Map<String, dynamic>> fmPullWorkspaceToMaster(String path) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmPullWorkspaceToMaster', {'path': path});
+    if (res == null) return const {'ok': false, 'message': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
   static Future<Map<String, dynamic>> fmSyncAllNow() async {
     final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmSyncAllNow');
     if (res == null) return const {'ok': false, 'message': 'No response'};
