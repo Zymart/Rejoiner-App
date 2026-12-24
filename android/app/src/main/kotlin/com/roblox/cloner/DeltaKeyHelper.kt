@@ -92,6 +92,15 @@ object DeltaKeyHelper {
             val root = RobloxInspector.isRootAvailable()
             if (!root) return false
 
+            // Never interrupt or kill Chrome while the user is actively using a browser
+            // (e.g. completing the Delta key task on the cloud phone).
+            val browsers = getKnownBrowserPackages(ctx)
+            val fgDump = readForegroundFocusDump()
+            if (browsers.any { fgDump.contains("$it/") }) {
+                return false
+            }
+            val relifeWasForeground = fgDump.contains("${ctx.packageName}/")
+
             var liveW = 0
             var liveH = 0
             val box: Rect
@@ -142,19 +151,21 @@ object DeltaKeyHelper {
                     pressScreen(tx, ty, 150)
                 }
 
-                // Check for full untruncated URL right after press via Parcel hex, 1x1 Peek, and intent/logcat
+                // Check for full untruncated URL right after press via Direct, Parcel hex, intent/logcat, and 1x1 Peek
                 for (attempt in 1..3) {
-                    Thread.sleep(if (attempt == 1) 800L else 600L)
+                    Thread.sleep(if (attempt == 1) 450L else 550L)
+
+                    if (relifeWasForeground) {
+                        val direct = readClipboardDirect(ctx).trim()
+                        if (isDeltaPortalUrl(direct) || isLikelyCapturedDeltaLink(direct)) {
+                            finalUrl = direct
+                            break
+                        }
+                    }
 
                     val viaParcel = readClipboardViaRoot().trim()
                     if (isDeltaPortalUrl(viaParcel) || isLikelyCapturedDeltaLink(viaParcel)) {
                         finalUrl = viaParcel
-                        break
-                    }
-
-                    val viaPeek = readClipboardViaPeekActivity(ctx).trim()
-                    if (isDeltaPortalUrl(viaPeek) || isLikelyCapturedDeltaLink(viaPeek)) {
-                        finalUrl = viaPeek
                         break
                     }
 
@@ -163,12 +174,24 @@ object DeltaKeyHelper {
                         finalUrl = fromIntent
                         break
                     }
+
+                    // If Delta just popped Chrome open, kill it immediately before Chromium renderers
+                    // spike RAM and OOM-kill ReLife on low-RAM cloud phones.
+                    if (attempt == 1 && isBrowserActive(browsers)) {
+                        killBrowsers(ctx, browsers)
+                    }
+
+                    val viaPeek = readClipboardViaPeekActivity(ctx).trim()
+                    if (isDeltaPortalUrl(viaPeek) || isLikelyCapturedDeltaLink(viaPeek)) {
+                        finalUrl = viaPeek
+                        break
+                    }
                 }
                 if (finalUrl.isNotBlank()) break
             }
 
-            // Immediately stop Chrome / default browser so it NEVER stays open lagging the device
-            killBrowsers(ctx)
+            // Immediately stop Chrome / default browser that Delta popped up so it never lags or OOM-kills ReLife
+            killBrowsers(ctx, browsers)
 
             // One more invisible peek after killing browser in case browser was holding focus
             if (finalUrl.isBlank()) {
@@ -182,8 +205,9 @@ object DeltaKeyHelper {
                 }
             }
 
-            // Bring ReLife Console back to foreground cleanly (skip forcing foreground in Live Mode if URL already captured)
-            if (!liveHosted || finalUrl.isBlank()) {
+            // Bring ReLife Console back to foreground cleanly whenever ReLife was active before
+            // Delta popped Chrome (prevents dropping to Home Screen after killing Chrome).
+            if (relifeWasForeground || !liveHosted || finalUrl.isBlank()) {
                 RobloxInspector.execRoot(
                     "am start -n '${ctx.packageName}/.MainActivity' --activity-reorder-to-front >/dev/null 2>&1",
                     timeoutSec = 6L
@@ -427,7 +451,7 @@ object DeltaKeyHelper {
         return RobloxInspector.computeSlotBounds(m, slotIndex, totalSlots)
     }
 
-    private fun killBrowsers(ctx: Context) {
+    private fun getKnownBrowserPackages(ctx: Context): Set<String> {
         val browsers = mutableSetOf(
             "com.android.chrome",
             "com.chrome.beta",
@@ -450,6 +474,24 @@ object DeltaKeyHelper {
                 browsers.add(pkg)
             }
         }
+        return browsers
+    }
+
+    private fun readForegroundFocusDump(): String {
+        return RobloxInspector.execRoot(
+            "dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 4; " +
+                "dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity' | head -n 2",
+            timeoutSec = 4L
+        )
+    }
+
+    private fun isBrowserActive(browsers: Set<String>): Boolean {
+        val dump = readForegroundFocusDump()
+        return browsers.any { dump.contains("$it/") }
+    }
+
+    private fun killBrowsers(ctx: Context, knownBrowsers: Set<String>? = null) {
+        val browsers = knownBrowsers ?: getKnownBrowserPackages(ctx)
         val cmd = browsers.joinToString("; ") { "am force-stop '$it' >/dev/null 2>&1" }
         RobloxInspector.execRoot(cmd, timeoutSec = 10L)
     }
