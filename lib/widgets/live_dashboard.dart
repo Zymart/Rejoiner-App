@@ -1,5 +1,6 @@
 import 'package:flutter/gestures.dart' show PointerEvent;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show DeviceOrientation, SystemChrome;
 
 import '../models/clone_models.dart';
 import '../models/live_state.dart';
@@ -473,9 +474,45 @@ class _LiveDashboardState extends State<LiveDashboard> {
   bool _rotated = false;
   bool _kbOpen = false;
   bool _updatingKb = false;
+  bool _deviceLandscape = false;
+
+  void _syncExpandedOrientation() {
+    final pkg = _expanded;
+    if (pkg == null) {
+      if (_deviceLandscape) {
+        _deviceLandscape = false;
+        SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
+      }
+      return;
+    }
+    final feed = widget.feeds[pkg];
+    final wantLandscape = feed != null && feed.width > feed.height;
+    if (wantLandscape && !_deviceLandscape) {
+      _deviceLandscape = true;
+      SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+    } else if (!wantLandscape && _deviceLandscape) {
+      _deviceLandscape = false;
+      SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant LiveDashboard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_expanded != null) {
+      _syncExpandedOrientation();
+    }
+  }
 
   @override
   void dispose() {
+    if (_deviceLandscape) {
+      _deviceLandscape = false;
+      SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
+    }
     if (_expanded != null) widget.onFocusChanged?.call(null);
     _kbFocus.dispose();
     _kbCtrl.dispose();
@@ -524,6 +561,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
       _kbOpen = false;
     });
     widget.onFocusChanged?.call(pkg);
+    _syncExpandedOrientation();
     _portal.show();
   }
 
@@ -535,6 +573,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
       _expanded = null;
       _kbOpen = false;
     });
+    _syncExpandedOrientation();
   }
 
   Widget _fullView(BuildContext context) {

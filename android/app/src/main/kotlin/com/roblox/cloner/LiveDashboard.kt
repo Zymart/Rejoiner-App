@@ -423,6 +423,42 @@ object LiveDashboard {
         return true
     }
 
+    // Cleanly tears down a stale/black/crashed VirtualDisplay session, stops the clone, and opens a fresh display.
+    fun relaunchFresh(ctx: Context, pkg: String, uri: String): Boolean? {
+        val version = generation
+        if (!enabled()) return null
+        val status = support(ctx, pkg)
+        val uid = status.uid
+        if (uid == null) {
+            main.post {
+                if (enabled() && generation == version) {
+                    record(pkg, status)
+                    publish()
+                }
+            }
+            return false
+        }
+        main.post {
+            if (version != generation || !enabled()) return@post
+            val prev = sessions.remove(pkg)
+            active.remove(pkg)
+            notices[pkg] = "Relaunching…"
+            prev?.close(false)
+            publish()
+            worker.execute {
+                RobloxInspector.stopPackage(pkg)
+                runCatching { Thread.sleep(450) }
+                main.post {
+                    if (version == generation && enabled()) {
+                        notices.remove(pkg)
+                        open(pkg, uid, uri, true)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
     fun dispatchHardwareKey(event: android.view.KeyEvent): Boolean {
         val pkg = focusedPkg ?: return false
         if (!enabled() || !RootDisplayClient.displayIds.containsKey(pkg)) return false

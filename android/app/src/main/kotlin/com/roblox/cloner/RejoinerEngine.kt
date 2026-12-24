@@ -229,6 +229,7 @@ object RejoinerEngine {
         @Volatile var noGameStrikes: Int = 0,
         @Volatile var noGameForceStopNext: Boolean = false,
         @Volatile var disconnectStrikes: Int = 0,
+        @Volatile var blackScreenStrikes: Int = 0,
         @Volatile var lastRelaunchAtMs: Long = 0L
     )
 
@@ -732,21 +733,23 @@ object RejoinerEngine {
             val pid = pStat?.first ?: 0
             val ramMb = pStat?.second ?: ((clone["ramMb"] as? Number)?.toInt() ?: 0)
             val cpuTicks = pStat?.third ?: -1L
-            // A live binding also covers startup, and devices where /proc is unavailable.
-            // Reissuing a VIEW intent just because RAM is unknown can restart a healthy game.
             val hosted = LiveDashboard.hosting(pkg)
-            val isRunning = hosted || pid > 0 || ramMb > 0
             val st = slotStates.getOrPut(pkg) { SlotRuntime() }
             if (LiveDashboard.waiting(pkg)) {
                 st.state = "WAITING"
                 st.detail = "Live setup"
                 st.hiddenWindowStrikes = 0
                 st.freezeStrikes = 0
+                st.blackScreenStrikes = 0
                 st.lastLaunchMs = 0L
                 return@forEachIndexed
             }
             val elapsedSinceLaunchSec = if (st.lastLaunchMs > 0L) (now - st.lastLaunchMs) / 1000L else Long.MAX_VALUE
             val inGrace = elapsedSinceLaunchSec < cfg.startupGraceSec
+            // If root confirms the clone's Linux process is dead (pid=0, ram=0) after startup/previous live PID,
+            // NEVER let an empty black Live VirtualDisplay session mask the crash as "RUNNING"!
+            val processConfirmedDead = root && pid == 0 && ramMb == 0 && (st.lastPid > 0 || elapsedSinceLaunchSec >= 25L)
+            val isRunning = if (processConfirmedDead) false else (hosted || pid > 0 || ramMb > 0)
 
             // Check actual Roblox session cookie (cached 5 min) so signed-out clones NEVER show RUNNING
             val acct = if (root) RobloxAccountChecker.checkClone(pkg) else null
@@ -929,12 +932,34 @@ object RejoinerEngine {
                 } else {
                     st.pingMs = 0
                     st.disconnectStrikes = 0
+                    // Live Dashboard black-screen guard: if VirtualDisplay frame stays >98% pure black
+                    // for 3 consecutive checks (~60s) with no heartbeat, tear down & relaunch fresh!
+                    if (hosted && root && !inGrace && !st.sawHeartbeatForLaunch) {
+                        if (isVirtualDisplayPureBlack(ctx, pkg)) {
+                            st.blackScreenStrikes++
+                            st.state = "BLACK SCREEN"
+                            st.detail = "Black display (${st.blackScreenStrikes}/3)"
+                            if (st.blackScreenStrikes >= 3 && cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
+                                st.blackScreenStrikes = 0
+                                st.lastCpuTicks = -1L
+                                st.freezeStrikes = 0
+                                relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Black screen / hung display")
+                                launchedThisTick = true
+                            }
+                            return@forEachIndexed
+                        } else {
+                            st.blackScreenStrikes = 0
+                        }
+                    } else {
+                        st.blackScreenStrikes = 0
+                    }
+
                     // Only detect Home/Lobby if WE actually launched this clone in this session (`st.lastLaunchMs > 0L`),
                     // it is well past grace (+60s buffer), AND heartbeat stayed completely missing for 4 consecutive checks.
                     val cloneTarget = targetForClone(cfg, pkg)
                     val hasConfiguredTarget = cloneTarget.placeId.isNotBlank() || cloneTarget.privateServerUrl.isNotBlank()
                     val wellPastGrace = st.lastLaunchMs > 0L && elapsedSinceLaunchSec >= (cfg.startupGraceSec + 60L)
-                    val canCheckLobby = !hosted && wellPastGrace &&
+                    val canCheckLobby = wellPastGrace &&
                         st.userId > 0L &&
                         hasConfiguredTarget &&
                         cpuAlive &&
@@ -990,17 +1015,21 @@ object RejoinerEngine {
                     if (ramMb > 0) "${pingPart}${ramMb}MB RAM" else "${pingPart}Active"
                 }
             } else {
+                val hadLivePidBefore = st.lastPid > 0
                 st.lastPid = 0
                 st.lastCpuTicks = -1L
                 st.freezeStrikes = 0
                 st.disconnectStrikes = 0
                 st.hiddenWindowStrikes = 0
                 st.noGameStrikes = 0
+                st.blackScreenStrikes = 0
                 st.noGameForceStopNext = false
                 st.pingMs = 0
                 st.sawHeartbeatForLaunch = false
 
-                if (inGrace) {
+                // If the clone already had a live PID and then crashed/vanished, relaunch right away
+                // instead of sitting on a black screen for the rest of the 3-minute grace window!
+                if (inGrace && !(hadLivePidBefore && elapsedSinceLaunchSec >= 15L)) {
                     st.state = "STARTING"
                     st.detail = "Starting (${cfg.startupGraceSec - elapsedSinceLaunchSec}s grace)"
                     return@forEachIndexed
@@ -1126,6 +1155,36 @@ object RejoinerEngine {
         return lastGlobalLaunchMs == 0L || elapsed >= (cfg.staggerDelaySec.coerceIn(5, 60) * 1000L)
     }
 
+    private fun isVirtualDisplayPureBlack(ctx: Context, pkg: String): Boolean {
+        val bmp = RootDisplayClient.captureSnapshot(ctx, pkg) ?: return false
+        return try {
+            val w = bmp.width
+            val h = bmp.height
+            if (w < 16 || h < 16) return false
+            val stepX = (w / 16).coerceAtLeast(1)
+            val stepY = (h / 16).coerceAtLeast(1)
+            var total = 0
+            var dark = 0
+            var y = stepY / 2
+            while (y < h) {
+                var x = stepX / 2
+                while (x < w) {
+                    val px = bmp.getPixel(x, y)
+                    val r = (px shr 16) and 0xFF
+                    val g = (px shr 8) and 0xFF
+                    val b = px and 0xFF
+                    if (r <= 12 && g <= 12 && b <= 12) dark++
+                    total++
+                    x += stepX
+                }
+                y += stepY
+            }
+            total > 0 && (dark.toFloat() / total.toFloat()) >= 0.98f
+        } finally {
+            bmp.recycle()
+        }
+    }
+
     private fun relaunchClone(
         ctx: Context,
         pkg: String,
@@ -1139,7 +1198,13 @@ object RejoinerEngine {
         val now = System.currentTimeMillis()
         val deepLink = resolveLaunchUri(targetForClone(cfg, pkg))
         // Only null delegates to floating mode. If Live Mode is persisted, NEVER launch floating clones!
-        val ok = LiveDashboard.launch(ctx, pkg, deepLink) ?: run {
+        // If already hosted (e.g. crashed/black VirtualDisplay), tear down & recreate the display cleanly.
+        val liveOk = if (LiveDashboard.hosting(pkg)) {
+            LiveDashboard.relaunchFresh(ctx, pkg, deepLink)
+        } else {
+            LiveDashboard.launch(ctx, pkg, deepLink)
+        }
+        val ok = liveOk ?: run {
             if (LiveDashboard.isPersistedEnabled(ctx) || pkg.startsWith("com.roblox.live")) {
                 if (RobloxInspector.isRootAvailable()) {
                     RobloxInspector.execRoot("am start -n '${ctx.packageName}/.MainActivity' -f 0x10000000 >/dev/null 2>&1", timeoutSec = 5L)
