@@ -19,6 +19,19 @@ import java.util.zip.ZipOutputStream
 object DeltaFileManager {
     private const val MAX_READ_BYTES = 512 * 1024 // 512 KB text editor cap
 
+    private data class WatchSnap(
+        val size: Long,
+        val mtime: Long,
+        val perms: String,
+        val owner: String,
+        val seLinux: String
+    )
+
+    @Volatile private var watchActive = false
+    @Volatile private var watchTargetPkg = ""
+    @Volatile private var watchRoots: List<String> = emptyList()
+    private val watchSnapshot = java.util.concurrent.ConcurrentHashMap<String, WatchSnap>()
+
     private fun masterDir(ctx: Context): File = File(ctx.noBackupFilesDir, "relife_shared_delta").apply {
         File(this, "autoexecute").mkdirs()
         File(this, "workspace").mkdirs()
@@ -913,6 +926,244 @@ object DeltaFileManager {
             "message" to msg,
             "missingKeys" to storageRes.missingKeys.toList(),
             "keyApplied" to storageRes.keyApplied
+        )
+    }
+
+    // ---- LIVE FILE WATCHER & DIAGNOSTIC CONSOLE ----
+
+    private fun buildWatchRoots(pkg: String): List<String> {
+        val sRoot = resolveStorageRoot()
+        val roots = mutableListOf<String>()
+        if (pkg == "ALL" || pkg.isBlank()) {
+            roots.add("$sRoot/Android/data")
+            roots.add("$sRoot/Delta")
+            roots.add("$sRoot/delta")
+        } else if (Regex("""^[A-Za-z0-9_.]+$""").matches(pkg)) {
+            roots.add("$sRoot/Android/data/$pkg")
+            roots.add("/data/data/$pkg")
+            roots.add("$sRoot/Delta")
+            roots.add("$sRoot/delta")
+        }
+        return roots
+    }
+
+    private fun scanSnapshotForRoots(roots: List<String>, pkgFilter: String): Map<String, WatchSnap> {
+        val sb = StringBuilder()
+        val isAll = pkgFilter == "ALL" || pkgFilter.isBlank()
+        for (r in roots) {
+            val rSq = sq(r)
+            if (isAll && r.endsWith("/Android/data")) {
+                sb.appendLine(
+                    "for d in $rSq/com.roblox.*; do [ -d \"\$d\" ] || continue; " +
+                        "find \"\$d\" -maxdepth 7 -type f 2>/dev/null; done | head -n 900 | " +
+                        "while IFS= read -r f; do " +
+                        "sz=\$(stat -c '%s' \"\$f\" 2>/dev/null || echo 0); " +
+                        "mt=\$(stat -c '%Y' \"\$f\" 2>/dev/null || echo 0); " +
+                        "pm=\$(stat -c '%a' \"\$f\" 2>/dev/null || echo ''); " +
+                        "ow=\$(stat -c '%u:%g' \"\$f\" 2>/dev/null || echo ''); " +
+                        "ctx=\$(ls -Zd \"\$f\" 2>/dev/null | awk '{print \$1}'); " +
+                        "printf 'SNAP|%s|%s|%s|%s|%s|%s\\n' \"\$sz\" \"\$mt\" \"\$pm\" \"\$ow\" \"\$ctx\" \"\$f\"; done"
+                )
+            } else {
+                // Exclude noisy Chromium/ART cache dirs inside /data/data/<pkg> so key/config changes stand out clearly
+                sb.appendLine(
+                    "if [ -d $rSq ]; then " +
+                        "find $rSq -maxdepth 7 \\( -name 'app_webview' -o -name 'code_cache' -o -name 'oat' -o -name 'lib' -o -name 'http' -o -name 'textures' -o -name 'sounds' \\) -prune -o -type f -print 2>/dev/null | head -n 900 | " +
+                        "while IFS= read -r f; do " +
+                        "sz=\$(stat -c '%s' \"\$f\" 2>/dev/null || echo 0); " +
+                        "mt=\$(stat -c '%Y' \"\$f\" 2>/dev/null || echo 0); " +
+                        "pm=\$(stat -c '%a' \"\$f\" 2>/dev/null || echo ''); " +
+                        "ow=\$(stat -c '%u:%g' \"\$f\" 2>/dev/null || echo ''); " +
+                        "ctx=\$(ls -Zd \"\$f\" 2>/dev/null | awk '{print \$1}'); " +
+                        "printf 'SNAP|%s|%s|%s|%s|%s|%s\\n' \"\$sz\" \"\$mt\" \"\$pm\" \"\$ow\" \"\$ctx\" \"\$f\"; done; fi"
+                )
+            }
+        }
+        val out = RobloxInspector.execRoot(sb.toString(), timeoutSec = 15L)
+        val map = LinkedHashMap<String, WatchSnap>()
+        for (line in out.lines()) {
+            if (!line.startsWith("SNAP|")) continue
+            val parts = line.split('|', limit = 7)
+            if (parts.size < 7) continue
+            val sz = parts[1].trim().toLongOrNull() ?: 0L
+            val mt = parts[2].trim().toLongOrNull() ?: 0L
+            val pm = parts[3].trim()
+            val ow = parts[4].trim()
+            val se = parts[5].trim()
+            val path = parts[6]
+            if (path.isNotBlank()) {
+                map[path] = WatchSnap(sz, mt, pm, ow, se)
+            }
+        }
+        return map
+    }
+
+    private fun readTinyPreview(path: String, size: Long): String {
+        if (size <= 0L) return "(empty 0B)"
+        if (size > 4096L) return "(${size}B)"
+        val raw = RobloxInspector.execRoot(
+            "head -c 160 ${sq(path)} 2>/dev/null | tr '\\000-\\010\\013\\014\\016-\\037' '?'",
+            timeoutSec = 3L
+        ).replace("\r", "").replace("\n", "\\n").trim()
+        return if (raw.isEmpty()) "(binary ${size}B)" else raw.take(120)
+    }
+
+    fun watchStart(ctx: Context, pkg: String): Map<String, Any?> {
+        if (!RobloxInspector.isRootAvailable()) {
+            return mapOf("ok" to false, "error" to "Root (su) required for live file watcher.")
+        }
+        val target = pkg.trim().ifBlank { "ALL" }
+        val roots = buildWatchRoots(target)
+        val snap = scanSnapshotForRoots(roots, target)
+        watchSnapshot.clear()
+        watchSnapshot.putAll(snap)
+        watchTargetPkg = target
+        watchRoots = roots
+        watchActive = true
+
+        val existingKeys = snap.entries
+            .filter { (p, _) ->
+                val l = p.lowercase()
+                l.contains("license") || l.endsWith("/key") || l.contains("delta") && l.contains("cache")
+            }
+            .take(15)
+            .map { (p, s) ->
+                mapOf(
+                    "path" to p,
+                    "size" to s.size,
+                    "perms" to s.perms,
+                    "owner" to s.owner,
+                    "seLinux" to s.seLinux,
+                    "preview" to readTinyPreview(p, s.size)
+                )
+            }
+
+        return mapOf(
+            "ok" to true,
+            "target" to target,
+            "roots" to roots,
+            "trackedCount" to snap.size,
+            "existingKeys" to existingKeys
+        )
+    }
+
+    fun watchPoll(ctx: Context): Map<String, Any?> {
+        if (!watchActive) {
+            return mapOf("ok" to false, "active" to false, "events" to emptyList<Any>())
+        }
+        val next = scanSnapshotForRoots(watchRoots, watchTargetPkg)
+        val events = mutableListOf<Map<String, Any?>>()
+
+        // Created or Modified
+        for ((path, cur) in next) {
+            val prev = watchSnapshot[path]
+            if (prev == null) {
+                events.add(
+                    mapOf(
+                        "kind" to "CREATED",
+                        "path" to path,
+                        "size" to cur.size,
+                        "oldSize" to 0L,
+                        "perms" to cur.perms,
+                        "owner" to cur.owner,
+                        "seLinux" to cur.seLinux,
+                        "preview" to readTinyPreview(path, cur.size)
+                    )
+                )
+            } else if (prev.size != cur.size || prev.mtime != cur.mtime || prev.perms != cur.perms || prev.owner != cur.owner) {
+                val kind = if (prev.size == cur.size && prev.mtime == cur.mtime) "PERMS" else "MODIFIED"
+                events.add(
+                    mapOf(
+                        "kind" to kind,
+                        "path" to path,
+                        "size" to cur.size,
+                        "oldSize" to prev.size,
+                        "perms" to cur.perms,
+                        "owner" to cur.owner,
+                        "seLinux" to cur.seLinux,
+                        "preview" to if (kind == "MODIFIED") readTinyPreview(path, cur.size) else "${prev.perms} ${prev.owner} -> ${cur.perms} ${cur.owner}"
+                    )
+                )
+            }
+        }
+        // Deleted
+        for ((path, prev) in watchSnapshot) {
+            if (!next.containsKey(path)) {
+                events.add(
+                    mapOf(
+                        "kind" to "DELETED",
+                        "path" to path,
+                        "size" to 0L,
+                        "oldSize" to prev.size,
+                        "perms" to prev.perms,
+                        "owner" to prev.owner,
+                        "seLinux" to prev.seLinux,
+                        "preview" to "(deleted, was ${prev.size}B)"
+                    )
+                )
+            }
+        }
+
+        watchSnapshot.clear()
+        watchSnapshot.putAll(next)
+
+        return mapOf(
+            "ok" to true,
+            "active" to true,
+            "trackedCount" to next.size,
+            "events" to events
+        )
+    }
+
+    fun watchStop(): Map<String, Any?> {
+        watchActive = false
+        watchSnapshot.clear()
+        return mapOf("ok" to true, "active" to false)
+    }
+
+    fun inspectCloneKeys(ctx: Context, pkg: String): Map<String, Any?> {
+        if (!RobloxInspector.isRootAvailable()) {
+            return mapOf("ok" to false, "error" to "Root (su) required.")
+        }
+        val target = pkg.trim().ifBlank { "ALL" }
+        val roots = buildWatchRoots(target)
+        val snap = scanSnapshotForRoots(roots, target)
+        val hits = snap.entries
+            .filter { (p, _) ->
+                val l = p.lowercase()
+                l.contains("licen") || l.contains("/cache/") || l.contains("plato") ||
+                    l.contains("auth") || l.contains("token") || l.endsWith("/key") || l.contains("delta") && l.endsWith(".txt")
+            }
+            .take(40)
+            .map { (p, s) ->
+                mapOf(
+                    "path" to p,
+                    "size" to s.size,
+                    "perms" to s.perms,
+                    "owner" to s.owner,
+                    "seLinux" to s.seLinux,
+                    "preview" to readTinyPreview(p, s.size)
+                )
+            }
+        return mapOf("ok" to true, "target" to target, "totalFiles" to snap.size, "hits" to hits)
+    }
+
+    fun applyManualKeyToClone(ctx: Context, rawKey: String): Map<String, Any?> {
+        val cleanKey = rawKey.filterNot { it.isWhitespace() }
+        if (cleanKey.length < 4) {
+            return mapOf("ok" to false, "message" to "Key is too short (min 4 characters).")
+        }
+        if (!RobloxInspector.isRootAvailable()) {
+            return mapOf("ok" to false, "message" to "Root (su) required.")
+        }
+        val res = DeltaCloneStorage.sync(ctx, dashboardKey = cleanKey, scanLegacy = true)
+        val ok = res.warning.isEmpty()
+        return mapOf(
+            "ok" to ok,
+            "keyApplied" to res.keyApplied,
+            "message" to if (ok) "Applied key (${cleanKey.take(10)}...) to Master + all detected clones!" else res.warning,
+            "missingKeys" to res.missingKeys.toList(),
+            "keyErrors" to res.keyErrors.toList()
         )
     }
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/cloner_bridge.dart';
@@ -5,6 +6,22 @@ import '../theme/cyber_theme.dart';
 import 'cyber_chrome.dart';
 
 enum _SortField { name, size, date }
+
+class _ConsoleEntry {
+  final String time;
+  final String tag;
+  final String message;
+  final String? path;
+  final Color color;
+
+  const _ConsoleEntry({
+    required this.time,
+    required this.tag,
+    required this.message,
+    required this.color,
+    this.path,
+  });
+}
 
 class _PaneState {
   String path;
@@ -26,7 +43,7 @@ class DeltaFileManagerScreen extends StatefulWidget {
 }
 
 class _DeltaFileManagerScreenState extends State<DeltaFileManagerScreen> {
-  // 0 = Home/Quick Access, 1 = Pane A, 2 = Pane B
+  // 0 = Home/Quick Access, 1 = Pane A, 2 = Pane B, 3 = Live Console / File Watcher
   int _activeTab = 0;
   bool _loadingOverview = true;
   bool _syncing = false;
@@ -34,6 +51,15 @@ class _DeltaFileManagerScreenState extends State<DeltaFileManagerScreen> {
   bool _showHidden = true;
   _SortField _sortField = _SortField.name;
   bool _sortAsc = true;
+
+  // Live Console / File Watcher state
+  String _watchTargetPkg = 'ALL';
+  bool _watching = false;
+  bool _watchPolling = false;
+  int _watchTrackedCount = 0;
+  Timer? _watchTimer;
+  final TextEditingController _manualKeyCtrl = TextEditingController();
+  final List<_ConsoleEntry> _consoleLogs = <_ConsoleEntry>[];
 
   Map<String, dynamic> _overview = const {};
   final _PaneState _paneA = _PaneState('/data/media/0');
@@ -50,6 +76,169 @@ class _DeltaFileManagerScreenState extends State<DeltaFileManagerScreen> {
   void initState() {
     super.initState();
     _loadOverview(initPanes: true);
+  }
+
+  @override
+  void dispose() {
+    _watchTimer?.cancel();
+    if (_watching) {
+      unawaited(ClonerBridge.fmWatchStop());
+    }
+    _manualKeyCtrl.dispose();
+    super.dispose();
+  }
+
+  String _nowStamp() {
+    final n = DateTime.now();
+    String p2(int v) => v.toString().padLeft(2, '0');
+    return '${p2(n.hour)}:${p2(n.minute)}:${p2(n.second)}';
+  }
+
+  void _addLog(String tag, String message, Color color, {String? path}) {
+    if (!mounted) return;
+    setState(() {
+      _consoleLogs.insert(
+        0,
+        _ConsoleEntry(time: _nowStamp(), tag: tag, message: message, color: color, path: path),
+      );
+      if (_consoleLogs.length > 300) {
+        _consoleLogs.removeRange(300, _consoleLogs.length);
+      }
+    });
+  }
+
+  Future<void> _toggleWatch() async {
+    if (_watching) {
+      _watchTimer?.cancel();
+      _watchTimer = null;
+      await ClonerBridge.fmWatchStop();
+      if (!mounted) return;
+      setState(() => _watching = false);
+      _addLog('STOP', 'Stopped live file watcher.', CyberColors.textMuted);
+      return;
+    }
+
+    setState(() => _busyOp = true);
+    try {
+      final res = await ClonerBridge.fmWatchStart(_watchTargetPkg);
+      if (!mounted) return;
+      if (res['ok'] != true) {
+        _snack(res['error']?.toString() ?? 'Could not start watcher.', error: true);
+        return;
+      }
+      final tracked = (res['trackedCount'] as num?)?.toInt() ?? 0;
+      final roots = ((res['roots'] as List<dynamic>?) ?? const []).map((e) => e.toString()).join(', ');
+      setState(() {
+        _watching = true;
+        _watchTrackedCount = tracked;
+      });
+      _addLog(
+        'WATCH',
+        'Watching $tracked files in [$roots]. Now put your key manually in Delta (or below) — every file change appears live!',
+        CyberColors.emerald,
+      );
+      final existing = ((res['existingKeys'] as List<dynamic>?) ?? const []).whereType<Map>();
+      for (final item in existing) {
+        final p = item['path']?.toString() ?? '';
+        final sz = (item['size'] as num?)?.toInt() ?? 0;
+        final pm = item['perms']?.toString() ?? '';
+        final ow = item['owner']?.toString() ?? '';
+        final se = item['seLinux']?.toString() ?? '';
+        final prev = item['preview']?.toString() ?? '';
+        _addLog('EXIST', '$p\n${sz}B | $pm | $ow | $se\n→ $prev', CyberColors.cyan, path: p);
+      }
+      _watchTimer?.cancel();
+      _watchTimer = Timer.periodic(const Duration(seconds: 2), (_) => _pollWatchTick());
+    } finally {
+      if (mounted) setState(() => _busyOp = false);
+    }
+  }
+
+  Future<void> _pollWatchTick() async {
+    if (!_watching || _watchPolling || !mounted) return;
+    _watchPolling = true;
+    try {
+      final res = await ClonerBridge.fmWatchPoll();
+      if (!mounted || !_watching) return;
+      final tracked = (res['trackedCount'] as num?)?.toInt() ?? _watchTrackedCount;
+      if (tracked != _watchTrackedCount) {
+        setState(() => _watchTrackedCount = tracked);
+      }
+      final events = ((res['events'] as List<dynamic>?) ?? const []).whereType<Map>();
+      for (final ev in events) {
+        final kind = ev['kind']?.toString() ?? 'MODIFIED';
+        final p = ev['path']?.toString() ?? '';
+        final sz = (ev['size'] as num?)?.toInt() ?? 0;
+        final oldSz = (ev['oldSize'] as num?)?.toInt() ?? 0;
+        final pm = ev['perms']?.toString() ?? '';
+        final ow = ev['owner']?.toString() ?? '';
+        final se = ev['seLinux']?.toString() ?? '';
+        final prev = ev['preview']?.toString() ?? '';
+        final color = kind == 'CREATED'
+            ? CyberColors.emerald
+            : (kind == 'DELETED' ? CyberColors.crimson : (kind == 'PERMS' ? CyberColors.violet : CyberColors.amber));
+        final tag = kind == 'CREATED' ? '+NEW' : (kind == 'DELETED' ? '-DEL' : (kind == 'PERMS' ? '~PRM' : '~MOD'));
+        _addLog(
+          tag,
+          '$p\n${oldSz}B → ${sz}B | $pm | $ow | $se\n→ $prev',
+          color,
+          path: kind == 'DELETED' ? null : p,
+        );
+      }
+    } catch (_) {
+    } finally {
+      _watchPolling = false;
+    }
+  }
+
+  Future<void> _inspectKeysNow() async {
+    if (_busyOp) return;
+    setState(() => _busyOp = true);
+    try {
+      final res = await ClonerBridge.fmInspectKeys(_watchTargetPkg);
+      if (!mounted) return;
+      if (res['ok'] != true) {
+        _snack(res['error']?.toString() ?? 'Inspect failed.', error: true);
+        return;
+      }
+      final hits = ((res['hits'] as List<dynamic>?) ?? const []).whereType<Map>().toList();
+      final total = (res['totalFiles'] as num?)?.toInt() ?? 0;
+      _addLog('SCAN', 'Scanned $total files for $_watchTargetPkg — found ${hits.length} license/key/cache file(s):', CyberColors.cyan);
+      for (final h in hits) {
+        final p = h['path']?.toString() ?? '';
+        final sz = (h['size'] as num?)?.toInt() ?? 0;
+        final pm = h['perms']?.toString() ?? '';
+        final ow = h['owner']?.toString() ?? '';
+        final se = h['seLinux']?.toString() ?? '';
+        final prev = h['preview']?.toString() ?? '';
+        _addLog('KEY', '$p\n${sz}B | $pm | $ow | $se\n→ $prev', CyberColors.amber, path: p);
+      }
+    } finally {
+      if (mounted) setState(() => _busyOp = false);
+    }
+  }
+
+  Future<void> _applyManualKeyFromConsole() async {
+    final key = _manualKeyCtrl.text.trim();
+    if (key.length < 4) {
+      _snack('Paste a valid Delta key first.', error: true);
+      return;
+    }
+    setState(() => _busyOp = true);
+    try {
+      _addLog('KEY', 'Applying manual Delta key (${key.length} chars) to Master & clones...', CyberColors.emerald);
+      final res = await ClonerBridge.fmApplyManualKey(key);
+      if (!mounted) return;
+      final ok = res['ok'] == true;
+      _addLog(ok ? 'DONE' : 'ERR', res['message']?.toString() ?? 'Done', ok ? CyberColors.emerald : CyberColors.crimson);
+      _snack(res['message']?.toString() ?? 'Done', error: !ok);
+      if (_watching) {
+        await _pollWatchTick();
+      }
+      await _loadOverview();
+    } finally {
+      if (mounted) setState(() => _busyOp = false);
+    }
   }
 
   Future<void> _loadOverview({bool initPanes = false}) async {
@@ -1026,7 +1215,7 @@ class _DeltaFileManagerScreenState extends State<DeltaFileManagerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final inPane = _activeTab != 0;
+    final inPane = _activeTab == 1 || _activeTab == 2;
     final pane = _curPane;
     final selecting = inPane && pane.selected.isNotEmpty;
 
@@ -1117,10 +1306,12 @@ class _DeltaFileManagerScreenState extends State<DeltaFileManagerScreen> {
                 child: Row(
                   children: [
                     _tabPill(0, Icons.dashboard_rounded, 'HOME'),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
                     _tabPill(1, Icons.folder_rounded, 'PANE A'),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
                     _tabPill(2, Icons.folder_copy_rounded, 'PANE B'),
+                    const SizedBox(width: 6),
+                    _tabPill(3, Icons.terminal_rounded, _watching ? 'LIVE ●' : 'CONSOLE'),
                   ],
                 ),
               ),
@@ -1159,12 +1350,263 @@ class _DeltaFileManagerScreenState extends State<DeltaFileManagerScreen> {
                     ],
                   ),
                 ),
-              Expanded(child: _activeTab == 0 ? _buildHomeBody() : _buildPaneBody(pane)),
+              Expanded(
+                child: _activeTab == 0
+                    ? _buildHomeBody()
+                    : (_activeTab == 3 ? _buildConsoleBody() : _buildPaneBody(pane)),
+              ),
               if (selecting) _buildMultiSelectBar(pane),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildConsoleBody() {
+    final clones = ((_overview['clones'] as List<dynamic>?) ?? const [])
+        .whereType<Map>()
+        .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+        .toList();
+
+    final targetItems = <DropdownMenuItem<String>>[
+      const DropdownMenuItem(value: 'ALL', child: Text('ALL CLONES + /sdcard/Delta', style: TextStyle(fontSize: 12.5))),
+      ...clones.map((c) {
+        final pkg = c['pkg']?.toString() ?? '';
+        final label = c['label']?.toString() ?? pkg;
+        final isLive = c['isLive'] == true;
+        return DropdownMenuItem(
+          value: pkg,
+          child: Text(
+            '${isLive ? "[LIVE]" : "[FLOAT]"} $label ($pkg)',
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 12),
+          ),
+        );
+      }),
+    ];
+    final validValues = targetItems.map((e) => e.value).toSet();
+    final safeTarget = validValues.contains(_watchTargetPkg) ? _watchTargetPkg : 'ALL';
+
+    return Column(
+      children: [
+        // Controls panel
+        Container(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          color: CyberColors.surface.withValues(alpha: 0.92),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Text('TARGET:', style: TextStyle(color: CyberColors.textSecondary, fontWeight: FontWeight.w900, fontSize: 11)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: CyberColors.bg,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: CyberColors.border),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          value: safeTarget,
+                          isExpanded: true,
+                          dropdownColor: CyberColors.surface,
+                          style: const TextStyle(color: CyberColors.textPrimary, fontWeight: FontWeight.w700),
+                          items: targetItems,
+                          onChanged: _watching
+                              ? null
+                              : (v) {
+                                  if (v != null) setState(() => _watchTargetPkg = v);
+                                },
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              // Manual Delta Key input
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _manualKeyCtrl,
+                      style: const TextStyle(color: CyberColors.textPrimary, fontSize: 12.5, fontFamily: 'monospace'),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        filled: true,
+                        fillColor: CyberColors.bg,
+                        hintText: 'Paste Delta key manually here...',
+                        hintStyle: const TextStyle(color: CyberColors.textMuted, fontSize: 12),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: CyberColors.border)),
+                        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: CyberColors.border)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    onPressed: _busyOp ? null : _applyManualKeyFromConsole,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: CyberColors.amber,
+                      foregroundColor: CyberColors.bg,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    child: const Text('PUT KEY', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 11.5)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: _busyOp ? null : _toggleWatch,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: _watching ? CyberColors.crimson : CyberColors.emerald,
+                        foregroundColor: _watching ? Colors.white : CyberColors.bg,
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      icon: Icon(_watching ? Icons.stop_rounded : Icons.radar_rounded, size: 18),
+                      label: Text(
+                        _watching ? 'STOP WATCH ($_watchTrackedCount)' : 'START LIVE WATCHER',
+                        style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 11.5),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: _busyOp ? null : _inspectKeysNow,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: CyberColors.cyan,
+                      side: const BorderSide(color: CyberColors.cyan),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    icon: const Icon(Icons.troubleshoot_rounded, size: 17),
+                    label: const Text('INSPECT', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 11.5)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _watching
+                          ? 'LIVE: Polling /data/data & Android/data every 2s...'
+                          : 'Start Watcher, then enter key in Delta to trace writes.',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: _watching ? CyberColors.emerald : CyberColors.textMuted,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (_consoleLogs.isNotEmpty) ...[
+                    InkWell(
+                      onTap: () {
+                        final text = _consoleLogs.reversed.map((e) => '[${e.time}] [${e.tag}] ${e.message}').join('\n\n');
+                        Clipboard.setData(ClipboardData(text: text));
+                        _snack('Copied ${_consoleLogs.length} log entries!');
+                      },
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        child: Text('COPY LOG', style: TextStyle(color: CyberColors.cyan, fontWeight: FontWeight.w900, fontSize: 10.5)),
+                      ),
+                    ),
+                    InkWell(
+                      onTap: () => setState(() => _consoleLogs.clear()),
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        child: Text('CLEAR', style: TextStyle(color: CyberColors.crimson, fontWeight: FontWeight.w900, fontSize: 10.5)),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+        const Divider(color: CyberColors.border, height: 1),
+        Expanded(
+          child: Container(
+            color: CyberColors.bg.withValues(alpha: 0.92),
+            child: _consoleLogs.isEmpty
+                ? const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Text(
+                        'CONSOLE READY\n\n'
+                        '1. Pick your clone (e.g. #1 com.roblox.live01)\n'
+                        '2. Tap START LIVE WATCHER\n'
+                        '3. Enter your key manually inside Delta & press Continue\n'
+                        '4. Watch every file Delta creates/modifies in real time!\n'
+                        '   (Tap any logged file to inspect it, or tap COPY LOG)',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: CyberColors.textMuted, fontSize: 12, fontFamily: 'monospace', height: 1.5),
+                      ),
+                    ),
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
+                    itemCount: _consoleLogs.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 6),
+                    itemBuilder: (_, i) {
+                      final entry = _consoleLogs[i];
+                      return InkWell(
+                        onTap: entry.path == null ? null : () => _openCodeEditor(entry.path!),
+                        borderRadius: BorderRadius.circular(10),
+                        child: Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: CyberColors.surface.withValues(alpha: 0.9),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: entry.color.withValues(alpha: 0.45)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: entry.color.withValues(alpha: 0.16),
+                                      borderRadius: BorderRadius.circular(5),
+                                    ),
+                                    child: Text(
+                                      entry.tag,
+                                      style: TextStyle(color: entry.color, fontWeight: FontWeight.w900, fontSize: 10, fontFamily: 'monospace'),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(entry.time, style: const TextStyle(color: CyberColors.textMuted, fontSize: 10, fontFamily: 'monospace')),
+                                  const Spacer(),
+                                  if (entry.path != null)
+                                    const Text('TAP TO OPEN', style: TextStyle(color: CyberColors.cyan, fontSize: 9.5, fontWeight: FontWeight.w800)),
+                                ],
+                              ),
+                              const SizedBox(height: 5),
+                              SelectableText(
+                                entry.message,
+                                style: const TextStyle(color: CyberColors.textPrimary, fontSize: 11, fontFamily: 'monospace', height: 1.35),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -1188,9 +1630,16 @@ class _DeltaFileManagerScreenState extends State<DeltaFileManagerScreen> {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(icon, color: active ? CyberColors.cyan : CyberColors.textMuted, size: 15),
-              const SizedBox(width: 5),
-              Text(label, style: TextStyle(color: active ? CyberColors.cyan : CyberColors.textSecondary, fontWeight: FontWeight.w900, fontSize: 11.5)),
+              Icon(icon, color: active ? CyberColors.cyan : CyberColors.textMuted, size: 14),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: active ? CyberColors.cyan : CyberColors.textSecondary, fontWeight: FontWeight.w900, fontSize: 10.5),
+                ),
+              ),
             ],
           ),
         ),

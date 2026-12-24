@@ -743,6 +743,40 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+            "fmWatchStart" -> {
+                val pkg = call.argument<String>("pkg").orEmpty()
+                ioExec.execute {
+                    val res = DeltaFileManager.watchStart(this, pkg)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "fmWatchPoll" -> ioExec.execute {
+                val res = DeltaFileManager.watchPoll(this)
+                mainHandler.post { result.success(res) }
+            }
+
+            "fmWatchStop" -> ioExec.execute {
+                val res = DeltaFileManager.watchStop()
+                mainHandler.post { result.success(res) }
+            }
+
+            "fmInspectKeys" -> {
+                val pkg = call.argument<String>("pkg").orEmpty()
+                ioExec.execute {
+                    val res = DeltaFileManager.inspectCloneKeys(this, pkg)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "fmApplyManualKey" -> {
+                val key = call.argument<String>("key").orEmpty()
+                ioExec.execute {
+                    val res = DeltaFileManager.applyManualKeyToClone(this, key)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
             "fmSyncAllNow" -> ioExec.execute {
                 val res = DeltaFileManager.syncAllNow(this)
                 mainHandler.post { result.success(res) }

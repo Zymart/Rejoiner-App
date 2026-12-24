@@ -504,6 +504,36 @@ class ClonerBridge {
     return res.map((k, v) => MapEntry(k.toString(), v));
   }
 
+  static Future<Map<String, dynamic>> fmWatchStart(String pkg) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmWatchStart', {'pkg': pkg});
+    if (res == null) return const {'ok': false, 'error': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> fmWatchPoll() async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmWatchPoll');
+    if (res == null) return const {'ok': false, 'active': false, 'events': []};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> fmWatchStop() async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmWatchStop');
+    if (res == null) return const {'ok': true, 'active': false};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> fmInspectKeys(String pkg) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmInspectKeys', {'pkg': pkg});
+    if (res == null) return const {'ok': false, 'error': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  static Future<Map<String, dynamic>> fmApplyManualKey(String key) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmApplyManualKey', {'key': key});
+    if (res == null) return const {'ok': false, 'message': 'No response'};
+    return res.map((k, v) => MapEntry(k.toString(), v));
+  }
+
   static Future<Map<String, dynamic>> fmSyncAllNow() async {
     final res = await _method.invokeMethod<Map<dynamic, dynamic>>('fmSyncAllNow');
     if (res == null) return const {'ok': false, 'message': 'No response'};
