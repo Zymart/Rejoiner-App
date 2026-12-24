@@ -29,7 +29,7 @@ class LiveFeed {
       ready: data['ready'] == true,
       blocked: data['blocked'] == true || data['needsUpdate'] == true,
       needsUpdate: data['needsUpdate'] == true,
-      isEco: data['isEco'] == true || (w <= 360 && h <= 240),
+      isEco: data['isEco'] == true || (w * h <= 90000),
       message: data['message']?.toString() ?? '',
     );
   }

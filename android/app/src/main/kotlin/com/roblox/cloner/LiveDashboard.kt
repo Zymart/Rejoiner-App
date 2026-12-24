@@ -189,7 +189,7 @@ object LiveDashboard {
                         val h = (call.argument<Number>("height"))?.toInt() ?: 0
                         val dpi = (call.argument<Number>("dpi"))?.toInt() ?: PORT_DPI
                         if (enabled() && pkg.isNotBlank() && w >= 320 && h >= 320) {
-                            sessions[pkg]?.resizeDisplay(w, h, dpi)
+                            sessions[pkg]?.resizeDisplay(w, h, dpi, manual = true)
                         }
                         result.success(null)
                     }
@@ -211,12 +211,28 @@ object LiveDashboard {
                         val nextFocus = if (enabled() && pkg.isNotBlank()) pkg else null
                         val prevFocus = focusedPkg
                         focusedPkg = nextFocus
-                        if (ecoMode && enabled()) {
-                            if (prevFocus != null && prevFocus != nextFocus) {
-                                sessions[prevFocus]?.enterEco()
-                            }
+                        if (enabled()) {
+                            // Pause SurfaceFlinger composition on all hidden background clones while one game is expanded,
+                            // giving 100% of GPU bandwidth to the active game without disconnecting background clones!
                             if (nextFocus != null) {
-                                sessions[nextFocus]?.exitEco()
+                                sessions.forEach { (p, s) ->
+                                    if (s.rootMode) {
+                                        if (p == nextFocus) RootDisplayClient.resumeSurface(p)
+                                        else RootDisplayClient.pauseSurface(p)
+                                    }
+                                }
+                            } else {
+                                sessions.forEach { (p, s) ->
+                                    if (s.rootMode) RootDisplayClient.resumeSurface(p)
+                                }
+                            }
+                            if (ecoMode) {
+                                if (prevFocus != null && prevFocus != nextFocus) {
+                                    sessions[prevFocus]?.enterEco()
+                                }
+                                if (nextFocus != null) {
+                                    sessions[nextFocus]?.exitEco()
+                                }
                             }
                         }
                         result.success(null)
@@ -688,13 +704,14 @@ object LiveDashboard {
             fallback(pkg, uri, "Preview unavailable.")
             return
         }
-        val isGameJoin = uri.isNotBlank()
-        val fullW = if (isGameJoin) LAND_WIDTH else PORT_WIDTH
-        val fullH = if (isGameJoin) LAND_HEIGHT else PORT_HEIGHT
-        val fullDpi = if (isGameJoin) LAND_DPI else PORT_DPI
+        // Always start in Portrait so Login, 2FA, and Home screens NEVER get stuck in Landscape.
+        // RootDisplayDaemon auto-switches to Landscape only when Roblox actually enters a 3D game!
+        val fullW = PORT_WIDTH
+        val fullH = PORT_HEIGHT
+        val fullDpi = PORT_DPI
         val startInEco = ecoMode && focusedPkg != pkg
-        val initW = if (startInEco) ECO_WIDTH else fullW
-        val initH = if (startInEco) ECO_HEIGHT else fullH
+        val initW = if (startInEco) ECO_HEIGHT else fullW
+        val initH = if (startInEco) ECO_WIDTH else fullH
         val initDpi = if (startInEco) ECO_DPI else fullDpi
         val session = Session(
             pkg, uid, texture, uri,
@@ -850,12 +867,14 @@ object LiveDashboard {
                     val mutePrefix = if (muted.contains(pkg)) {
                         "appops set '$safePkg' PLAY_AUDIO ignore >/dev/null 2>&1; "
                     } else ""
+                    // Never call `wm size WxH` on VirtualDisplay (breaks InputDispatcher touch mapping on resize!).
+                    // Reset any stale size override and let Roblox's true Portrait/Landscape activity orientation drive rotation.
                     val wmPrefix = mutePrefix +
-                        "wm size ${width}x${height} -d $displayId >/dev/null 2>&1 || true; " +
+                        "wm size reset -d $displayId >/dev/null 2>&1 || true; " +
                         "wm density $dpi -d $displayId >/dev/null 2>&1 || true; " +
-                        "wm set-ignore-orientation-request -d $displayId true >/dev/null 2>&1 || true; " +
-                        "wm fixed-to-user-rotation -d $displayId enabled >/dev/null 2>&1 || true; " +
-                        "sleep 0.08; "
+                        "wm set-ignore-orientation-request -d $displayId false >/dev/null 2>&1 || true; " +
+                        "wm fixed-to-user-rotation -d $displayId disabled >/dev/null 2>&1 || true; " +
+                        "sleep 0.05; "
                     var out = RobloxInspector.execRoot(wmPrefix + cmd, timeoutSec = 15L)
                     // After a ReLife reinstall/update, the old VirtualDisplay was destroyed so Android may print
                     // "Warning: Activity not started..." leaving the new VirtualDisplay solid black.
@@ -894,7 +913,9 @@ object LiveDashboard {
             savedHeight = height
             savedDpi = dpi
             isEco = true
-            resizeDisplay(ECO_WIDTH, ECO_HEIGHT, ECO_DPI, keepEcoFlag = true)
+            val ecoW = if (savedWidth >= savedHeight) ECO_WIDTH else ECO_HEIGHT
+            val ecoH = if (savedWidth >= savedHeight) ECO_HEIGHT else ECO_WIDTH
+            resizeDisplay(ecoW, ecoH, ECO_DPI, keepEcoFlag = true)
         }
 
         fun exitEco() {
@@ -906,13 +927,13 @@ object LiveDashboard {
             resizeDisplay(targetW, targetH, targetDpi, keepEcoFlag = true)
         }
 
-        fun resizeDisplay(w: Int, h: Int, newDpi: Int, keepEcoFlag: Boolean = false) {
+        fun resizeDisplay(w: Int, h: Int, newDpi: Int, keepEcoFlag: Boolean = false, manual: Boolean = false) {
             if (!rootMode || released || sessions[pkg] !== this) return
             width = w
             height = h
             dpi = newDpi
             if (!keepEcoFlag) {
-                isEco = (w <= 360 && h <= 240)
+                isEco = (w.toLong() * h.toLong() <= 90000L)
                 if (!isEco) {
                     savedWidth = w
                     savedHeight = h
@@ -923,13 +944,12 @@ object LiveDashboard {
                 texture.setSize(w, h)
                 texture.surface
             }.getOrNull()
-            RootDisplayClient.resize(pkg, w, h, newDpi, freshSurface)
+            RootDisplayClient.resize(pkg, w, h, newDpi, freshSurface, manual = manual)
             val dId = RootDisplayClient.displayIds[pkg]
             if (dId != null && dId > 0) {
                 worker.execute {
                     RobloxInspector.execRoot(
-                        "wm size ${w}x${h} -d $dId >/dev/null 2>&1 || true; " +
-                            "wm density $newDpi -d $dId >/dev/null 2>&1 || true",
+                        "wm density $newDpi -d $dId >/dev/null 2>&1 || true",
                         timeoutSec = 4L
                     )
                 }
@@ -1005,9 +1025,6 @@ object LiveDashboard {
             uri = link
             shouldLaunch = launch
             if (rootMode) {
-                if (link.isNotBlank() && width < height) {
-                    resizeDisplay(LAND_WIDTH, LAND_HEIGHT, LAND_DPI)
-                }
                 startRoot(launch)
                 return
             }

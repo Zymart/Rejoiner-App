@@ -1130,6 +1130,8 @@ object RejoinerEngine {
     }
 
     private fun detectVirtualDisplayBlankKind(ctx: Context, pkg: String): String? {
+        // Never interrupt the clone currently focused/played by the user with an ImageReader surface swap.
+        if (LiveDashboard.focusedPkg == pkg) return null
         val bmp = RootDisplayClient.captureSnapshot(ctx, pkg) ?: return null
         return try {
             val w = bmp.width

@@ -46,6 +46,8 @@ public final class RootDisplayDaemon {
     static final int CMD_TEXT = 7;
     static final int CMD_KEY = 8;
     static final int CMD_SNAPSHOT = 9;
+    static final int CMD_PAUSE_SURFACE = 10;
+    static final int CMD_RESUME_SURFACE = 11;
 
     static final int EV_READY = 10;
     static final int EV_ERROR = 11;
@@ -66,7 +68,9 @@ public final class RootDisplayDaemon {
         final int displayId;
         int width;
         int height;
-        boolean autoLandscapeRequested = false;
+        int rotStreak = 0;
+        long manualResizeUntilMs = 0L;
+        boolean surfacePaused = false;
         boolean capturing = false;
         Surface surface;
         Messenger replyTo;
@@ -150,20 +154,39 @@ public final class RootDisplayDaemon {
 
     private void checkRotations() {
         try {
+            long nowMs = SystemClock.uptimeMillis();
             for (Entry e : entries.values()) {
                 if (e.vd == null) continue;
+                // Skip Eco / Ultra-AFK displays (320x180 or 180x320).
+                if ((long) e.width * e.height <= 90000L) {
+                    e.rotStreak = 0;
+                    continue;
+                }
+                if (nowMs < e.manualResizeUntilMs) {
+                    e.rotStreak = 0;
+                    continue;
+                }
                 Display d = e.vd.getDisplay();
                 if (d == null) continue;
                 int rot = d.getRotation();
-                // Skip auto-landscape while in Eco / Ultra-AFK Mode (320x180).
-                if (e.width <= 360 && e.height <= 240) continue;
-                // If a portrait VirtualDisplay gets rotated 90/270 by Roblox entering a landscape game,
-                // ask ReLife to resize its Flutter SurfaceProducer first and send back the fresh 1066x600 Surface!
-                if (e.width < e.height && !e.autoLandscapeRequested &&
-                        (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270)) {
-                    e.autoLandscapeRequested = true;
-                    System.err.println(TAG + " requesting upright landscape resize for " + e.pkg);
+                boolean rotatedSideways = (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270);
+                if (!rotatedSideways) {
+                    e.rotStreak = 0;
+                    continue;
+                }
+                e.rotStreak++;
+                // Require 2 consecutive ticks (~1.4s) so splash transitions never flicker.
+                if (e.rotStreak < 2) continue;
+                e.rotStreak = 0;
+                e.manualResizeUntilMs = nowMs + 2500L;
+                if (e.width < e.height) {
+                    // Portrait display rotated sideways -> Roblox entered a Landscape 3D game!
+                    System.err.println(TAG + " auto-switching to Landscape for " + e.pkg);
                     sendResized(e.replyTo, e.pkg, e.displayId, 854, 480, 160);
+                } else {
+                    // Landscape display rotated sideways -> Roblox returned to Portrait Home / Login / 2FA!
+                    System.err.println(TAG + " auto-switching back to Portrait for " + e.pkg);
+                    sendResized(e.replyTo, e.pkg, e.displayId, 1080, 1920, 320);
                 }
             }
         } catch (Throwable ignored) {
@@ -377,6 +400,12 @@ public final class RootDisplayDaemon {
             case CMD_SNAPSHOT:
                 handleSnapshot(pkg, b, msg.replyTo);
                 break;
+            case CMD_PAUSE_SURFACE:
+                setSurfacePaused(pkg, true);
+                break;
+            case CMD_RESUME_SURFACE:
+                setSurfacePaused(pkg, false);
+                break;
             case CMD_CLOSE:
                 closeDisplay(pkg, b.getBoolean("killApp", true));
                 break;
@@ -394,8 +423,8 @@ public final class RootDisplayDaemon {
     private void openDisplay(String pkg, Bundle b, Messenger reply) {
         if (pkg.isEmpty()) return;
         Surface surface = b.getParcelable("surface");
-        int width = Math.max(240, b.getInt("width", 640));
-        int height = Math.max(180, b.getInt("height", 360));
+        int width = Math.max(160, b.getInt("width", 640));
+        int height = Math.max(160, b.getInt("height", 360));
         int dpi = Math.max(80, Math.min(480, b.getInt("dpi", 160)));
         String comp = b.getString("component", "");
         String uri = b.getString("uri", "");
@@ -654,13 +683,29 @@ public final class RootDisplayDaemon {
         }
     }
 
+    private void setSurfacePaused(String pkg, boolean paused) {
+        Entry e = entries.get(pkg);
+        if (e == null || e.vd == null) return;
+        e.surfacePaused = paused;
+        if (e.capturing) return;
+        try {
+            if (paused) {
+                e.vd.setSurface(null);
+            } else if (e.surface != null && e.surface.isValid()) {
+                e.vd.setSurface(e.surface);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     @SuppressWarnings("deprecation")
     private void resizeDisplay(String pkg, Bundle b) {
         Entry e = entries.get(pkg);
         if (e == null || e.vd == null) return;
-        int w = Math.max(240, b.getInt("width", e.width));
-        int h = Math.max(180, b.getInt("height", e.height));
-        int dpi = Math.max(80, Math.min(480, b.getInt("dpi", 180)));
+        int w = Math.max(160, b.getInt("width", e.width));
+        int h = Math.max(160, b.getInt("height", e.height));
+        int dpi = Math.max(80, Math.min(480, b.getInt("dpi", 160)));
+        boolean manual = b.getBoolean("manual", false);
         Surface newSurface = b.getParcelable("surface");
         try {
             // Detach -> resize -> re-attach fresh Surface so BufferQueue matches new (w, h) with ZERO stretching!
@@ -668,17 +713,20 @@ public final class RootDisplayDaemon {
             e.vd.resize(w, h, dpi);
             e.width = w;
             e.height = h;
-            e.autoLandscapeRequested = (w > h);
+            e.rotStreak = 0;
+            if (manual) {
+                e.manualResizeUntilMs = SystemClock.uptimeMillis() + 8000L;
+            }
             if (newSurface != null && newSurface.isValid()) {
-                e.vd.setSurface(newSurface);
                 if (e.surface != null && e.surface != newSurface) {
                     try { e.surface.release(); } catch (Throwable ignored) {}
                 }
                 e.surface = newSurface;
-            } else if (e.surface != null && e.surface.isValid()) {
+            }
+            if (!e.surfacePaused && e.surface != null && e.surface.isValid()) {
                 e.vd.setSurface(e.surface);
             }
-            System.err.println(TAG + " resized+reattached " + pkg + " -> " + w + "x" + h + "@" + dpi);
+            System.err.println(TAG + " resized+reattached " + pkg + " -> " + w + "x" + h + "@" + dpi + " paused=" + e.surfacePaused);
         } catch (Throwable t) {
             System.err.println(TAG + " resize failed: " + t);
         }
@@ -692,8 +740,23 @@ public final class RootDisplayDaemon {
         float nx = b.getFloat("x", Float.NaN);
         float ny = b.getFloat("y", Float.NaN);
         if (pointer < 0 || !Float.isFinite(nx) || !Float.isFinite(ny)) return;
-        float px = Math.max(0f, Math.min(e.width - 1f, nx * e.width));
-        float py = Math.max(0f, Math.min(e.height - 1f, ny * e.height));
+        // Always map normalized touch against the VirtualDisplay's live logical size so clicks NEVER drift!
+        int touchW = e.width;
+        int touchH = e.height;
+        try {
+            Display d = e.vd != null ? e.vd.getDisplay() : null;
+            if (d != null) {
+                android.graphics.Point sz = new android.graphics.Point();
+                d.getRealSize(sz);
+                if (sz.x > 0 && sz.y > 0) {
+                    touchW = sz.x;
+                    touchH = sz.y;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        float px = Math.max(0f, Math.min(touchW - 1f, nx * touchW));
+        float py = Math.max(0f, Math.min(touchH - 1f, ny * touchH));
 
         if ("cancel".equals(action)) {
             if (!e.pointers.isEmpty()) {
@@ -901,8 +964,8 @@ public final class RootDisplayDaemon {
                 finished[0] = true;
                 e.capturing = false;
                 try {
-                    if (entries.get(pkg) == e && e.vd != null && e.surface != null && e.surface.isValid()) {
-                        e.vd.setSurface(e.surface);
+                    if (entries.get(pkg) == e && e.vd != null) {
+                        e.vd.setSurface((!e.surfacePaused && e.surface != null && e.surface.isValid()) ? e.surface : null);
                     }
                 } catch (Throwable ignored) {}
                 try { reader.close(); } catch (Throwable ignored) {}
@@ -923,8 +986,8 @@ public final class RootDisplayDaemon {
                 handler.removeCallbacks(finishFail);
                 e.capturing = false;
                 try {
-                    if (entries.get(pkg) == e && e.vd != null && e.surface != null && e.surface.isValid()) {
-                        e.vd.setSurface(e.surface);
+                    if (entries.get(pkg) == e && e.vd != null) {
+                        e.vd.setSurface((!e.surfacePaused && e.surface != null && e.surface.isValid()) ? e.surface : null);
                     }
                 } catch (Throwable ignored) {}
                 boolean ok = false;

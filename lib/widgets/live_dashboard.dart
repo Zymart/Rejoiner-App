@@ -567,7 +567,9 @@ class _LiveDashboardState extends State<LiveDashboard> {
       return;
     }
     final feed = widget.feeds[pkg];
-    final wantLandscape = feed != null && feed.width > feed.height;
+    // Never rotate the device while still transitioning out of Eco mode.
+    if (feed == null || feed.isEco) return;
+    final wantLandscape = feed.width > feed.height;
     if (wantLandscape && !_deviceLandscape) {
       _deviceLandscape = true;
       SystemChrome.setPreferredOrientations(const [
@@ -830,31 +832,47 @@ class _LiveDashboardState extends State<LiveDashboard> {
                             if (clone != null && feed != null && widget.onResize != null && feed.width > feed.height)
                               GestureDetector(
                                 onTap: () {
-                                  final isHd = feed.width >= 1000;
-                                  widget.onResize!(
-                                    clone.pkg,
-                                    isHd ? 854 : 1280,
-                                    isHd ? 480 : 720,
-                                    isHd ? 160 : 220,
-                                  );
+                                  // Cycle FAST (640x360) -> SD (854x480) -> HD (1280x720) -> FAST
+                                  if (feed.width >= 1000) {
+                                    widget.onResize!(clone.pkg, 640, 360, 120);
+                                  } else if (feed.width >= 750) {
+                                    widget.onResize!(clone.pkg, 1280, 720, 220);
+                                  } else {
+                                    widget.onResize!(clone.pkg, 854, 480, 160);
+                                  }
                                 },
                                 child: Container(
                                   margin: const EdgeInsets.symmetric(horizontal: 2),
                                   padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                                   decoration: BoxDecoration(
-                                    color: feed.width >= 1000
-                                        ? CyberColors.cyan.withValues(alpha: 0.25)
-                                        : CyberColors.emerald.withValues(alpha: 0.22),
+                                    color: (feed.width >= 1000
+                                            ? CyberColors.cyan
+                                            : feed.width >= 750
+                                                ? CyberColors.emerald
+                                                : CyberColors.violet)
+                                        .withValues(alpha: 0.24),
                                     borderRadius: BorderRadius.circular(5),
                                     border: Border.all(
-                                      color: feed.width >= 1000 ? CyberColors.cyan : CyberColors.emerald,
+                                      color: feed.width >= 1000
+                                          ? CyberColors.cyan
+                                          : feed.width >= 750
+                                              ? CyberColors.emerald
+                                              : CyberColors.violet,
                                       width: 0.9,
                                     ),
                                   ),
                                   child: Text(
-                                    feed.width >= 1000 ? 'HD' : 'SD',
+                                    feed.width >= 1000
+                                        ? 'HD'
+                                        : feed.width >= 750
+                                            ? 'SD'
+                                            : 'FAST',
                                     style: TextStyle(
-                                      color: feed.width >= 1000 ? CyberColors.cyan : CyberColors.emerald,
+                                      color: feed.width >= 1000
+                                          ? CyberColors.cyan
+                                          : feed.width >= 750
+                                              ? CyberColors.emerald
+                                              : CyberColors.violet,
                                       fontSize: 9.5,
                                       fontWeight: FontWeight.w900,
                                       letterSpacing: 0.4,
