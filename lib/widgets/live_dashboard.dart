@@ -1,6 +1,6 @@
 import 'package:flutter/gestures.dart' show PointerEvent;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show DeviceOrientation, SystemChrome;
+import 'package:flutter/services.dart' show Clipboard, DeviceOrientation, MethodChannel, SystemChrome;
 
 import '../models/clone_models.dart';
 import '../models/live_state.dart';
@@ -545,14 +545,13 @@ class LiveDashboard extends StatefulWidget {
 }
 
 class _LiveDashboardState extends State<LiveDashboard> {
-  static const _sentinel = '\u200B';
+  static const _liveChannel = MethodChannel('com.roblox.cloner/live');
   final _portal = OverlayPortalController();
   final _kbFocus = FocusNode();
-  final _kbCtrl = TextEditingController(text: _sentinel);
+  final _kbCtrl = TextEditingController();
   String? _expanded;
   bool _rotated = false;
   bool _kbOpen = false;
-  bool _updatingKb = false;
   bool _deviceLandscape = false;
   bool _topBarCollapsed = false;
   bool _fillScreen = false;
@@ -602,21 +601,18 @@ class _LiveDashboardState extends State<LiveDashboard> {
     super.dispose();
   }
 
-  void _resetKbSentinel() {
-    _updatingKb = true;
-    _kbCtrl.value = const TextEditingValue(
-      text: _sentinel,
-      selection: TextSelection.collapsed(offset: 1),
-    );
-    _updatingKb = false;
+  void _setTypingBarOpen(bool open) {
+    _liveChannel.invokeMethod<void>('typing', {'open': open}).catchError((_) {});
   }
 
   void _toggleSystemKeyboard() {
     if (_kbOpen) {
       _kbFocus.unfocus();
+      _setTypingBarOpen(false);
       setState(() => _kbOpen = false);
     } else {
-      _resetKbSentinel();
+      _kbCtrl.clear();
+      _setTypingBarOpen(true);
       setState(() => _kbOpen = true);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _kbOpen) _kbFocus.requestFocus();
@@ -624,17 +620,33 @@ class _LiveDashboardState extends State<LiveDashboard> {
     }
   }
 
-  void _onKbChanged(String pkg, String value) {
-    if (_updatingKb) return;
-    if (value.isEmpty) {
-      widget.onSendKey?.call(pkg, 67); // KEYCODE_DEL
-    } else {
-      final added = value.replaceAll(_sentinel, '');
-      if (added.isNotEmpty) {
-        widget.onSendText?.call(pkg, added, enter: false);
-      }
+  void _sendTypedText(String pkg, {bool enter = false}) {
+    final text = _kbCtrl.text;
+    _kbCtrl.clear();
+    _kbFocus.unfocus();
+    _setTypingBarOpen(false);
+    setState(() => _kbOpen = false);
+    if (text.isNotEmpty) {
+      // Short 45ms delay lets Display 0 release IME focus before injecting text into VirtualDisplay!
+      Future.delayed(const Duration(milliseconds: 45), () {
+        widget.onSendText?.call(pkg, text, enter: enter);
+      });
+    } else if (enter) {
+      Future.delayed(const Duration(milliseconds: 45), () {
+        widget.onSendKey?.call(pkg, 66); // KEYCODE_ENTER
+      });
     }
-    _resetKbSentinel();
+  }
+
+  Future<void> _pasteToGame(String pkg) async {
+    final data = await Clipboard.getData('text/plain');
+    final clip = data?.text ?? '';
+    if (clip.isEmpty) return;
+    _kbFocus.unfocus();
+    _setTypingBarOpen(false);
+    if (mounted && _kbOpen) setState(() => _kbOpen = false);
+    await Future.delayed(const Duration(milliseconds: 45));
+    widget.onSendText?.call(pkg, clip, enter: false);
   }
 
   void _expand(String pkg) {
@@ -652,6 +664,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
 
   void _collapse() {
     _kbFocus.unfocus();
+    _setTypingBarOpen(false);
     _portal.hide();
     widget.onFocusChanged?.call(null);
     setState(() {
@@ -917,27 +930,67 @@ class _LiveDashboardState extends State<LiveDashboard> {
                         ),
                       ),
               ),
-              if (clone != null && widget.onSendText != null)
+              if (clone != null && widget.onSendText != null && _kbOpen)
                 Positioned(
                   bottom: 0,
                   left: 0,
-                  child: SizedBox(
-                    height: 1,
-                    width: 1,
-                    child: Opacity(
-                      opacity: 0,
-                      child: TextField(
-                        focusNode: _kbFocus,
-                        controller: _kbCtrl,
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        onChanged: (v) => _onKbChanged(clone.pkg, v),
-                        onSubmitted: (_) {
-                          widget.onSendKey?.call(clone.pkg, 66); // KEYCODE_ENTER
-                          _resetKbSentinel();
-                          if (_kbOpen) _kbFocus.requestFocus();
-                        },
-                      ),
+                  right: 0,
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0E121E),
+                      border: Border(top: BorderSide(color: CyberColors.violet.withValues(alpha: 0.45))),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            focusNode: _kbFocus,
+                            controller: _kbCtrl,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            style: const TextStyle(color: Colors.white, fontSize: 13.5),
+                            decoration: InputDecoration(
+                              hintText: 'Type or paste code / text…',
+                              hintStyle: TextStyle(color: Colors.white.withValues(alpha: 0.45), fontSize: 12.5),
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              filled: true,
+                              fillColor: const Color(0xFF171D2E),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                borderSide: BorderSide.none,
+                              ),
+                            ),
+                            onSubmitted: (_) => _sendTypedText(clone.pkg, enter: true),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        IconButton(
+                          tooltip: 'Paste clipboard directly',
+                          constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                          padding: EdgeInsets.zero,
+                          onPressed: () => _pasteToGame(clone.pkg),
+                          icon: const Icon(Icons.content_paste_rounded, size: 18, color: CyberColors.cyan),
+                        ),
+                        IconButton(
+                          tooltip: 'Backspace',
+                          constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                          padding: EdgeInsets.zero,
+                          onPressed: () => widget.onSendKey?.call(clone.pkg, 67),
+                          icon: const Icon(Icons.backspace_outlined, size: 18, color: Colors.white70),
+                        ),
+                        FilledButton(
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            minimumSize: const Size(0, 34),
+                            backgroundColor: CyberColors.emerald,
+                            foregroundColor: const Color(0xFF080A10),
+                          ),
+                          onPressed: () => _sendTypedText(clone.pkg, enter: false),
+                          child: const Text('Send', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12)),
+                        ),
+                      ],
                     ),
                   ),
                 ),

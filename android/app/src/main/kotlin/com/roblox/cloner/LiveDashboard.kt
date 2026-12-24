@@ -69,6 +69,7 @@ object LiveDashboard {
     @Volatile private var generation = 0L
     @Volatile var focusedPkg: String? = null
         private set
+    @Volatile private var typingBarOpen = false
     private var message = ""
     private val cloneCert by lazy { app.assets.open("cloner_cert.der").use { it.readBytes() } }
     private val rootListener = object : RootDisplayClient.Listener {
@@ -235,6 +236,10 @@ object LiveDashboard {
                                 }
                             }
                         }
+                        result.success(null)
+                    }
+                    "typing" -> {
+                        typingBarOpen = call.argument<Boolean>("open") == true
                         result.success(null)
                     }
                     "eco" -> {
@@ -493,6 +498,7 @@ object LiveDashboard {
     }
 
     fun dispatchHardwareKey(event: android.view.KeyEvent): Boolean {
+        if (typingBarOpen) return false
         val pkg = focusedPkg ?: return false
         if (!enabled() || !RootDisplayClient.displayIds.containsKey(pkg)) return false
         val code = event.keyCode

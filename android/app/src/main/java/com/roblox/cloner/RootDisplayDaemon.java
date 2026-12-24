@@ -120,6 +120,8 @@ public final class RootDisplayDaemon {
     private Object inputManager;
     private Method injectMethod;
     private Method setDisplayIdMethod;
+    private Object windowManager;
+    private Method setFocusedDisplayMethod;
 
     public static void main(String[] args) {
         try {
@@ -250,6 +252,35 @@ public final class RootDisplayDaemon {
                 setDisplayIdMethod = MotionEvent.class.getMethod("setDisplayId", int.class);
             } catch (Throwable ignored2) {
             }
+        }
+        // Optional: cache IWindowManager.setFocusedDisplay(int) so typing/clicking immediately focuses the VirtualDisplay.
+        try {
+            Class<?> smClass = Class.forName("android.os.ServiceManager");
+            IBinder wmBinder = (IBinder) smClass.getMethod("getService", String.class).invoke(null, "window");
+            if (wmBinder != null) {
+                Class<?> wmStub = Class.forName("android.view.IWindowManager$Stub");
+                Object wm = wmStub.getMethod("asInterface", IBinder.class).invoke(null, wmBinder);
+                if (wm != null) {
+                    windowManager = wm;
+                    for (Method m : wm.getClass().getMethods()) {
+                        if (("setFocusedDisplay".equals(m.getName()) || "moveDisplayToTop".equals(m.getName()))
+                                && m.getParameterTypes().length == 1
+                                && m.getParameterTypes()[0] == int.class) {
+                            setFocusedDisplayMethod = m;
+                            break;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void focusDisplay(int displayId) {
+        if (windowManager == null || setFocusedDisplayMethod == null || displayId <= 0) return;
+        try {
+            setFocusedDisplayMethod.invoke(windowManager, displayId);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -904,18 +935,31 @@ public final class RootDisplayDaemon {
         // Strictly monotonic eventTime (+1ms floor) so VelocityTracker never sees dt=0 on queued swipes
         long now = Math.max(Math.max(e.downTime, e.lastEventTime + 1), SystemClock.uptimeMillis());
         e.lastEventTime = now;
+        // Use deviceId=0 (real touchscreen spec, matching AOSP Input.java & scrcpy — NOT -1!).
         MotionEvent ev = MotionEvent.obtain(
                 e.downTime, now, action,
-                count, props, coords, 0, 0, 1f, 1f, -1, 0,
+                count, props, coords, 0, 0, 1f, 1f, 0, 0,
                 InputDevice.SOURCE_TOUCHSCREEN, 0
         );
+        // Use WAIT_FOR_RESULT (1) for DOWN/UP so InputDispatcher synchronously confirms delivery
+        // and never drops taps during Display 0 -> Display N focus transitions; keep ASYNC (0) for MOVE.
+        int masked = action & MotionEvent.ACTION_MASK;
+        int mode = (masked == MotionEvent.ACTION_MOVE) ? 0 : 1;
+        if (masked == MotionEvent.ACTION_DOWN) {
+            focusDisplay(e.displayId);
+        }
         try {
             if (setDisplayIdMethod != null) {
                 setDisplayIdMethod.invoke(ev, e.displayId);
             }
-            Object ok = injectMethod.invoke(inputManager, ev, 0 /* INJECT_INPUT_EVENT_MODE_ASYNC */);
+            Object ok = injectMethod.invoke(inputManager, ev, mode);
             if (Boolean.FALSE.equals(ok)) {
-                System.err.println(TAG + " injectInputEvent returned false for display=" + e.displayId);
+                System.err.println(TAG + " injectInputEvent returned false for display=" + e.displayId + " action=" + masked);
+                // Immediate 1-shot retry on ACTION_DOWN/UP in case Display 0 focus handoff raced.
+                if (masked == MotionEvent.ACTION_DOWN || masked == MotionEvent.ACTION_UP) {
+                    focusDisplay(e.displayId);
+                    injectMethod.invoke(inputManager, ev, 0);
+                }
             }
         } catch (Throwable t) {
             Throwable c = t.getCause() != null ? t.getCause() : t;
@@ -925,37 +969,68 @@ public final class RootDisplayDaemon {
         }
     }
 
+    private void runShellInput(final String args) {
+        new Thread(() -> {
+            try {
+                Runtime.getRuntime().exec(new String[]{"sh", "-c", "input " + args + " >/dev/null 2>&1"});
+            } catch (Throwable ignored) {}
+        }).start();
+    }
+
     private void handleText(String pkg, Bundle b) {
         Entry e = entries.get(pkg);
-        if (e == null || inputManager == null || injectMethod == null) return;
+        if (e == null) return;
         String text = b.getString("text", "");
         boolean enter = b.getBoolean("enter", false);
+        focusDisplay(e.displayId);
         if (!text.isEmpty()) {
-            try {
-                android.view.KeyCharacterMap kcm = android.view.KeyCharacterMap.load(
-                        android.view.KeyCharacterMap.VIRTUAL_KEYBOARD);
-                android.view.KeyEvent[] events = kcm.getEvents(text.toCharArray());
-                if (events != null) {
-                    for (android.view.KeyEvent kev : events) {
-                        injectKeyEvent(e.displayId, kev);
+            boolean allInjected = false;
+            if (inputManager != null && injectMethod != null) {
+                try {
+                    android.view.KeyCharacterMap kcm = android.view.KeyCharacterMap.load(
+                            android.view.KeyCharacterMap.VIRTUAL_KEYBOARD);
+                    android.view.KeyEvent[] events = kcm.getEvents(text.toCharArray());
+                    if (events != null && events.length > 0) {
+                        allInjected = true;
+                        for (android.view.KeyEvent kev : events) {
+                            if (!injectKeyEvent(e.displayId, kev)) {
+                                allInjected = false;
+                                break;
+                            }
+                        }
                     }
+                } catch (Throwable t) {
+                    System.err.println(TAG + " handleText failed: " + t);
+                    allInjected = false;
                 }
-            } catch (Throwable t) {
-                System.err.println(TAG + " handleText failed: " + t);
+            }
+            // Fallback to Android's native `input -d <id> text` if IInputManager rejected or couldn't map characters.
+            if (!allInjected) {
+                String safe = text.replace("'", "'\\''").replace(" ", "%s");
+                runShellInput("-d " + e.displayId + " text '" + safe + "'");
             }
         }
         if (enter) {
-            injectKeyPair(e.displayId, android.view.KeyEvent.KEYCODE_ENTER, 0);
+            if (!injectKeyPair(e.displayId, android.view.KeyEvent.KEYCODE_ENTER, 0)) {
+                runShellInput("-d " + e.displayId + " keyevent 66");
+            }
         }
     }
 
     private void handleKey(String pkg, Bundle b) {
         Entry e = entries.get(pkg);
-        if (e == null || inputManager == null || injectMethod == null) return;
+        if (e == null) return;
         int keyCode = b.getInt("keyCode", 0);
         int meta = b.getInt("metaState", 0);
         int action = b.getInt("action", -1);
         if (keyCode <= 0) return;
+        focusDisplay(e.displayId);
+        if (inputManager == null || injectMethod == null) {
+            if (action != android.view.KeyEvent.ACTION_UP) {
+                runShellInput("-d " + e.displayId + " keyevent " + keyCode);
+            }
+            return;
+        }
         if (action == android.view.KeyEvent.ACTION_DOWN || action == android.view.KeyEvent.ACTION_UP) {
             long now = SystemClock.uptimeMillis();
             android.view.KeyEvent kev = new android.view.KeyEvent(
@@ -964,31 +1039,36 @@ public final class RootDisplayDaemon {
                     InputDevice.SOURCE_KEYBOARD);
             injectKeyEvent(e.displayId, kev);
         } else {
-            injectKeyPair(e.displayId, keyCode, meta);
+            if (!injectKeyPair(e.displayId, keyCode, meta)) {
+                runShellInput("-d " + e.displayId + " keyevent " + keyCode);
+            }
         }
     }
 
-    private void injectKeyPair(int displayId, int keyCode, int meta) {
+    private boolean injectKeyPair(int displayId, int keyCode, int meta) {
         long now = SystemClock.uptimeMillis();
-        injectKeyEvent(displayId, new android.view.KeyEvent(
+        boolean dOk = injectKeyEvent(displayId, new android.view.KeyEvent(
                 now, now, android.view.KeyEvent.ACTION_DOWN, keyCode, 0, meta,
                 android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0,
                 InputDevice.SOURCE_KEYBOARD));
-        injectKeyEvent(displayId, new android.view.KeyEvent(
-                now, SystemClock.uptimeMillis(), android.view.KeyEvent.ACTION_UP, keyCode, 0, meta,
+        boolean uOk = injectKeyEvent(displayId, new android.view.KeyEvent(
+                now, Math.max(now + 1, SystemClock.uptimeMillis()), android.view.KeyEvent.ACTION_UP, keyCode, 0, meta,
                 android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0,
                 InputDevice.SOURCE_KEYBOARD));
+        return dOk && uOk;
     }
 
-    private void injectKeyEvent(int displayId, android.view.KeyEvent kev) {
+    private boolean injectKeyEvent(int displayId, android.view.KeyEvent kev) {
         try {
             if (setDisplayIdMethod != null) {
                 setDisplayIdMethod.invoke(kev, displayId);
             }
-            injectMethod.invoke(inputManager, kev, 0 /* INJECT_INPUT_EVENT_MODE_ASYNC */);
+            Object ok = injectMethod.invoke(inputManager, kev, 1 /* INJECT_INPUT_EVENT_MODE_WAIT_FOR_RESULT */);
+            return !Boolean.FALSE.equals(ok);
         } catch (Throwable t) {
             Throwable c = t.getCause() != null ? t.getCause() : t;
             System.err.println(TAG + " injectKeyEvent failed: " + c.getClass().getSimpleName() + ": " + c.getMessage());
+            return false;
         }
     }
 
