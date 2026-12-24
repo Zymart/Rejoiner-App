@@ -113,8 +113,11 @@ class _ConfigureTabState extends State<ConfigureTab> {
 
   String _setupSummaryText() {
     final prof = widget.liveModeActive ? _cfg.effectiveLiveProfile() : _cfg.normalProfile();
+    final standardCount = widget.clones.where((c) => !c.isHeadless).length;
     final modeClones = widget.showModeTabs
-        ? widget.clones.where((c) => widget.liveModeActive ? c.isHeadless : !c.isHeadless).length
+        ? (widget.liveModeActive
+            ? (standardCount > 0 ? standardCount : widget.clones.where((c) => c.isHeadless).length)
+            : standardCount)
         : widget.clones.length;
     final prefix = widget.showModeTabs ? (widget.liveModeActive ? 'Live: ' : 'Normal: ') : '';
     final gamePart = prof.gameMode == 'different'

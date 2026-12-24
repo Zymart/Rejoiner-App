@@ -144,12 +144,11 @@ object DeltaCloneStorage {
 
             // Reload under the same lock so an older monitor tick cannot undo a more recent save.
             val cfg = RejoinerEngine.loadConfig(ctx)
-            val normalProf = cfg.activeProfile(liveMode = false)
             val liveProf = cfg.activeProfile(liveMode = true)
-            val activeProf = cfg.activeProfile(LiveDashboard.enabled())
+            val activeProf = cfg.activeProfile(LiveDashboard.enabled() || LiveDashboard.isPersistedEnabled(ctx))
             fun scriptFor(clone: Map<String, Any?>, pkg: String): RejoinerEngine.CloneScript {
-                val isLive = clone["isHeadless"] == true || pkg.startsWith("com.roblox.live")
-                val prof = if (isLive) liveProf else normalProf
+                val isLivePkg = clone["isHeadless"] == true || pkg.startsWith("com.roblox.live")
+                val prof = if (isLivePkg) liveProf else activeProf
                 return if (prof.scriptMode == "different") prof.perCloneScripts[pkg] ?: prof.sharedScripts else prof.sharedScripts
             }
             val rawClones = (installed ?: RobloxInspector.listInstalledClones(ctx)).toMutableList()

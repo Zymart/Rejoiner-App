@@ -27,14 +27,14 @@ object LiveDashboard {
     private const val LIVE_VERSION = 2
     private const val SERVICE = "com.robloxcloner.runtime.LiveSessionService"
     private const val PERMISSION = "com.roblox.cloner.permission.LIVE_SESSION"
-    // Portrait: 600x1066 @ 200dpi (480x853dp normal phone scale, 31% lighter GPU load for smooth Seaphone streaming!)
-    // Landscape: 1066x600 @ 133dpi (720dp tablet landscape, 31% lighter GPU load!)
-    private const val LAND_WIDTH = 1066
-    private const val LAND_HEIGHT = 600
-    private const val LAND_DPI = 133
-    private const val PORT_WIDTH = 600
-    private const val PORT_HEIGHT = 1066
-    private const val PORT_DPI = 200
+    // Portrait: 720x1280 @ 213dpi (standard TVDPI -> 540x960dp crisp zoomed-out phone scale!)
+    // Landscape: 1280x720 @ 160dpi (standard MDPI -> 1280x720dp full tablet landscape, never zoomed in!)
+    private const val LAND_WIDTH = 1280
+    private const val LAND_HEIGHT = 720
+    private const val LAND_DPI = 160
+    private const val PORT_WIDTH = 720
+    private const val PORT_HEIGHT = 1280
+    private const val PORT_DPI = 213
     private const val START = 1
     private const val TOUCH = 2
     private const val END = 3
@@ -79,8 +79,14 @@ object LiveDashboard {
     }
 
     fun isPersistedEnabled(ctx: Context): Boolean = runCatching {
-        ctx.applicationContext.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE)
-            .getBoolean(KEY_LIVE_ENABLED, false)
+        val prefs = ctx.applicationContext.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE)
+        if (prefs.contains(KEY_LIVE_ENABLED)) {
+            prefs.getBoolean(KEY_LIVE_ENABLED, false)
+        } else {
+            val fromVault = LicenseManager.readVaultValue("liveEnabled") == "true"
+            if (fromVault) prefs.edit().putBoolean(KEY_LIVE_ENABLED, true).apply()
+            fromVault
+        }
     }.getOrDefault(false)
 
     fun ensureInitializedForService(ctx: Context) {
@@ -231,6 +237,7 @@ object LiveDashboard {
         message = ""
         selected = true
         app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE).edit().putBoolean(KEY_LIVE_ENABLED, true).apply()
+        LicenseManager.writeVaultField("liveEnabled", "true")
         RejoinerEngine.liveModeChanged(app, true)
         worker.execute { ensureCleanLiveDisplaySettings() }
         scan(version, moveRunning = true)
@@ -240,8 +247,8 @@ object LiveDashboard {
 
     /**
      * MUST run BEFORE creating any VirtualDisplay!
-     * Resets Floating Mode's 720dp tablet density and disables Android Desktop Mode / Freeform
-     * so secondary VirtualDisplays NEVER spawn the grey `[□] [X]` freeform bar or Desktop Launcher.
+     * Disables Android Desktop Mode / Freeform on secondary displays (and resets display 0 ONLY
+     * if stuck in Floating Mode's 720dp tablet override — never resetting VirtualDisplay DPI!).
      */
     private fun ensureCleanLiveDisplaySettings() {
         if (cleanedLiveSettings || !RobloxInspector.isRootAvailable()) return
@@ -249,8 +256,7 @@ object LiveDashboard {
         RobloxInspector.execRoot(
             "settings put global force_desktop_mode_on_external_displays 0 >/dev/null 2>&1; " +
                 "settings put global enable_freeform_support 0 >/dev/null 2>&1; " +
-                "wm density reset >/dev/null 2>&1; " +
-                "cmd window density reset >/dev/null 2>&1; " +
+                "wm density reset -d 0 >/dev/null 2>&1 || true; " +
                 "settings delete secure display_density_forced >/dev/null 2>&1; " +
                 "settings delete global display_density_forced >/dev/null 2>&1",
             timeoutSec = 6L
@@ -272,12 +278,8 @@ object LiveDashboard {
                 return Support(reason = "Outside your clone limit.")
             if (!pm.hasSigningCertificate(pkg, cloneCert, PackageManager.CERT_INPUT_RAW_X509))
                 return Support(reason = "Different clone signature. Use floating windows.")
-            val isHeadless = meta.getBoolean("com.robloxcloner.headless", false) || pkg.startsWith("com.roblox.live")
-            if (!isHeadless) {
-                return Support(reason = "Floating clone. Clone a Live In-App (Hidden) app instead.")
-            }
             if (RobloxInspector.isRootAvailable()) Support(uid = info.uid)
-            else Support(reason = "Grant root (su) for Live In-App clones.")
+            else Support(reason = "Grant root (su) for Live Dashboard clones.")
         }.getOrElse { Support(reason = "Could not verify this clone.") }
     }
 
@@ -297,12 +299,15 @@ object LiveDashboard {
         publish()
         worker.execute {
             val rows = runCatching {
-                RobloxInspector.listInstalledClonesWithLiveTelemetry(app, forceMemRefresh = moveRunning)
-                    .filter { row -> row["isHeadless"] == true || row["pkg"].toString().startsWith("com.roblox.live") }
-                    .associate { row ->
-                        val pkg = row["pkg"].toString()
-                        pkg to (support(app, pkg) to (row["isRunning"] == true))
-                    }
+                val all = RobloxInspector.listInstalledClonesWithLiveTelemetry(app, forceMemRefresh = moveRunning)
+                val standard = all.filterNot { row -> row["isHeadless"] == true || row["pkg"].toString().startsWith("com.roblox.live") }
+                // Prefer standard com.roblox.clien* clones in Live Dashboard so 1 set of clones works in BOTH modes!
+                // Fall back to com.roblox.live* if the user only installed hidden live clones.
+                val chosen = standard.ifEmpty { all }
+                chosen.associate { row ->
+                    val pkg = row["pkg"].toString()
+                    pkg to (support(app, pkg) to (row["isRunning"] == true))
+                }
             }
             main.post {
                 if (version != generation || !enabled()) return@post
@@ -398,6 +403,7 @@ object LiveDashboard {
         focusedPkg = null
         if (restore) {
             app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE).edit().putBoolean(KEY_LIVE_ENABLED, false).apply()
+            LicenseManager.writeVaultField("liveEnabled", "false")
         }
         active.clear()
         blocked.clear()

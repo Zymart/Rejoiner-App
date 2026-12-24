@@ -173,7 +173,7 @@ public final class RootDisplayDaemon {
                         (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270)) {
                     e.autoLandscapeRequested = true;
                     System.err.println(TAG + " requesting upright landscape resize for " + e.pkg);
-                    sendResized(e.replyTo, e.pkg, e.displayId, 1066, 600, 133);
+                    sendResized(e.replyTo, e.pkg, e.displayId, 1280, 720, 160);
                 }
             }
         } catch (Throwable ignored) {
@@ -449,17 +449,17 @@ public final class RootDisplayDaemon {
 
         Entry entry = new Entry(pkg, vd, displayId, width, height, surface, reply);
         entries.put(pkg, entry);
-        forceFullscreenDisplay(displayId);
+        forceFullscreenDisplay(displayId, dpi);
         // Host (ReLife) launches the clone on displayId via UID 0 `am start --display <id>` upon EV_READY.
         sendEvent(reply, EV_READY, pkg, displayId, "");
     }
 
     /**
-     * Explicitly locks our VirtualDisplay to WINDOWING_MODE_FULLSCREEN (1) and disables
-     * secondary-display system decors/Desktop Mode launcher so Android NEVER draws a grey
-     * freeform `[□] [X]` caption bar or secondary desktop wallpaper inside the Live view.
+     * Explicitly locks our VirtualDisplay to WINDOWING_MODE_FULLSCREEN (1), enforces exact DPI
+     * directly via IWindowManager (works on Android 9-15 even when `wm density -d` is unsupported),
+     * and disables secondary-display system decors/Desktop Mode launcher.
      */
-    private void forceFullscreenDisplay(int displayId) {
+    private void forceFullscreenDisplay(int displayId, int dpi) {
         try {
             Class<?> smClass = Class.forName("android.os.ServiceManager");
             IBinder binder = (IBinder) smClass.getMethod("getService", String.class).invoke(null, "window");
@@ -479,7 +479,18 @@ public final class RootDisplayDaemon {
                 iwm.getClass().getMethod("setShouldShowIme", int.class, boolean.class)
                         .invoke(iwm, displayId, false);
             } catch (Throwable ignored) {}
-            System.err.println(TAG + " locked display #" + displayId + " to fullscreen (no desktop decors)");
+            if (dpi >= 80 && dpi <= 480) {
+                try {
+                    iwm.getClass().getMethod("setForcedDisplayDensityForUser", int.class, int.class, int.class)
+                            .invoke(iwm, displayId, dpi, -2 /* UserHandle.USER_CURRENT */);
+                } catch (Throwable ignored) {
+                    try {
+                        iwm.getClass().getMethod("setForcedDisplayDensity", int.class, int.class)
+                                .invoke(iwm, displayId, dpi);
+                    } catch (Throwable ignored2) {}
+                }
+            }
+            System.err.println(TAG + " locked display #" + displayId + " fullscreen@" + dpi + "dpi (no desktop decors)");
         } catch (Throwable t) {
             System.err.println(TAG + " forceFullscreenDisplay warning: " + t.getMessage());
         }
@@ -713,6 +724,7 @@ public final class RootDisplayDaemon {
             e.width = w;
             e.height = h;
             e.autoLandscapeRequested = (w > h);
+            forceFullscreenDisplay(e.displayId, dpi);
             if (newSurface != null && newSurface.isValid()) {
                 e.vd.setSurface(newSurface);
                 if (e.surface != null && e.surface != newSurface) {

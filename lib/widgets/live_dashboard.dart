@@ -526,9 +526,9 @@ class _LiveDashboardState extends State<LiveDashboard> {
                         final toPortrait = feed.width > feed.height;
                         widget.onResize!(
                           clone.pkg,
-                          toPortrait ? 600 : 1066,
-                          toPortrait ? 1066 : 600,
-                          toPortrait ? 200 : 133,
+                          toPortrait ? 720 : 1280,
+                          toPortrait ? 1280 : 720,
+                          toPortrait ? 213 : 160,
                         );
                       },
                       icon: Icon(

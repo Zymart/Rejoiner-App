@@ -224,10 +224,14 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
   final _cleared = <String>{};
 
   _ModeDraft get _draft => _editingLive ? _liveDraft : _normalDraft;
-  List<InstalledClone> get _activeClones {
+  List<InstalledClone> _clonesForTab(bool liveTab) {
     if (!widget.showModeTabs) return widget.clones;
-    return widget.clones.where((c) => _editingLive ? c.isHeadless : !c.isHeadless).toList();
+    final standard = widget.clones.where((c) => !c.isHeadless).toList();
+    if (!liveTab) return standard;
+    return standard.isNotEmpty ? standard : widget.clones.where((c) => c.isHeadless).toList();
   }
+
+  List<InstalledClone> get _activeClones => _clonesForTab(_editingLive);
 
   String get _gameMode => _draft.gameMode;
   set _gameMode(String v) => _draft.gameMode = v;
@@ -321,10 +325,8 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
     super.initState();
     final cfg = widget.initialConfig;
     _editingLive = widget.showModeTabs && widget.initialLiveMode;
-    final normalClones = widget.showModeTabs
-        ? widget.clones.where((c) => !c.isHeadless).toList()
-        : widget.clones;
-    final liveClones = widget.clones.where((c) => c.isHeadless).toList();
+    final normalClones = _clonesForTab(false);
+    final liveClones = _clonesForTab(true);
     _normalDraft = _ModeDraft.fromProfile(cfg.normalProfile(), normalClones);
     _liveDraft = _ModeDraft.fromProfile(cfg.effectiveLiveProfile(), liveClones);
   }
@@ -351,10 +353,8 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
   }
 
   void _finish() {
-    final normalClones = widget.showModeTabs
-        ? widget.clones.where((c) => !c.isHeadless).toList()
-        : widget.clones;
-    final liveClones = widget.clones.where((c) => c.isHeadless).toList();
+    final normalClones = _clonesForTab(false);
+    final liveClones = _clonesForTab(true);
     final normalProf = _normalDraft.toProfile(normalClones, widget.initialConfig.perCloneScripts);
     final liveProf = widget.showModeTabs
         ? _liveDraft.toProfile(liveClones, widget.initialConfig.liveProfile?.perCloneScripts ?? const {})
@@ -382,8 +382,8 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
   }
 
   Widget _buildModeProfileTabs() {
-    final normalCount = widget.clones.where((c) => !c.isHeadless).length;
-    final liveCount = widget.clones.where((c) => c.isHeadless).length;
+    final normalCount = _clonesForTab(false).length;
+    final liveCount = _clonesForTab(true).length;
     Widget pill({
       required bool selected,
       required bool isCurrentActive,

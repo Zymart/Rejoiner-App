@@ -835,10 +835,12 @@ object RejoinerEngine {
         val allClones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx, includeBounds = false, forceMemRefresh = false)
         LiveDashboard.ensureInitializedForService(ctx)
         val liveMode = LiveDashboard.enabled() || LiveDashboard.isPersistedEnabled(ctx)
-        val clones = allClones.filter { c ->
-            val headless = c["isHeadless"] == true || c["pkg"].toString().startsWith("com.roblox.live")
-            if (liveMode) headless else !headless
+        val standardClones = allClones.filterNot { c ->
+            c["isHeadless"] == true || c["pkg"].toString().startsWith("com.roblox.live")
         }
+        // Use standard com.roblox.clien* clones for BOTH Floating & Live Dashboard modes (1 set of clones!),
+        // falling back to com.roblox.live* only if no standard clones are installed.
+        val clones = if (liveMode) standardClones.ifEmpty { allClones } else standardClones
         // Sync Delta key across ALL clones (Floating + Live share the same device/IP/HWID key),
         // while keeping each mode's scripts independent per its own profile!
         val storage = if (root) DeltaCloneStorage.sync(ctx, installed = allClones) else DeltaCloneStorage.Result()
@@ -1455,10 +1457,10 @@ object RejoinerEngine {
             forceMemRefresh = false
         )
         val liveMode = LiveDashboard.enabled() || LiveDashboard.isPersistedEnabled(ctx)
-        val clones = allClones.filter { c ->
-            val headless = c["isHeadless"] == true || c["pkg"].toString().startsWith("com.roblox.live")
-            if (liveMode) headless else !headless
+        val standardClones = allClones.filterNot { c ->
+            c["isHeadless"] == true || c["pkg"].toString().startsWith("com.roblox.live")
         }
+        val clones = if (liveMode) standardClones.ifEmpty { allClones } else standardClones
         val isPaused = running.get() && paused.get()
         val isPurging = purgingNow.get()
         val cloneItems = clones.map { c ->
