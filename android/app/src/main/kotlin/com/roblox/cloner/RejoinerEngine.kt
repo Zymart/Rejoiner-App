@@ -699,8 +699,9 @@ object RejoinerEngine {
             val headless = c["isHeadless"] == true || c["pkg"].toString().startsWith("com.roblox.live")
             if (liveMode) headless else !headless
         }
-        // New clones create storage only after their first game launch.
-        val storage = if (root) DeltaCloneStorage.sync(ctx, installed = clones) else DeltaCloneStorage.Result()
+        // Sync ALL detected clones in Android/data (existing + newly spawned in either mode)
+        // so every clone folder automatically receives the Delta key and Setup Rejoiner scripts.
+        val storage = if (root) DeltaCloneStorage.sync(ctx, installed = allClones) else DeltaCloneStorage.Result()
         val missingKeys = storage.missingKeys
         val pkgList = clones.map { it["pkg"].toString() }
         // Single lightweight batched root call reads PID + VmRSS + CPU ticks for ALL clones at once!
@@ -847,8 +848,8 @@ object RejoinerEngine {
                 }
 
                 // 3) Delta Executor key prompt helper (works in BOTH Floating Mode AND Live Dashboard Mode!)
-                // Respects full 3-min startupGraceSec (!inGrace); catches both missing and expired keys.
-                val shouldProbeKey = (pkg in missingKeys) || (hosted && !st.sawHeartbeatForLaunch)
+                // Respects full 3-min startupGraceSec (!inGrace); catches missing, unreadable, AND expired keys.
+                val shouldProbeKey = (pkg in missingKeys) || !st.sawHeartbeatForLaunch
                 if (root && !inGrace && (hosted || windowIsVisible) && shouldProbeKey) {
                     val triggered = DeltaKeyHelper.triggerReceiveKeyAndNotify(
                         ctx = ctx,

@@ -139,6 +139,20 @@ object DeltaCloneStorage {
             val keyPath = if (key.isEmpty()) "" else stage(key)
             val replaceAll = submitted.isNotEmpty() && submitted == key
 
+            // Maintain ReLife's built-in Shared Master store (source of truth for all existing
+            // and newly spawned clone folders when no built-in /sdcard/Delta shared folder exists).
+            val masterDir = File(ctx.noBackupFilesDir, "relife_shared_delta")
+            val masterAutoDir = File(masterDir, "autoexecute")
+            runCatching {
+                masterAutoDir.mkdirs()
+                val masterLicense = File(masterDir, "license")
+                if (key.isNotEmpty()) {
+                    if (!masterLicense.exists() || masterLicense.readText() != key) {
+                        masterLicense.writeText(key)
+                    }
+                }
+            }
+
             // Reload under the same lock so an older monitor tick cannot undo a more recent save.
             val cfg = RejoinerEngine.loadConfig(ctx)
             val shared = cfg.sharedScripts
@@ -184,7 +198,30 @@ object DeltaCloneStorage {
             }
             val pubSrc = sharedPublicFiles.values.joinToString(",")
             val pubIds = sharedPublicFiles.keys.joinToString(",")
-            cmd.appendLine("pkg=shared_delta; loader='$pubSrc'; script_id='$pubIds'; for sd in /data/media/0/[Dd]elta/[Aa]uto[Ee]xecute /storage/emulated/0/[Dd]elta/[Aa]uto[Ee]xecute; do [ -d \"\$sd\" ] && [ ! -L \"\$sd\" ] && sync_loader \"\$sd\"; done")
+            // Mirror current Setup Rejoiner scripts into ReLife Shared Master store.
+            runCatching {
+                val activeIds = shared.scripts.filterValues { it }.keys
+                for (id in activeIds) {
+                    val scriptKey = if (ScriptLoader.acceptsKey(id)) scriptKeys?.optString(id).orEmpty() else ""
+                    val content = ScriptLoader.build(id, true, scriptKey) ?: continue
+                    val target = File(masterAutoDir, "relife_$id.lua")
+                    if (!target.exists() || target.readText() != content) target.writeText(content)
+                }
+                masterAutoDir.listFiles()?.forEach { f ->
+                    val name = f.name
+                    if (name.startsWith("relife_") && name.endsWith(".lua")) {
+                        val id = name.removePrefix("relife_").removeSuffix(".lua")
+                        if (id !in activeIds) f.delete()
+                    }
+                }
+            }
+            // If the device has an original Shared Delta folder (e.g. UGPhone /sdcard/Delta), sync
+            // BOTH its Autoexecute scripts AND its Internals/Cache/license file without creating dirs.
+            cmd.appendLine("if [ -d /data/media/0 ]; then shared_root=/data/media/0; else shared_root=/storage/emulated/0; fi")
+            cmd.appendLine("pkg=shared_delta; loader='$pubSrc'; script_id='$pubIds'; for sd in \"\$shared_root\"/[Dd]elta/[Aa]uto[Ee]xecute; do [ -d \"\$sd\" ] && [ ! -L \"\$sd\" ] && sync_loader \"\$sd\"; done")
+            if (keyPath.isNotEmpty()) {
+                cmd.appendLine("pkg=shared_delta; keyfile='$keyPath'; for sc in \"\$shared_root\"/[Dd]elta/[Ii]nternals/[Cc]ache \"\$shared_root\"/[Dd]elta/[Ee]xternals/[Ii]nternals/[Cc]ache; do [ -d \"\$sc\" ] && [ ! -L \"\$sc\" ] && sync_cache \"\$sc\" 'Delta/Internals/Cache'; done")
+            }
             val keySkipped = mutableSetOf<String>()
             // Package names alone do not establish that two clones belong to the
             // same installation family. Never transfer a file between signers.

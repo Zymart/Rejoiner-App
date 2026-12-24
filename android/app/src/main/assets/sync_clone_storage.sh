@@ -1,22 +1,41 @@
 # Loaded by DeltaCloneStorage and run as one batch. No directory creation.
 # A successful comparison leaves the existing inode and modification time alone.
+fix_file_access() {
+    local dst="$1" owner parent
+    case "$dst" in
+        /data/media/*)
+            # Lower ext4/f2fs behind Android 10 sdcardfs & Android 11-15 FUSE.
+            # Match parent dir's owner (media_rw / ext_data_rw) and keep group-readable (0660)
+            # so Delta NEVER gets EACCES reading license or Autoexecute scripts!
+            parent="${dst%/*}"
+            owner=$(stat -c '%u:%g' "$parent" 2>/dev/null) || owner=""
+            if [ -n "$owner" ]; then chown "$owner" "$dst" 2>/dev/null || :; fi
+            chmod 660 "$dst" 2>/dev/null || :
+            ;;
+        *)
+            owner=$(stat -c '%u:%g' "/data/data/$pkg" 2>/dev/null) || owner=""
+            if [ -n "$owner" ]; then chown "$owner" "$dst" 2>/dev/null || :; fi
+            case "${dst##*/}" in
+                license|relife_buang.lua|relife_nousigi.lua) chmod 600 "$dst" 2>/dev/null || : ;;
+                *) chmod 644 "$dst" 2>/dev/null || : ;;
+            esac
+            ;;
+    esac
+}
+
 replace_if_changed() {
-    local src="$1" dst="$2" tmp owner
+    local src="$1" dst="$2" tmp
     [ -f "$src" ] && [ ! -L "$dst" ] || return 1
     if [ -e "$dst" ]; then
         [ -f "$dst" ] || return 1
-        cmp "$src" "$dst" >/dev/null 2>&1 && return 0
+        if cmp "$src" "$dst" >/dev/null 2>&1; then
+            case "$dst" in /data/media/*) fix_file_access "$dst" ;; esac
+            return 0
+        fi
     fi
     tmp=$(mktemp "$dst.tmp.XXXXXX" 2>/dev/null) || tmp=""
     if [ -n "$tmp" ] && cat "$src" > "$tmp" 2>/dev/null && cmp "$src" "$tmp" >/dev/null 2>&1; then
-        # Some cloud devices use ordinary filesystems instead of emulated
-        # storage. Give the clone ownership before restricting its license.
-        owner=$(stat -c '%u:%g' "/data/data/$pkg" 2>/dev/null) || owner=""
-        if [ -n "$owner" ]; then chown "$owner" "$tmp" 2>/dev/null || :; fi
-        case "${dst##*/}" in
-            license|relife_buang.lua|relife_nousigi.lua) chmod 600 "$tmp" 2>/dev/null || : ;;
-            *) chmod 644 "$tmp" 2>/dev/null || : ;;
-        esac
+        fix_file_access "$tmp"
         if mv -f "$tmp" "$dst" 2>/dev/null && cmp "$src" "$dst" >/dev/null 2>&1; then
             return 0
         fi
@@ -24,12 +43,7 @@ replace_if_changed() {
     if [ -n "$tmp" ]; then rm -f "$tmp"; fi
     # Fallback for UGPhone / FUSE / sdcardfs volumes that reject mktemp or temp-file renames
     if [ ! -L "$dst" ] && cat "$src" > "$dst" 2>/dev/null && cmp "$src" "$dst" >/dev/null 2>&1; then
-        owner=$(stat -c '%u:%g' "/data/data/$pkg" 2>/dev/null) || owner=""
-        if [ -n "$owner" ]; then chown "$owner" "$dst" 2>/dev/null || :; fi
-        case "${dst##*/}" in
-            license|relife_buang.lua|relife_nousigi.lua) chmod 600 "$dst" 2>/dev/null || : ;;
-            *) chmod 644 "$dst" 2>/dev/null || : ;;
-        esac
+        fix_file_access "$dst"
         return 0
     fi
     return 1
@@ -68,11 +82,10 @@ sync_loader() {
 # Some emulated volumes allow creating a file but reject temp-file renames.
 # Exclusive creation protects existing files from concurrent writes.
 create_private_file() {
-    local dst="$1" keyfile="$2" owner
+    local dst="$1" keyfile="$2"
     [ -s "$keyfile" ] && [ ! -e "$dst" ] && [ ! -L "$dst" ] || return 1
     (umask 077; set -C; cat "$keyfile" > "$dst") 2>/dev/null || return 1
-    owner=$(stat -c '%u:%g' "/data/data/$pkg" 2>/dev/null) || owner=""
-    if [ -n "$owner" ]; then chown "$owner" "$dst" 2>/dev/null || :; fi
+    fix_file_access "$dst"
     [ -s "$dst" ] && cmp "$keyfile" "$dst" >/dev/null 2>&1
 }
 
@@ -125,6 +138,7 @@ sync_cache() {
     fi
     # Only an explicit new submission can replace a nonempty license.
     if [ "${replace_all:-0}" != 1 ] && [ -s "$dst" ]; then
+        case "$dst" in /data/media/*) fix_file_access "$dst" ;; esac
         echo "existing_file:$pkg:$tag"
     elif [ "${conflict:-0}" = 1 ]; then
         echo "key_conflict:$pkg"
