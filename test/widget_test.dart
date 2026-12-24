@@ -276,7 +276,7 @@ void main() {
     expect(cfg.toMap()['gameMode'], 'different');
   });
 
-  testWidgets('RejoinerTab renders console controls and 2-column vertical avatar cards', (WidgetTester tester) async {
+  testWidgets('RejoinerTab renders console controls and Live Dashboard cards', (WidgetTester tester) async {
     bool stopped = false;
     bool paused = false;
     await tester.pumpWidget(
@@ -324,12 +324,13 @@ void main() {
       ),
     );
     expect(find.text('REJOINER CONSOLE'), findsOneWidget);
+    expect(find.text('Live Dashboard'), findsOneWidget);
     expect(find.text('PAUSE REJOIN'), findsOneWidget);
     expect(find.text('STOP REJOINER'), findsOneWidget);
     expect(find.text('1/2 ONLINE'), findsOneWidget);
     expect(find.text('@ghab32145'), findsOneWidget);
     expect(find.text('@Rey_0027'), findsOneWidget);
-    expect(find.text('RUNNING'), findsOneWidget);
+    expect(find.textContaining('RUNNING'), findsOneWidget);
     await tester.tap(find.text('PAUSE REJOIN'));
     expect(paused, true);
     await tester.tap(find.text('STOP REJOINER'));
