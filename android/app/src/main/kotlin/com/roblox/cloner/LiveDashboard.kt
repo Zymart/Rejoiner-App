@@ -88,6 +88,15 @@ object LiveDashboard {
     fun enabled() = selected && LicenseManager.isOwnerInSession()
     fun hosting(pkg: String) = enabled() && active.contains(pkg)
 
+    fun restartActiveSessions(): Set<String> {
+        if (!enabled()) return emptySet()
+        val pkgs = active.toSet()
+        main.post {
+            if (enabled()) restartMany(emptyList())
+        }
+        return pkgs
+    }
+
     fun attach(ctx: Context, flutter: FlutterEngine) {
         engine?.let { detach(it) }
         app = ctx.applicationContext

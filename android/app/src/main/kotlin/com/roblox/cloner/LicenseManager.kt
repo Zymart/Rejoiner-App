@@ -844,6 +844,8 @@ object LicenseManager {
                             DeltaKeyHelper.ackDeltaKey(baseUrl, key, attestation.hardwareHash)
                             if (RejoinerEngine.isRunning() || RejoinerEngine.shouldRestoreOnLaunch(appCtx)) {
                                 RejoinerEngine.restartFreshAfterKeyUpdate(appCtx)
+                            } else if (LiveDashboard.enabled()) {
+                                LiveDashboard.restartActiveSessions()
                             }
                         }
                     }

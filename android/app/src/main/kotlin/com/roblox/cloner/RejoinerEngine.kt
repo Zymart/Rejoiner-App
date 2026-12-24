@@ -402,12 +402,15 @@ object RejoinerEngine {
         val cfg = loadConfig(appCtx)
         paused.set(false)
         val live = LiveDashboard.enabled()
+        val restartedLive = if (live) LiveDashboard.restartActiveSessions() else emptySet()
         pendingInitialPurge.set(!live)
         pendingDisplaySetup.set(!live)
         lastGlobalLaunchMs = 0L
         DeltaCrashWatcher.markBaseline()
-        slotStates.values.forEach {
-            it.lastLaunchMs = 0L
+        val now = System.currentTimeMillis()
+        slotStates.forEach { (pkg, it) ->
+            val restartingLive = live && pkg in restartedLive
+            it.lastLaunchMs = if (restartingLive) now else 0L
             it.lastPid = 0
             it.lastCpuTicks = -1L
             it.freezeStrikes = 0
@@ -417,10 +420,10 @@ object RejoinerEngine {
             it.pendingCrashSummary = ""
             it.pingMs = 0
             it.sawHeartbeatForLaunch = false
-            it.state = "STOPPED"
-            it.detail = if (live) "Delta key updated" else "Delta key updated — restarting..."
+            it.state = if (restartingLive) "STARTING" else "STOPPED"
+            it.detail = "Delta key updated — restarting..."
         }
-        sendWebhookAsync(cfg, if (live) "🔑 **Delta Key Applied** — Live sessions kept open."
+        sendWebhookAsync(cfg, if (live) "🔑 **Delta Key Applied** — Restarting active Live clones to load the new key!"
             else "🔑 **Delta Key Applied** — Killing old clones/background apps and restarting fresh with the new key!")
         if (!running.getAndSet(true)) {
             startedAtMs = System.currentTimeMillis()
