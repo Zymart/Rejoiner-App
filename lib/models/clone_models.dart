@@ -47,9 +47,9 @@ const List<String> kHeadlessRobloxPkgs = [
 String targetPackageForSlot(String sourcePkg, int slotNumber, {bool headless = false}) {
   final idx = (slotNumber - 1).clamp(0, kRobloxSlotPresets.length - 1);
   if (sourcePkg == 'com.roblox.client' || sourcePkg.startsWith('com.roblox.')) {
-    return headless ? kHeadlessRobloxPkgs[idx] : kRobloxSlotPresets[idx].fullPkg;
+    return kRobloxSlotPresets[idx].fullPkg;
   }
-  return headless ? '$sourcePkg.live$slotNumber' : '$sourcePkg.clone$slotNumber';
+  return '$sourcePkg.clone$slotNumber';
 }
 
 class SystemReadiness {

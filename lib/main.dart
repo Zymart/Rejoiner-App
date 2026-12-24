@@ -114,7 +114,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
           _license?.clonerApkUrl != lic.clonerApkUrl ||
           _license?.valid != lic.valid;
       if (changed) {
-        unawaited(_live.setOwner(lic.valid && lic.isOwner));
+        unawaited(_live.setOwner(lic.valid));
         setState(() => _license = lic);
       }
       // Auto-update ONLY when Force Update is enabled on the website!
@@ -303,7 +303,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
   }
 
   Future<void> _launchClone(String pkg) async {
-    final live = _license?.isOwner == true && _live.value.enabled;
+    final live = _live.value.enabled;
     if (live && _tabIndex != 1) setState(() => _tabIndex = 1);
     try {
       final ok = await ClonerBridge.launchClone(pkg);
@@ -326,64 +326,56 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         onTogglePause: _togglePauseRejoiner,
         isOwner: isOwner,
         liveUpdates: _live,
-        onModeChanged: isOwner ? _changeDashboard : null,
-        onUpgrade: isOwner && !_cloning && !_downloading ? (packages) async {
+        onModeChanged: null,
+        onUpgrade: !_cloning && !_downloading ? (packages) async {
           try {
             await _live.upgrade(packages);
           } catch (_) {
             if (mounted) _snack('Could not start the clone update.', error: true);
           }
         } : null,
-        onLaunchLive: isOwner ? _launchClone : null,
-        onLiveTouch: isOwner ? _live.touch : null,
-        onRestartLive: isOwner
-            ? (pkg) async {
-                try {
-                  await _live.restart(pkg);
-                  await _pollRejoinerStatus();
-                } catch (_) {
-                  if (mounted) _snack('Could not restart instance.', error: true);
-                }
-              }
-            : null,
-        onStopLive: isOwner
-            ? (pkg) async {
-                try {
-                  await _live.stop(pkg);
-                  await _pollRejoinerStatus();
-                } catch (_) {
-                  if (mounted) _snack('Could not stop instance.', error: true);
-                }
-              }
-            : null,
-        onRestartAllLive: isOwner
-            ? (pkgs) async {
-                try {
-                  await _live.restartAll(pkgs);
-                  _snack('Restarting ${pkgs.length} live instance(s)...');
-                  await _pollRejoinerStatus();
-                } catch (_) {
-                  if (mounted) _snack('Could not restart instances.', error: true);
-                }
-              }
-            : null,
-        onStopAllLive: isOwner
-            ? (pkgs) async {
-                try {
-                  await _live.stopAll(pkgs);
-                  _snack('Stopped ${pkgs.length} live instance(s).');
-                  await _pollRejoinerStatus();
-                } catch (_) {
-                  if (mounted) _snack('Could not stop instances.', error: true);
-                }
-              }
-            : null,
-        onMuteLive: isOwner ? _live.setMuted : null,
-        onMuteAllLive: isOwner ? _live.setMutedAll : null,
-        onResizeLive: isOwner ? _live.resize : null,
-        onSendTextLive: isOwner ? _live.sendText : null,
-        onSendKeyLive: isOwner ? _live.sendKey : null,
-        onFocusLive: isOwner ? _live.setFocus : null,
+        onLaunchLive: _launchClone,
+        onLiveTouch: _live.touch,
+        onRestartLive: (pkg) async {
+          try {
+            await _live.restart(pkg);
+            await _pollRejoinerStatus();
+          } catch (_) {
+            if (mounted) _snack('Could not restart instance.', error: true);
+          }
+        },
+        onStopLive: (pkg) async {
+          try {
+            await _live.stop(pkg);
+            await _pollRejoinerStatus();
+          } catch (_) {
+            if (mounted) _snack('Could not stop instance.', error: true);
+          }
+        },
+        onRestartAllLive: (pkgs) async {
+          try {
+            await _live.restartAll(pkgs);
+            _snack('Restarting ${pkgs.length} live instance(s)...');
+            await _pollRejoinerStatus();
+          } catch (_) {
+            if (mounted) _snack('Could not restart instances.', error: true);
+          }
+        },
+        onStopAllLive: (pkgs) async {
+          try {
+            await _live.stopAll(pkgs);
+            _snack('Stopped ${pkgs.length} live instance(s).');
+            await _pollRejoinerStatus();
+          } catch (_) {
+            if (mounted) _snack('Could not stop instances.', error: true);
+          }
+        },
+        onMuteLive: _live.setMuted,
+        onMuteAllLive: _live.setMutedAll,
+        onResizeLive: _live.resize,
+        onSendTextLive: _live.sendText,
+        onSendKeyLive: _live.sendKey,
+        onFocusLive: _live.setFocus,
       );
 
   Future<void> _pollRejoinerStatus() async {
@@ -525,7 +517,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
 
       final lic = await licFuture;
       if (!mounted) return;
-      unawaited(_live.setOwner(lic.valid && lic.isOwner));
+      unawaited(_live.setOwner(lic.valid));
       if (!lic.valid) {
         SystemReadiness? earlyReadiness;
         try {
@@ -842,7 +834,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       return;
     }
 
-    final maxAllowed = (_license?.maxClones ?? 4).clamp(1, 9);
+    final maxAllowed = (_license?.maxClones ?? 9).clamp(1, 9);
     final picked = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
       isScrollControlled: true,
@@ -850,10 +842,9 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       builder: (ctx) => _PickCountSheet(app: chosenApp, maxAllowed: maxAllowed),
     );
     final count = picked?['count'] as int?;
-    final headless = picked?['headless'] == true;
     if (count == null || count < 1 || count > 9 || !mounted) return;
 
-    await _runCloningBatch(chosenApp, count, headless: headless);
+    await _runCloningBatch(chosenApp, count, headless: false);
   }
 
   Future<void> _onDownloadDeltaPressed() async {
@@ -1012,32 +1003,20 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
                 ),
                 const SizedBox(height: 6),
                 const Text(
-                  'Choose what to create (your old clones stay untouched unless you tap Update Existing):',
+                  'Choose what to do with the downloaded APK (clones use standard package names like com.roblox.clienv / clienw inside Live Dashboard):',
                   style: TextStyle(color: CyberColors.textSecondary, fontSize: 12.5),
                 ),
                 const SizedBox(height: 14),
                 ElevatedButton.icon(
-                  onPressed: () => Navigator.pop(ctx, 'clone_hidden'),
+                  onPressed: () => Navigator.pop(ctx, 'clone_live'),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: CyberColors.emerald,
                     foregroundColor: CyberColors.bg,
                     padding: const EdgeInsets.symmetric(vertical: 13),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
-                  icon: const Icon(Icons.visibility_off_rounded, size: 19),
-                  label: const Text('CLONE LIVE IN-APP (HIDDEN)', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13)),
-                ),
-                const SizedBox(height: 8),
-                ElevatedButton.icon(
-                  onPressed: () => Navigator.pop(ctx, 'clone_floating'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: CyberColors.violet,
-                    foregroundColor: CyberColors.bg,
-                    padding: const EdgeInsets.symmetric(vertical: 13),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  icon: const Icon(Icons.open_in_new_rounded, size: 19),
-                  label: const Text('CLONE FLOATING WINDOWS', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13)),
+                  icon: const Icon(Icons.grid_view_rounded, size: 19),
+                  label: const Text('CLONE ROBLOX APPS (UP TO 9)', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13)),
                 ),
                 if (latestClones.isNotEmpty) ...[
                   const SizedBox(height: 8),
@@ -1062,8 +1041,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       if (action == 'update') {
         await _updateOutdatedClonesFromApk(info, latestClones.map((c) => c.pkg).toList());
       } else {
-        final startHidden = action == 'clone_hidden';
-        final maxAllowed = (_license?.maxClones ?? 4).clamp(1, 9);
+        final maxAllowed = (_license?.maxClones ?? 9).clamp(1, 9);
         final picked = await showModalBottomSheet<Map<String, dynamic>>(
           context: context,
           isScrollControlled: true,
@@ -1071,13 +1049,11 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
           builder: (ctx) => _PickCountSheet(
             app: info,
             maxAllowed: maxAllowed,
-            initialHeadless: startHidden,
           ),
         );
         final count = picked?['count'] as int?;
-        final headless = picked?['headless'] == true;
         if (count != null && count >= 1 && count <= 9 && mounted) {
-          await _runCloningBatch(info, count, headless: headless);
+          await _runCloningBatch(info, count, headless: false);
         }
       }
     }
@@ -1135,7 +1111,6 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
           _statusText = 'Updating ${i + 1}/${targetPkgs.length}: ${existing.label}';
         });
 
-        final isHeadlessClone = pkg.startsWith('com.roblox.live') || pkg.contains('.live');
         final res = await ClonerBridge.cloneApk(
           CloneBuildRequest(
             sourceType: apk.sourceType,
@@ -1143,8 +1118,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
             targetPkg: pkg,
             cloneLabel: existing.label,
             slotNumber: slotNum,
-            floatingEnabled: !isHeadlessClone,
-            headlessMode: isHeadlessClone,
+            floatingEnabled: false,
+            headlessMode: false,
             spoofIdentity: true,
             keepAwake: true,
             badgeColorArgb: color.toARGB32(),
@@ -1232,7 +1207,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         final baseLabel = (app.label.toLowerCase().endsWith('.apk') || app.pkg.startsWith('com.roblox.'))
             ? 'Roblox'
             : app.label;
-        final cloneLabel = headless ? '$baseLabel Live $slotNum' : '$baseLabel $slotNum';
+        final cloneLabel = '$baseLabel $slotNum';
 
         if (!mounted) break;
         setState(() {
@@ -1248,8 +1223,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
             targetPkg: targetPkg,
             cloneLabel: cloneLabel,
             slotNumber: slotNum,
-            floatingEnabled: !headless && (app.pkg.startsWith('com.roblox.') || app.isDelta),
-            headlessMode: headless,
+            floatingEnabled: false,
+            headlessMode: false,
             spoofIdentity: true,
             keepAwake: true,
             badgeColorArgb: color.toARGB32(),
@@ -2436,8 +2411,7 @@ class _PickAppSheetState extends State<_PickAppSheet> {
 class _PickCountSheet extends StatefulWidget {
   final SourceApkInfo app;
   final int maxAllowed;
-  final bool initialHeadless;
-  const _PickCountSheet({required this.app, this.maxAllowed = 9, this.initialHeadless = false});
+  const _PickCountSheet({required this.app, this.maxAllowed = 9});
 
   @override
   State<_PickCountSheet> createState() => _PickCountSheetState();
@@ -2445,13 +2419,6 @@ class _PickCountSheet extends StatefulWidget {
 
 class _PickCountSheetState extends State<_PickCountSheet> {
   int _selected = 1;
-  late bool _headless;
-
-  @override
-  void initState() {
-    super.initState();
-    _headless = widget.initialHeadless;
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -2508,58 +2475,6 @@ class _PickCountSheetState extends State<_PickCountSheet> {
                   ],
                 ),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: () => setState(() => _headless = true),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                          decoration: BoxDecoration(
-                            color: _headless ? CyberColors.emerald.withValues(alpha: 0.18) : CyberColors.surfaceElevated,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: _headless ? CyberColors.emerald : CyberColors.border, width: 1.4),
-                          ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            'Live In-App (Hidden)',
-                            style: TextStyle(
-                              color: _headless ? CyberColors.emerald : CyberColors.textSecondary,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w900,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: () => setState(() => _headless = false),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                          decoration: BoxDecoration(
-                            color: !_headless ? CyberColors.violet.withValues(alpha: 0.18) : CyberColors.surfaceElevated,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: !_headless ? CyberColors.violet : CyberColors.border, width: 1.4),
-                          ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            'Floating Clones',
-                            style: TextStyle(
-                              color: !_headless ? CyberColors.violet : CyberColors.textSecondary,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w900,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
                 Wrap(
                   spacing: 10,
                   runSpacing: 10,
@@ -2567,7 +2482,7 @@ class _PickCountSheetState extends State<_PickCountSheet> {
                   children: List.generate(maxAllowed, (idx) {
                     final num = idx + 1;
                     final active = _selected == num;
-                    final accent = _headless ? CyberColors.emerald : CyberColors.violet;
+                    const accent = CyberColors.emerald;
                     return SizedBox(
                       width: maxAllowed <= 4 ? 120 : 88,
                       height: 52,
@@ -2605,18 +2520,16 @@ class _PickCountSheetState extends State<_PickCountSheet> {
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton.icon(
-                    onPressed: () => Navigator.pop(context, {'count': _selected, 'headless': _headless}),
+                    onPressed: () => Navigator.pop(context, {'count': _selected, 'headless': false}),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: _headless ? CyberColors.emerald : CyberColors.violet,
+                      backgroundColor: CyberColors.emerald,
                       foregroundColor: CyberColors.bg,
                       padding: const EdgeInsets.symmetric(vertical: 14),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                     ),
                     icon: const Icon(Icons.check_circle_rounded, size: 20),
                     label: Text(
-                      _headless
-                          ? 'CLONE $_selected LIVE ${_selected == 1 ? "APP" : "APPS"} (HIDDEN)'
-                          : 'ENTER • CLONE $_selected ${_selected == 1 ? "APP" : "APPS"}',
+                      'CLONE $_selected ROBLOX ${_selected == 1 ? "INSTANCE" : "INSTANCES"}',
                       style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13.5, letterSpacing: 0.6),
                     ),
                   ),

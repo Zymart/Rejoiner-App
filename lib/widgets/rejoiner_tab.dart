@@ -57,7 +57,6 @@ class RejoinerTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!isOwner) return _buildTab(const LiveState());
     final updates = liveUpdates;
     if (updates == null) return _buildTab(live);
     return ValueListenableBuilder<LiveState>(
@@ -69,7 +68,6 @@ class RejoinerTab extends StatelessWidget {
   Widget _buildTab(LiveState mode) {
     final running = status.running;
     final paused = status.paused;
-    final liveActive = isOwner && mode.enabled;
     final clones = status.clones;
     final onlineCount = clones.where((c) => c.isRunning).length;
 
@@ -182,15 +180,13 @@ class RejoinerTab extends StatelessWidget {
               borderRadius: BorderRadius.circular(18),
               border: Border.all(color: CyberColors.border),
             ),
-            child: Text(
-              liveActive
-                  ? 'No Live In-App (Hidden) clones installed yet.\nGo to Cloner → Download Delta Auto (or Clone App) → pick Live In-App (Hidden).'
-                  : 'No Roblox clones found yet.\nGo to the Cloner tab to create clones first.',
+            child: const Text(
+              'No Roblox clones found yet.\nGo to the Cloner tab to create up to 9 clones for Live Dashboard.',
               textAlign: TextAlign.center,
-              style: const TextStyle(color: CyberColors.textSecondary, fontSize: 12.5, height: 1.5),
+              style: TextStyle(color: CyberColors.textSecondary, fontSize: 12.5, height: 1.5),
             ),
           )
-        else if (isOwner && mode.enabled)
+        else
           LiveDashboard(
             clones: clones,
             feeds: mode.feeds,
@@ -204,9 +200,7 @@ class RejoinerTab extends StatelessWidget {
             onSendText: onSendTextLive,
             onSendKey: onSendKeyLive,
             onFocusChanged: onFocusLive,
-          )
-        else
-          _buildAccountGrid(clones),
+          ),
       ],
     );
   }

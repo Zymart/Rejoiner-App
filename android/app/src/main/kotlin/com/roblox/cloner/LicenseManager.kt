@@ -65,7 +65,7 @@ object LicenseManager {
     private var activeSession: VerifiedLicense? = null
         set(value) {
             field = value
-            if (!isOwnerInSession()) LiveDashboard.revoke()
+            if (!isLicensedInSession()) LiveDashboard.revoke()
         }
 
     fun getSavedKey(ctx: Context): String {
@@ -705,7 +705,7 @@ object LicenseManager {
             val respNonce = json.optString("nonce", "")
             val serverTime = json.optLong("serverTime", 0L)
             val tier = json.optString("tier", "starter")
-            val maxClones = json.optInt("maxClones", 4).coerceIn(1, 9)
+            val maxClones = json.optInt("maxClones", 9).coerceIn(1, 9)
             val expiresAt = json.optString("expiresAt", "")
             val boundLabel = json.optString("boundDeviceLabel", attestation.deviceLabel)
             val webhookUrl = json.optString("webhookUrl", "")

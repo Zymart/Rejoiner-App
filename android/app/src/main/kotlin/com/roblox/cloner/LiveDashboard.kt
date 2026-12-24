@@ -80,12 +80,9 @@ object LiveDashboard {
         }
     }
 
-    fun isPersistedEnabled(ctx: Context): Boolean = runCatching {
-        ctx.applicationContext.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE)
-            .getBoolean(KEY_LIVE_ENABLED, false)
-    }.getOrDefault(false)
+    fun isPersistedEnabled(ctx: Context): Boolean = true
 
-    fun enabled() = selected && LicenseManager.isOwnerInSession()
+    fun enabled() = selected && LicenseManager.isLicensedInSession()
     fun hosting(pkg: String) = enabled() && active.contains(pkg)
 
     fun restartActiveSessions(): Set<String> {
@@ -110,20 +107,19 @@ object LiveDashboard {
         }
         RootDisplayClient.setListener(rootListener)
         channel = MethodChannel(flutter.dartExecutor.binaryMessenger, "com.roblox.cloner/live").also {
-            // Restore persisted Live Dashboard choice so reopening/updating ReLife never resets to floating mode.
-            if (!selected && LicenseManager.isOwnerInSession() &&
-                app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE).getBoolean(KEY_LIVE_ENABLED, false)) {
-                main.post { if (!selected && LicenseManager.isOwnerInSession()) enable() }
+            // Live Dashboard is the default mode for all licensed users (Floating mode removed).
+            if (!selected && LicenseManager.isLicensedInSession()) {
+                main.post { if (!selected && LicenseManager.isLicensedInSession()) enable() }
             }
             it.setMethodCallHandler { call, result ->
-                if (!LicenseManager.isOwnerInSession()) {
+                if (!LicenseManager.isLicensedInSession()) {
                     if (selected) disable(false)
                     result.success(if (call.method == "touch") null else snapshot())
                     return@setMethodCallHandler
                 }
                 when (call.method) {
                     "state" -> {
-                        if (!selected && app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE).getBoolean(KEY_LIVE_ENABLED, false)) {
+                        if (!selected && LicenseManager.isLicensedInSession()) {
                             enable()
                         }
                         result.success(snapshot())
@@ -223,11 +219,11 @@ object LiveDashboard {
     }
 
     fun revoke() {
-        if (selected) main.post { if (selected && !LicenseManager.isOwnerInSession()) disable(false) }
+        if (selected) main.post { if (selected && !LicenseManager.isLicensedInSession()) disable(false) }
     }
 
     private fun enable() {
-        if (selected || !LicenseManager.isOwnerInSession()) return
+        if (selected || !LicenseManager.isLicensedInSession()) return
         if (Build.VERSION.SDK_INT < 28 ||
             (!app.packageManager.hasSystemFeature(PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS) &&
                 !RobloxInspector.isRootAvailable())) {
@@ -257,13 +253,9 @@ object LiveDashboard {
             if (meta.getInt("com.robloxcloner.slot_number") !in 1..LicenseManager.getMaxClonesAllowed())
                 return Support(reason = "Outside your clone limit.")
             if (!pm.hasSigningCertificate(pkg, cloneCert, PackageManager.CERT_INPUT_RAW_X509))
-                return Support(reason = "Different clone signature. Use floating windows.")
-            val isHeadless = meta.getBoolean("com.robloxcloner.headless", false) || pkg.startsWith("com.roblox.live")
-            if (!isHeadless) {
-                return Support(reason = "Floating clone. Clone a Live In-App (Hidden) app instead.")
-            }
+                return Support(reason = "Different clone signature. Re-clone via ReLife.")
             if (RobloxInspector.isRootAvailable()) Support(uid = info.uid)
-            else Support(reason = "Grant root (su) for Live In-App clones.")
+            else Support(reason = "Grant root (su) for Live Dashboard.")
         }.getOrElse { Support(reason = "Could not verify this clone.") }
     }
 
@@ -284,7 +276,6 @@ object LiveDashboard {
         worker.execute {
             val rows = runCatching {
                 RobloxInspector.listInstalledClonesWithLiveTelemetry(app, forceMemRefresh = moveRunning)
-                    .filter { row -> row["isHeadless"] == true || row["pkg"].toString().startsWith("com.roblox.live") }
                     .associate { row ->
                         val pkg = row["pkg"].toString()
                         pkg to (support(app, pkg) to (row["isRunning"] == true))
@@ -659,10 +650,9 @@ object LiveDashboard {
             if (uri.isNotBlank() && launch) existing.startGame(uri)
             return
         }
-        val headless = isHeadlessClone(pkg)
         val useRoot = RobloxInspector.isRootAvailable()
-        if (headless && !useRoot) {
-            fallback(pkg, uri, "Grant root (su) for Live In-App clones.")
+        if (!useRoot) {
+            fallback(pkg, uri, "Grant root (su) for Live Dashboard.")
             return
         }
         val texture = runCatching {
@@ -694,7 +684,7 @@ object LiveDashboard {
     }
 
     private fun snapshot(): Map<String, Any> {
-        if (!LicenseManager.isOwnerInSession()) return mapOf("enabled" to false)
+        if (!LicenseManager.isLicensedInSession()) return mapOf("enabled" to false)
         val feeds = mutableMapOf<String, Map<String, Any>>()
         notices.forEach { (pkg, detail) -> feeds[pkg] = mapOf("message" to detail,
             "blocked" to (pkg in blocked), "needsUpdate" to (pkg in legacy)) }

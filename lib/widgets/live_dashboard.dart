@@ -345,7 +345,7 @@ class DashboardModeControl extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final active = isOwner && mode.enabled;
+    final active = mode.enabled;
     return Material(
       color: CyberColors.surface,
       shape: RoundedRectangleBorder(
@@ -361,16 +361,15 @@ class DashboardModeControl extends StatelessWidget {
               children: [
                 Icon(Icons.grid_view_rounded, size: 18, color: active ? CyberColors.emerald : CyberColors.textSecondary),
                 const SizedBox(width: 8),
-                Expanded(
+                const Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('Live Dashboard', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
-                      if (isOwner)
-                        Text(
-                          active ? 'Live previews' : 'Floating windows',
-                          style: TextStyle(fontSize: 11, color: active ? CyberColors.emerald : CyberColors.textSecondary),
-                        ),
+                      Text('Live Dashboard', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                      Text(
+                        'Live previews • Up to 9 instances',
+                        style: TextStyle(fontSize: 11, color: CyberColors.emerald),
+                      ),
                     ],
                   ),
                 ),
@@ -382,15 +381,6 @@ class DashboardModeControl extends StatelessWidget {
                     onPressed: () => _openInstanceSettings(context),
                     icon: const Icon(Icons.tune_rounded, size: 19, color: CyberColors.emerald),
                   ),
-                TextButton(
-                  onPressed: isOwner && onChanged != null ? () => _choose(context) : null,
-                  style: TextButton.styleFrom(
-                    disabledForegroundColor: CyberColors.textSecondary,
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                  ),
-                  child: Text(isOwner ? 'Change' : 'Coming soon'),
-                ),
               ],
             ),
             if (active && (mode.scanning || mode.updating))
@@ -412,7 +402,7 @@ class DashboardModeControl extends StatelessWidget {
                   ),
                 ),
               ),
-            if (isOwner && mode.message.isNotEmpty)
+            if (mode.message.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: Text(mode.message, style: const TextStyle(fontSize: 12, color: CyberColors.textSecondary)),

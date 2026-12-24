@@ -57,39 +57,34 @@ Widget _app({
 Finder _texture(int id) => find.byWidgetPredicate((w) => w is Texture && w.textureId == id);
 
 void main() {
-  testWidgets('Clients only see the original console and a disabled Coming soon control', (tester) async {
+  testWidgets('All licensed users see Live Dashboard with no Floating mode switcher', (tester) async {
     await _phone(tester);
     await tester.pumpWidget(_app(
       owner: false,
       live: _active,
-      change: (_) => fail('Clients cannot change modes'),
     ));
     expect(find.text('Change'), findsNothing);
-    expect(find.byType(Texture), findsNothing);
-    expect(find.text('Roblox 1'), findsOneWidget);
-    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'Coming soon')).onPressed, isNull);
+    expect(find.text('Coming soon'), findsNothing);
+    expect(find.text('Floating windows'), findsNothing);
+    expect(find.byType(Texture), findsNWidgets(2));
+    expect(find.text('Live Dashboard'), findsOneWidget);
+    expect(find.text('Live previews • Up to 9 instances'), findsOneWidget);
   });
 
-  testWidgets('Owner can switch from current mode to live and back without stopping', (tester) async {
+  testWidgets('Live Dashboard stays active for both clients and owners', (tester) async {
     await _phone(tester);
-    final mode = ValueNotifier(const LiveState());
+    final mode = ValueNotifier(_active);
     addTearDown(mode.dispose);
     await tester.pumpWidget(_app(
+      owner: false,
       updates: mode,
-      change: (enabled) => mode.value = enabled ? _active : const LiveState(),
     ));
-    expect(find.byType(Texture), findsNothing);
-    for (final label in ['Live Dashboard', 'Floating windows']) {
-      await tester.tap(find.text('Change'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(ListTile, label));
-      await tester.pumpAndSettle();
-      expect(find.text('STOP REJOINER'), findsOneWidget);
-      expect(find.byType(Texture), label == 'Live Dashboard' ? findsNWidgets(2) : findsNothing);
-    }
+    expect(find.text('STOP REJOINER'), findsOneWidget);
+    expect(find.byType(Texture), findsNWidgets(2));
+    expect(find.text('Change'), findsNothing);
   });
 
-  testWidgets('Only eligible clones can update, after owner confirmation, without launching a window', (tester) async {
+  testWidgets('Eligible clones can update in-place after confirmation for all users', (tester) async {
     await _phone(tester);
     final updates = <List<String>>[];
     final mode = LiveState.fromMap({
@@ -100,6 +95,7 @@ void main() {
       },
     });
     await tester.pumpWidget(_app(
+      owner: false,
       live: mode,
       upgrade: updates.add,
       launch: (_) => fail('Blocked clone should not launch'),
@@ -117,10 +113,7 @@ void main() {
     await tester.tap(find.text('Update in place'));
     await tester.pumpAndSettle();
     expect(updates, [[_one]]);
-    await tester.pumpWidget(_app(owner: false, live: mode, upgrade: updates.add));
-    await tester.pumpAndSettle();
-    expect(button, findsNothing);
-    expect(find.text('Coming soon'), findsOneWidget);
+    expect(find.text('Coming soon'), findsNothing);
   });
 
   testWidgets('Inactive tiles launch while stopped and pending displays cannot be started twice', (tester) async {
@@ -180,12 +173,13 @@ void main() {
     expect(find.byTooltip('Back to dashboard'), findsNothing);
   });
 
-  testWidgets('Expanded view tracks display changes and closes if owner access is lost', (tester) async {
+  testWidgets('Expanded view tracks display changes and remains available to non-owners', (tester) async {
     await _phone(tester);
     final mode = ValueNotifier(_active);
     addTearDown(mode.dispose);
     final actions = <String>[];
     await tester.pumpWidget(_app(
+      owner: false,
       updates: mode,
       touch: (pkg, action, pointer, x, y) => actions.add(action),
     ));
@@ -201,10 +195,6 @@ void main() {
     expect(_texture(7), findsNothing);
     final size = tester.getSize(_texture(21));
     expect(size.width / size.height, closeTo(9 / 16, .001));
-    await tester.pumpWidget(_app(owner: false, updates: mode));
-    await tester.pumpAndSettle();
-    expect(find.byType(Texture), findsNothing);
-    expect(find.byTooltip('Back to dashboard'), findsNothing);
-    expect(find.text('Coming soon'), findsOneWidget);
+    expect(find.text('Coming soon'), findsNothing);
   });
 }
