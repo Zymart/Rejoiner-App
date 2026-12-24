@@ -1,6 +1,6 @@
 import 'package:flutter/gestures.dart' show PointerEvent;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show DeviceOrientation, SystemChrome, SystemUiMode;
+import 'package:flutter/services.dart' show DeviceOrientation, SystemChrome;
 
 import '../models/clone_models.dart';
 import '../models/live_state.dart';
@@ -476,6 +476,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
   bool _updatingKb = false;
   bool _deviceLandscape = false;
   bool _topBarCollapsed = false;
+  bool _fillScreen = false;
 
   void _syncExpandedOrientation() {
     final pkg = _expanded;
@@ -484,21 +485,18 @@ class _LiveDashboardState extends State<LiveDashboard> {
         _deviceLandscape = false;
         SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
       }
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       return;
     }
     final feed = widget.feeds[pkg];
     final wantLandscape = feed != null && feed.width > feed.height;
     if (wantLandscape && !_deviceLandscape) {
       _deviceLandscape = true;
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
       SystemChrome.setPreferredOrientations(const [
         DeviceOrientation.landscapeLeft,
         DeviceOrientation.landscapeRight,
       ]);
     } else if (!wantLandscape && _deviceLandscape) {
       _deviceLandscape = false;
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
     }
   }
@@ -517,7 +515,6 @@ class _LiveDashboardState extends State<LiveDashboard> {
       _deviceLandscape = false;
       SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
     }
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     if (_expanded != null) widget.onFocusChanged?.call(null);
     _kbFocus.dispose();
     _kbCtrl.dispose();
@@ -565,6 +562,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
       _rotated = false;
       _kbOpen = false;
       _topBarCollapsed = false;
+      _fillScreen = false;
     });
     widget.onFocusChanged?.call(pkg);
     _syncExpandedOrientation();
@@ -579,6 +577,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
       _expanded = null;
       _kbOpen = false;
       _topBarCollapsed = false;
+      _fillScreen = false;
     });
     _syncExpandedOrientation();
   }
@@ -588,7 +587,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
     final clone = widget.clones.where((item) => item.pkg == pkg).firstOrNull;
     final feed = widget.feeds[pkg];
     final view = View.of(context);
-    final safeTop = _deviceLandscape ? 0.0 : (view.padding.top / view.devicePixelRatio);
+    final safeTop = view.padding.top / view.devicePixelRatio;
     final kbBottom = MediaQuery.viewInsetsOf(context).bottom;
 
     return Positioned.fill(
@@ -598,16 +597,17 @@ class _LiveDashboardState extends State<LiveDashboard> {
           padding: EdgeInsets.only(bottom: kbBottom),
           child: Stack(
             children: [
-              // Full-bleed edge-to-edge game surface so landscape fills 100% width & height (no boxed shrink!)
+              // Full-bleed game surface (optionally fills edge-to-edge on ultra-wide screens)
               Positioned.fill(
                 child: Center(
                   child: clone != null && feed != null && _hasFrame(feed)
                       ? RotatedBox(
                           quarterTurns: _rotated ? 1 : 0,
                           child: _InteractiveFeed(
-                            key: ValueKey(_rotated),
+                            key: ValueKey('$_rotated:$_fillScreen'),
                             pkg: clone.pkg,
                             feed: feed,
+                            fill: _fillScreen,
                             onTouch: widget.onTouch,
                           ),
                         )
@@ -746,6 +746,17 @@ class _LiveDashboardState extends State<LiveDashboard> {
                                   color: Colors.white,
                                 ),
                               ),
+                            IconButton(
+                              tooltip: _fillScreen ? 'Fit aspect ratio' : 'Fill screen',
+                              constraints: const BoxConstraints(minWidth: 32, minHeight: 34),
+                              padding: EdgeInsets.zero,
+                              onPressed: () => setState(() => _fillScreen = !_fillScreen),
+                              icon: Icon(
+                                _fillScreen ? Icons.fullscreen_exit_rounded : Icons.fit_screen_rounded,
+                                size: 18,
+                                color: _fillScreen ? CyberColors.emerald : Colors.white,
+                              ),
+                            ),
                             IconButton(
                               tooltip: _rotated ? 'Reset view' : 'Rotate view',
                               constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
@@ -993,11 +1004,18 @@ class _LiveDashboardState extends State<LiveDashboard> {
 }
 
 class _InteractiveFeed extends StatefulWidget {
-  const _InteractiveFeed({super.key, required this.pkg, required this.feed, required this.onTouch});
+  const _InteractiveFeed({
+    super.key,
+    required this.pkg,
+    required this.feed,
+    required this.onTouch,
+    this.fill = false,
+  });
 
   final String pkg;
   final LiveFeed feed;
   final LiveTouch? onTouch;
+  final bool fill;
 
   @override
   State<_InteractiveFeed> createState() => _InteractiveFeedState();
@@ -1047,44 +1065,48 @@ class _InteractiveFeedState extends State<_InteractiveFeed> with WidgetsBindingO
 
   @override
   Widget build(BuildContext context) {
+    final child = LayoutBuilder(builder: (_, constraints) {
+      void send(String action, PointerEvent event) {
+        if (widget.onTouch == null || (action != 'down' && !_pointers.containsKey(event.pointer))) return;
+        final x = (event.localPosition.dx / constraints.maxWidth).clamp(0.0, 1.0).toDouble();
+        final y = (event.localPosition.dy / constraints.maxHeight).clamp(0.0, 1.0).toDouble();
+        if (action == 'move') {
+          final prev = _pointers[event.pointer];
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          final lastMs = _lastMoveAtMs[event.pointer];
+          if (prev != null && lastMs != null) {
+            final dx = x - prev.dx;
+            final dy = y - prev.dy;
+            // Drop sub-pixel jitter flooding the MethodChannel while preserving every real swipe move
+            if ((nowMs - lastMs) < 12 && (dx * dx + dy * dy) < 0.000016) return;
+          }
+          _lastMoveAtMs[event.pointer] = nowMs;
+        }
+        if (action == 'up' || action == 'cancel') {
+          _pointers.remove(event.pointer);
+          _lastMoveAtMs.remove(event.pointer);
+        } else {
+          _pointers[event.pointer] = Offset(x, y);
+        }
+        widget.onTouch!(widget.pkg, action, event.pointer, x, y);
+      }
+
+      return Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: (e) => send('down', e),
+        onPointerMove: (e) => send('move', e),
+        onPointerUp: (e) => send('up', e),
+        onPointerCancel: (e) => send('cancel', e),
+        child: Texture(textureId: widget.feed.textureId, filterQuality: FilterQuality.low),
+      );
+    });
+    if (widget.fill) {
+      return SizedBox.expand(child: child);
+    }
     // Only the actual game surface receives input, never the surrounding letterbox.
     return AspectRatio(
       aspectRatio: widget.feed.width / widget.feed.height,
-      child: LayoutBuilder(builder: (_, constraints) {
-        void send(String action, PointerEvent event) {
-          if (widget.onTouch == null || (action != 'down' && !_pointers.containsKey(event.pointer))) return;
-          final x = (event.localPosition.dx / constraints.maxWidth).clamp(0.0, 1.0).toDouble();
-          final y = (event.localPosition.dy / constraints.maxHeight).clamp(0.0, 1.0).toDouble();
-          if (action == 'move') {
-            final prev = _pointers[event.pointer];
-            final nowMs = DateTime.now().millisecondsSinceEpoch;
-            final lastMs = _lastMoveAtMs[event.pointer];
-            if (prev != null && lastMs != null) {
-              final dx = x - prev.dx;
-              final dy = y - prev.dy;
-              // Drop sub-pixel jitter flooding the MethodChannel while preserving every real swipe move
-              if ((nowMs - lastMs) < 12 && (dx * dx + dy * dy) < 0.000016) return;
-            }
-            _lastMoveAtMs[event.pointer] = nowMs;
-          }
-          if (action == 'up' || action == 'cancel') {
-            _pointers.remove(event.pointer);
-            _lastMoveAtMs.remove(event.pointer);
-          } else {
-            _pointers[event.pointer] = Offset(x, y);
-          }
-          widget.onTouch!(widget.pkg, action, event.pointer, x, y);
-        }
-
-        return Listener(
-          behavior: HitTestBehavior.opaque,
-          onPointerDown: (e) => send('down', e),
-          onPointerMove: (e) => send('move', e),
-          onPointerUp: (e) => send('up', e),
-          onPointerCancel: (e) => send('cancel', e),
-          child: Texture(textureId: widget.feed.textureId, filterQuality: FilterQuality.low),
-        );
-      }),
+      child: child,
     );
   }
 }
