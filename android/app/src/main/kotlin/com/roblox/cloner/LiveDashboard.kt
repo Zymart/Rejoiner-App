@@ -80,6 +80,11 @@ object LiveDashboard {
         }
     }
 
+    fun isPersistedEnabled(ctx: Context): Boolean = runCatching {
+        ctx.applicationContext.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_LIVE_ENABLED, false)
+    }.getOrDefault(false)
+
     fun enabled() = selected && LicenseManager.isOwnerInSession()
     fun hosting(pkg: String) = enabled() && active.contains(pkg)
 
@@ -89,6 +94,11 @@ object LiveDashboard {
         engine = flutter
         muted.clear()
         muted.addAll(app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE).getStringSet(KEY_MUTED_PKGS, emptySet()).orEmpty())
+        worker.execute {
+            if (RobloxInspector.isRootAvailable()) {
+                RobloxInspector.execRoot("echo -900 > /proc/${android.os.Process.myPid()}/oom_score_adj 2>/dev/null || true", timeoutSec = 3L)
+            }
+        }
         RootDisplayClient.setListener(rootListener)
         channel = MethodChannel(flutter.dartExecutor.binaryMessenger, "com.roblox.cloner/live").also {
             // Restore persisted Live Dashboard choice so reopening/updating ReLife never resets to floating mode.

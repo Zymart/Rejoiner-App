@@ -454,7 +454,8 @@ object RejoinerEngine {
                 0
             }
             lastGlobalLaunchMs = 0L
-            if (!skipPurge && !restoreFromSaved && !LiveDashboard.enabled()) {
+            val liveMode = LiveDashboard.enabled() || LiveDashboard.isPersistedEnabled(appCtx)
+            if (!skipPurge && !restoreFromSaved && !liveMode) {
                 DeltaCrashWatcher.markBaseline()
                 pendingInitialPurge.set(true)
                 slotStates.values.forEach {
@@ -473,9 +474,21 @@ object RejoinerEngine {
         }
         persistRuntimeState(appCtx)
         pendingHeartbeatSetup.set(true)
-        RejoinerOverlayController.showOrUpdate(appCtx, paused.get())
+        val liveActive = LiveDashboard.enabled() || LiveDashboard.isPersistedEnabled(appCtx)
+        if (liveActive) {
+            RejoinerOverlayController.hide()
+            // If Android restarted RejoinerService after a crash/reboot without MainActivity open,
+            // reopen ReLife UI so LiveDashboard re-attaches instead of ever falling back to Floating Mode!
+            if (!LiveDashboard.enabled() && RobloxInspector.isRootAvailable()) {
+                Thread {
+                    RobloxInspector.execRoot("am start -n '${appCtx.packageName}/.MainActivity' -f 0x10000000 >/dev/null 2>&1", timeoutSec = 5L)
+                }.start()
+            }
+        } else {
+            RejoinerOverlayController.showOrUpdate(appCtx, paused.get())
+        }
         // Keep display changes off the service main thread.
-        pendingDisplaySetup.set(!LiveDashboard.enabled())
+        pendingDisplaySetup.set(!liveActive)
         restartSchedulerLoop(appCtx, cfg)
         if (!restoreFromSaved) {
             sendWebhookAsync(cfg, "🟢 **ReLife Auto-Rejoiner Started** — Monitoring clones every ${cfg.checkIntervalSec}s (stagger ${cfg.staggerDelaySec}s).")
@@ -488,7 +501,7 @@ object RejoinerEngine {
             .replace("\r\n", "\n") + "\n"
 
     private fun prepareDisplay(ctx: Context, applyAnimZero: Boolean, generation: Long) {
-        if (!running.get() || LiveDashboard.enabled()) return
+        if (!running.get() || LiveDashboard.enabled() || LiveDashboard.isPersistedEnabled(ctx)) return
         val pathPrefix = "export PATH=/system/bin:/system/xbin:/vendor/bin:/product/bin:/sbin:\$PATH; "
         val out = RobloxInspector.execRoot(
             pathPrefix +
@@ -633,7 +646,7 @@ object RejoinerEngine {
         val generation = displayGeneration.get()
         val cfg = loadConfig(ctx)
         val root = RobloxInspector.isRootAvailable()
-        if (root && pendingDisplaySetup.getAndSet(false) && !LiveDashboard.enabled()) {
+        if (root && pendingDisplaySetup.getAndSet(false) && !LiveDashboard.enabled() && !LiveDashboard.isPersistedEnabled(ctx)) {
             runCatching { restoreLegacyRotation(ctx) }
             runCatching { prepareDisplay(ctx, cfg.fpsOptimization, generation) }
             if (!running.get()) return
@@ -643,7 +656,7 @@ object RejoinerEngine {
             runCatching { DeltaHeartbeatManager.ensureScriptInstalled(ctx) }
         }
 
-        if (pendingInitialPurge.getAndSet(false) && root && !LiveDashboard.enabled()) {
+        if (pendingInitialPurge.getAndSet(false) && root && !LiveDashboard.enabled() && !LiveDashboard.isPersistedEnabled(ctx)) {
             purgingNow.set(true)
             try {
                 purgeBackgroundAppsExceptSelf(ctx, generation)
@@ -678,7 +691,7 @@ object RejoinerEngine {
         }
 
         val allClones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx, includeBounds = false, forceMemRefresh = false)
-        val liveMode = LiveDashboard.enabled()
+        val liveMode = LiveDashboard.enabled() || LiveDashboard.isPersistedEnabled(ctx)
         val clones = allClones.filter { c ->
             val headless = c["isHeadless"] == true || c["pkg"].toString().startsWith("com.roblox.live")
             if (liveMode) headless else !headless
@@ -1121,14 +1134,21 @@ object RejoinerEngine {
     ) {
         val now = System.currentTimeMillis()
         val deepLink = resolveLaunchUri(targetForClone(cfg, pkg))
-        // Only null delegates to floating mode. A clone awaiting setup must stay off display zero.
+        // Only null delegates to floating mode. If Live Mode is persisted, NEVER launch floating clones!
         val ok = LiveDashboard.launch(ctx, pkg, deepLink) ?: run {
-            if (cfg.autoTileOnLaunch && RobloxInspector.isRootAvailable()) {
-                val m = RobloxInspector.getRealScreenMetrics(ctx)
-                val rect = RobloxInspector.computeSlotBounds(m, idx, total)
-                RobloxInspector.writeCloneFloatingBounds(pkg, rect, m.width, m.height, idx, total)
+            if (LiveDashboard.isPersistedEnabled(ctx) || pkg.startsWith("com.roblox.live")) {
+                if (RobloxInspector.isRootAvailable()) {
+                    RobloxInspector.execRoot("am start -n '${ctx.packageName}/.MainActivity' -f 0x10000000 >/dev/null 2>&1", timeoutSec = 5L)
+                }
+                false
+            } else {
+                if (cfg.autoTileOnLaunch && RobloxInspector.isRootAvailable()) {
+                    val m = RobloxInspector.getRealScreenMetrics(ctx)
+                    val rect = RobloxInspector.computeSlotBounds(m, idx, total)
+                    RobloxInspector.writeCloneFloatingBounds(pkg, rect, m.width, m.height, idx, total)
+                }
+                launchFloating(ctx, pkg, deepLink, retryExisting = !LiveDashboard.enabled())
             }
-            launchFloating(ctx, pkg, deepLink, retryExisting = !LiveDashboard.enabled())
         }
         st.lastLaunchMs = now
         lastGlobalLaunchMs = now

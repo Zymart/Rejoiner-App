@@ -110,6 +110,9 @@ public final class RootDisplayDaemon {
             // Drop from UID 0 (owns no Android package -> DisplayManagerService rejects createVirtualDisplay)
             // to UID 1000 (SYSTEM_UID: owns "android" + has ADD_TRUSTED_DISPLAY & INJECT_EVENTS on Android 9-15).
             if (android.os.Process.myUid() == 0) {
+                try (java.io.FileOutputStream oom = new java.io.FileOutputStream("/proc/self/oom_score_adj")) {
+                    oom.write("-900\n".getBytes());
+                } catch (Throwable ignored) {}
                 try {
                     android.system.Os.setgid(1000);
                     android.system.Os.setuid(1000);
