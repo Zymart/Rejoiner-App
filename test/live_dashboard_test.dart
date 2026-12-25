@@ -290,6 +290,8 @@ void main() {
     }));
     addTearDown(mode.dispose);
     await tester.pumpWidget(_app(updates: mode));
+    expect(_texture(7), findsOneWidget);
+    expect(find.text('ECO · 320×180'), findsOneWidget);
     await tester.tap(find.text('Roblox 1'));
     await tester.pumpAndSettle();
     mode.value = const LiveState(enabled: true, feeds: {_one: LiveFeed(textureId: 7)});
