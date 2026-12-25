@@ -132,10 +132,10 @@ object RejoinerEngine {
         val autoUpdateClones: Boolean = false,
         val keepAwake: Boolean = true,
         val fpsOptimization: Boolean = true,
-        val potatoFFlagsEnabled: Boolean = true,
+        val potatoFFlagsEnabled: Boolean = false,
         val targetFpsCap: Int = 15,
         val wipeCacheBeforeLaunch: Boolean = true,
-        val slimCloneApk: Boolean = true,
+        val slimCloneApk: Boolean = false,
         val webhookEnabled: Boolean = false,
         val webhookUrl: String = "",
         val staggerDelaySec: Int = 15,
@@ -243,10 +243,10 @@ object RejoinerEngine {
                     autoUpdateClones = obj.optBoolean("autoUpdateClones", false),
                     keepAwake = obj.optBoolean("keepAwake", true),
                     fpsOptimization = obj.optBoolean("fpsOptimization", true),
-                    potatoFFlagsEnabled = obj.optBoolean("potatoFFlagsEnabled", true),
+                    potatoFFlagsEnabled = obj.optBoolean("potatoFFlagsEnabled", false),
                     targetFpsCap = obj.optInt("targetFpsCap", 15).coerceIn(5, 60),
                     wipeCacheBeforeLaunch = obj.optBoolean("wipeCacheBeforeLaunch", true),
-                    slimCloneApk = obj.optBoolean("slimCloneApk", true),
+                    slimCloneApk = obj.optBoolean("slimCloneApk", false),
                     webhookEnabled = obj.optBoolean("webhookEnabled", false),
                     webhookUrl = obj.optString("webhookUrl", "").trim(),
                     staggerDelaySec = obj.optInt("staggerDelaySec", 15).coerceIn(5, 60),
@@ -1463,17 +1463,16 @@ object RejoinerEngine {
         st: SlotRuntime,
         reason: String
     ) {
-        // Pre-launch optimization: clear stale Roblox HTTP cache/logs and inject per-clone Potato FFlags
-        // right before starting the clone (never touches Delta runtime, login cookies, or Delta keys).
+        // Pre-launch optimization: auto-heal any root-owned /files directory, clear stale Roblox HTTP cache/logs,
+        // and sync per-clone Potato FFlags only when explicitly enabled (never touches Delta runtime or login data).
         if (RobloxInspector.isRootAvailable()) {
             runCatching {
+                DeviceOptimizer.repairCloneDataPermissions(listOf(pkg))
                 if (cfg.wipeCacheBeforeLaunch) {
                     if (LiveDashboard.hosting(pkg)) RobloxInspector.stopPackage(pkg)
                     DeviceOptimizer.wipeCacheAndLogsBeforeLaunch(pkg)
                 }
-                if (cfg.potatoFFlagsEnabled) {
-                    DeviceOptimizer.applyFFlagsForPackages(ctx, listOf(pkg), true, cfg.targetFpsCap)
-                }
+                DeviceOptimizer.applyFFlagsForPackages(ctx, listOf(pkg), cfg.potatoFFlagsEnabled, cfg.targetFpsCap)
             }
         }
         // If the previous launch used a low-pop gameInstanceId and never reached in-game

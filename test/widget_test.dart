@@ -315,30 +315,30 @@ void main() {
     expect(cfg.checkIntervalSec, 30);
     expect(cfg.webhookEnabled, true);
     expect(cfg.joinLowPopServers, true);
-    expect(cfg.potatoFFlagsEnabled, true);
+    expect(cfg.potatoFFlagsEnabled, false);
     expect(cfg.targetFpsCap, 15);
     expect(cfg.wipeCacheBeforeLaunch, true);
-    expect(cfg.slimCloneApk, true);
+    expect(cfg.slimCloneApk, false);
     expect(cfg.toMap()['gameMode'], 'different');
     expect(cfg.toMap()['joinLowPopServers'], true);
-    expect(cfg.toMap()['potatoFFlagsEnabled'], true);
+    expect(cfg.toMap()['potatoFFlagsEnabled'], false);
     expect(cfg.toMap()['targetFpsCap'], 15);
     expect(cfg.toMap()['wipeCacheBeforeLaunch'], true);
-    expect(cfg.toMap()['slimCloneApk'], true);
-    final disabledLowPop = RejoinerConfig.fromMap(
+    expect(cfg.toMap()['slimCloneApk'], false);
+    final customPerf = RejoinerConfig.fromMap(
       cfg.copyWith(
         joinLowPopServers: false,
-        potatoFFlagsEnabled: false,
+        potatoFFlagsEnabled: true,
         targetFpsCap: 10,
         wipeCacheBeforeLaunch: false,
-        slimCloneApk: false,
+        slimCloneApk: true,
       ).toMap(),
     );
-    expect(disabledLowPop.joinLowPopServers, false);
-    expect(disabledLowPop.potatoFFlagsEnabled, false);
-    expect(disabledLowPop.targetFpsCap, 10);
-    expect(disabledLowPop.wipeCacheBeforeLaunch, false);
-    expect(disabledLowPop.slimCloneApk, false);
+    expect(customPerf.joinLowPopServers, false);
+    expect(customPerf.potatoFFlagsEnabled, true);
+    expect(customPerf.targetFpsCap, 10);
+    expect(customPerf.wipeCacheBeforeLaunch, false);
+    expect(customPerf.slimCloneApk, true);
     expect(RejoinerConfig.fromMap({'targetFpsCap': 999}).targetFpsCap, 60);
     expect(RejoinerConfig.fromMap({'targetFpsCap': 1}).targetFpsCap, 5);
   });

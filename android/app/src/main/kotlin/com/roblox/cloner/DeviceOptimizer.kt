@@ -146,21 +146,46 @@ object DeviceOptimizer {
         val safeFps = fpsCap.coerceIn(5, 60)
         return JSONObject().apply {
             put("DFIntTaskSchedulerTargetFps", safeFps)
-            put("FFlagTaskSchedulerLimitTargetFpsTo2402", false)
             put("FIntRenderShadowIntensity", 0)
             put("FFlagDisablePostFx", true)
             put("DFIntTextureQualityOverride", 0)
             put("DFFlagTextureQualityOverrideEnabled", true)
-            put("DFIntDebugFRMQualityLevelOverride", 1)
-            put("FIntDebugForceMSAASamples", 0)
-            put("FFlagDebugDisableOTAMaterialUpgrade", true)
         }.toString(2)
     }
 
     /**
+     * Auto-heals any clone whose /data/data/<pkg>/files directory was accidentally created as
+     * root:root (which causes Roblox to hang on a pure white screen with EACCES!).
+     * Restores exact package UID/GID ownership and SELinux context without touching user data.
+     */
+    fun repairCloneDataPermissions(pkgs: List<String>): Boolean {
+        if (!RobloxInspector.isRootAvailable()) return false
+        val safePkgs = pkgs.filter { SAFE_PKG_REGEX.matches(it) }.distinct()
+        if (safePkgs.isEmpty()) return false
+        val sb = StringBuilder()
+        for (pkg in safePkgs) {
+            sb.append(
+                "if [ -d '/data/data/$pkg/files' ]; then " +
+                    "owner=\$(stat -c '%u:%g' '/data/data/$pkg' 2>/dev/null || true); " +
+                    "f_owner=\$(stat -c '%u:%g' '/data/data/$pkg/files' 2>/dev/null || true); " +
+                    "if [ -n \"\$owner\" ] && [ \"\$f_owner\" != \"\$owner\" ]; then " +
+                    "chown -R \"\$owner\" '/data/data/$pkg/files' 2>/dev/null || true; " +
+                    "chmod 771 '/data/data/$pkg/files' 2>/dev/null || true; " +
+                    "restorecon -RF '/data/data/$pkg/files' 2>/dev/null || true; " +
+                    "fi; " +
+                    "fi; "
+            )
+        }
+        if (sb.isNotEmpty()) {
+            RobloxInspector.execRoot(sb.toString(), timeoutSec = 10L)
+        }
+        return true
+    }
+
+    /**
      * Writes (or removes when disabled) ClientAppSettings.json inside each clone's real Android data
-     * directories while preserving the package's exact UID/GID ownership.
-     * Never modifies appStorage.json, Cookies, shared_prefs, or Delta folders.
+     * directories while preserving the package's exact UID/GID ownership and SELinux context.
+     * IMPORTANT: NEVER creates /data/data/<pkg>/files before Roblox creates it itself!
      */
     fun applyFFlagsForPackages(
         ctx: Context,
@@ -171,6 +196,9 @@ object DeviceOptimizer {
         if (!RobloxInspector.isRootAvailable()) return 0
         val safePkgs = pkgs.filter { SAFE_PKG_REGEX.matches(it) }.distinct()
         if (safePkgs.isEmpty()) return 0
+
+        // Always heal any previously root-owned /files dir first so clones never white-screen
+        repairCloneDataPermissions(safePkgs)
 
         if (!enabled) {
             val sb = StringBuilder()
@@ -193,15 +221,16 @@ object DeviceOptimizer {
             val safeStage = staged.absolutePath.replace("'", "'\\''")
             val sb = StringBuilder("applied=0; ")
             for (pkg in safePkgs) {
+                // Only write if Roblox has ALREADY initialized /data/data/$pkg/files!
                 sb.append(
-                    "if [ -d '/data/data/$pkg' ]; then " +
+                    "if [ -d '/data/data/$pkg/files' ]; then " +
                         "owner=\$(stat -c '%u:%g' '/data/data/$pkg' 2>/dev/null || true); " +
-                        "mkdir -p '/data/data/$pkg/files/ClientSettings' '/data/data/$pkg/files/exe/ClientSettings' 2>/dev/null; " +
+                        "mkdir -p '/data/data/$pkg/files/ClientSettings' 2>/dev/null; " +
                         "cp -f '$safeStage' '/data/data/$pkg/files/ClientSettings/ClientAppSettings.json' 2>/dev/null && " +
-                        "cp -f '$safeStage' '/data/data/$pkg/files/exe/ClientSettings/ClientAppSettings.json' 2>/dev/null && " +
                         "applied=\$((applied+1)); " +
-                        "chmod 644 '/data/data/$pkg/files/ClientSettings/ClientAppSettings.json' '/data/data/$pkg/files/exe/ClientSettings/ClientAppSettings.json' 2>/dev/null; " +
-                        "if [ -n \"\$owner\" ]; then chown -R \"\$owner\" '/data/data/$pkg/files/ClientSettings' '/data/data/$pkg/files/exe/ClientSettings' 2>/dev/null; fi; " +
+                        "chmod 644 '/data/data/$pkg/files/ClientSettings/ClientAppSettings.json' 2>/dev/null; " +
+                        "if [ -n \"\$owner\" ]; then chown -R \"\$owner\" '/data/data/$pkg/files/ClientSettings' 2>/dev/null; fi; " +
+                        "restorecon -RF '/data/data/$pkg/files/ClientSettings' 2>/dev/null || true; " +
                         "for ext in '/data/media/0/Android/data/$pkg/files' '/storage/emulated/0/Android/data/$pkg/files'; do " +
                         "if [ -d \"\$ext\" ]; then " +
                         "mkdir -p \"\$ext/ClientSettings\" 2>/dev/null; " +

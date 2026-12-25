@@ -50,8 +50,8 @@ object ApkClonerEngine {
         val autoInstall: Boolean,
         val grantOverlayAfterInstall: Boolean,
         val headlessMode: Boolean = false,
-        val stripUnusedAbis: Boolean = true,
-        val slimAssets: Boolean = true
+        val stripUnusedAbis: Boolean = false,
+        val slimAssets: Boolean = false
     )
 
     // Genuine 1x1 transparent PNG (67 bytes) for safe skybox/terrain texture slimming.
@@ -450,13 +450,7 @@ object ApkClonerEngine {
                             )
                         }
                         // Floating mode permanently removed — never write floating window bounds into new clones.
-                        // Apply Potato FFlags right away if enabled in Rejoiner settings.
-                        runCatching {
-                            val rCfg = RejoinerEngine.loadConfig(ctx)
-                            if (rCfg.potatoFFlagsEnabled) {
-                                DeviceOptimizer.applyFFlagsForPackages(ctx, listOf(req.targetPkg), true, rCfg.targetFpsCap)
-                            }
-                        }
+                        // Never pre-create /data/data/<pkg>/files as root before Roblox initializes on first launch!
                         // Give PackageManager a brief moment to settle before a back-to-back clone install
                         outApkFile.delete()
                         Thread.sleep(1500L)

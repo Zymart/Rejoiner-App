@@ -420,12 +420,11 @@ class MainActivity : FlutterActivity() {
                     if (RobloxInspector.isRootAvailable() && pkg.isNotBlank()) {
                         runCatching {
                             val rCfg = RejoinerEngine.loadConfig(this)
+                            DeviceOptimizer.repairCloneDataPermissions(listOf(pkg))
                             if (rCfg.wipeCacheBeforeLaunch && !LiveDashboard.hosting(pkg)) {
                                 DeviceOptimizer.wipeCacheAndLogsBeforeLaunch(pkg)
                             }
-                            if (rCfg.potatoFFlagsEnabled) {
-                                DeviceOptimizer.applyFFlagsForPackages(this, listOf(pkg), true, rCfg.targetFpsCap)
-                            }
+                            DeviceOptimizer.applyFFlagsForPackages(this, listOf(pkg), rCfg.potatoFFlagsEnabled, rCfg.targetFpsCap)
                         }
                     }
                     val ok = LiveDashboard.launch(this, pkg, "") ?: RobloxInspector.launchPackage(this, pkg)
