@@ -1185,35 +1185,87 @@ class _LiveDashboardState extends State<LiveDashboard> {
                           ? (_expanded != null
                               ? null
                               : (widget.ecoMode || feed.isEco)
-                                  ? Container(
-                                      width: double.infinity,
-                                      height: double.infinity,
-                                      decoration: const BoxDecoration(
-                                        gradient: LinearGradient(
-                                          begin: Alignment.topLeft,
-                                          end: Alignment.bottomRight,
-                                          colors: [Color(0xFF0D1D1A), Color(0xFF0D1120)],
-                                        ),
-                                      ),
-                                      padding: const EdgeInsets.all(8),
-                                      child: Column(
-                                        mainAxisAlignment: MainAxisAlignment.center,
+                                  ? RepaintBoundary(
+                                      child: Stack(
+                                        fit: StackFit.expand,
                                         children: [
-                                          const Icon(Icons.eco_rounded, color: CyberColors.emerald, size: 22),
-                                          const SizedBox(height: 4),
-                                          const Text(
-                                            'ECO · 320×180',
-                                            style: TextStyle(
-                                              color: CyberColors.emerald,
-                                              fontSize: 10.5,
-                                              fontWeight: FontWeight.w900,
-                                              letterSpacing: 0.7,
+                                          Center(
+                                            child: AspectRatio(
+                                              aspectRatio: feed.width / feed.height,
+                                              child: _uprightTexture(feed, FilterQuality.none),
                                             ),
                                           ),
-                                          const SizedBox(height: 2),
-                                          Text(
-                                            clone.ramMb > 0 ? '${clone.ramMb}MB • Tap for HD' : 'AFK • Tap for HD',
-                                            style: const TextStyle(color: CyberColors.textSecondary, fontSize: 9.5),
+                                          const Positioned.fill(
+                                            child: DecoratedBox(
+                                              decoration: BoxDecoration(
+                                                gradient: LinearGradient(
+                                                  begin: Alignment.topCenter,
+                                                  end: Alignment.bottomCenter,
+                                                  colors: [
+                                                    Color(0x58061411),
+                                                    Color(0x78060B14),
+                                                    Color(0x9904070E),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          Center(
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                              decoration: BoxDecoration(
+                                                color: const Color(0x9E071116),
+                                                borderRadius: BorderRadius.circular(10),
+                                                border: Border.all(
+                                                  color: CyberColors.emerald.withValues(alpha: 0.55),
+                                                  width: 1,
+                                                ),
+                                                boxShadow: const [
+                                                  BoxShadow(
+                                                    color: Color(0xBD000000),
+                                                    blurRadius: 14,
+                                                    spreadRadius: 1,
+                                                    offset: Offset(0, 4),
+                                                  ),
+                                                ],
+                                              ),
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  const Row(
+                                                    mainAxisSize: MainAxisSize.min,
+                                                    children: [
+                                                      Icon(Icons.eco_rounded, color: CyberColors.emerald, size: 14),
+                                                      SizedBox(width: 4),
+                                                      Text(
+                                                        'ECO · 320×180',
+                                                        style: TextStyle(
+                                                          color: CyberColors.emerald,
+                                                          fontSize: 10,
+                                                          fontWeight: FontWeight.w900,
+                                                          letterSpacing: 0.6,
+                                                          shadows: [
+                                                            Shadow(color: Color(0xCC000000), blurRadius: 4),
+                                                          ],
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    clone.ramMb > 0 ? '${clone.ramMb}MB • Tap for HD' : 'AFK • Tap for HD',
+                                                    style: const TextStyle(
+                                                      color: Color(0xDDE4F4EE),
+                                                      fontSize: 9,
+                                                      fontWeight: FontWeight.w600,
+                                                      shadows: [
+                                                        Shadow(color: Color(0xCC000000), blurRadius: 4),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
                                           ),
                                         ],
                                       ),
