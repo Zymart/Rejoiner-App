@@ -619,26 +619,29 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
               : CyberColors.border,
         ),
       ),
-      child: SwitchListTile(
-        key: const ValueKey('low-pop-servers-switch'),
-        contentPadding: EdgeInsets.zero,
-        dense: true,
-        activeColor: CyberColors.emerald,
-        secondary: Icon(
-          Icons.groups_2_rounded,
-          color: _joinLowPopServers ? CyberColors.emerald : CyberColors.textMuted,
-          size: 20,
+      child: Material(
+        type: MaterialType.transparency,
+        child: SwitchListTile(
+          key: const ValueKey('low-pop-servers-switch'),
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          activeColor: CyberColors.emerald,
+          secondary: Icon(
+            Icons.groups_2_rounded,
+            color: _joinLowPopServers ? CyberColors.emerald : CyberColors.textMuted,
+            size: 20,
+          ),
+          title: const Text(
+            'Join Low-Population Servers',
+            style: TextStyle(color: CyberColors.textPrimary, fontSize: 12.5, fontWeight: FontWeight.w800),
+          ),
+          subtitle: const Text(
+            'Auto-joins the least crowded public server for lower lag (private/VIP links stay unchanged)',
+            style: TextStyle(color: CyberColors.textSecondary, fontSize: 11, height: 1.3),
+          ),
+          value: _joinLowPopServers,
+          onChanged: (v) => setState(() => _joinLowPopServers = v),
         ),
-        title: const Text(
-          'Join Low-Population Servers',
-          style: TextStyle(color: CyberColors.textPrimary, fontSize: 12.5, fontWeight: FontWeight.w800),
-        ),
-        subtitle: const Text(
-          'Auto-joins the least crowded public server for lower lag (private/VIP links stay unchanged)',
-          style: TextStyle(color: CyberColors.textSecondary, fontSize: 11, height: 1.3),
-        ),
-        value: _joinLowPopServers,
-        onChanged: (v) => setState(() => _joinLowPopServers = v),
       ),
     );
   }

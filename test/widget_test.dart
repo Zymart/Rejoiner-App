@@ -354,11 +354,16 @@ void main() {
 
     final sameLinkField = find.byKey(const ValueKey('custom-link-same'));
     await tester.ensureVisible(sameLinkField);
+    await tester.pumpAndSettle();
     await tester.enterText(sameLinkField, 'https://www.roblox.com/games/2753915549/Blox-Fruits');
     await tester.pumpAndSettle();
 
-    final lowPopSwitch = find.byKey(const ValueKey('low-pop-servers-switch'));
+    final lowPopSwitch = find.descendant(
+      of: find.byKey(const ValueKey('low-pop-servers-switch')),
+      matching: find.byType(Switch),
+    );
     await tester.ensureVisible(lowPopSwitch);
+    await tester.pumpAndSettle();
     await tester.tap(lowPopSwitch);
     await tester.pumpAndSettle();
 
@@ -379,18 +384,24 @@ void main() {
     await tester.tap(find.text('Different Place / Game for each clone'));
     await tester.pumpAndSettle();
 
-    final lowPopPerClone = find.byKey(const ValueKey('low-pop-servers-switch'));
+    final lowPopPerClone = find.descendant(
+      of: find.byKey(const ValueKey('low-pop-servers-switch')),
+      matching: find.byType(Switch),
+    );
     await tester.ensureVisible(lowPopPerClone);
+    await tester.pumpAndSettle();
     await tester.tap(lowPopPerClone);
     await tester.pumpAndSettle();
 
     final link1 = find.byKey(const ValueKey('custom-link-com.roblox.clienv'));
     await tester.ensureVisible(link1);
+    await tester.pumpAndSettle();
     await tester.enterText(link1, 'https://www.roblox.com/share?code=abc123&type=Server');
     await tester.pumpAndSettle();
 
     final link2 = find.byKey(const ValueKey('custom-link-com.roblox.clienw'));
     await tester.ensureVisible(link2);
+    await tester.pumpAndSettle();
     await tester.enterText(link2, 'roblox://experiences/start?placeId=8304191830');
     await tester.pumpAndSettle();
 
