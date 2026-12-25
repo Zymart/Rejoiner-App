@@ -765,12 +765,14 @@ object LiveDashboard {
     private class Session(
         val pkg: String,
         val uid: Int,
-        val texture: TextureRegistry.SurfaceProducer,
+        var texture: TextureRegistry.SurfaceProducer,
         var uri: String,
         val rootMode: Boolean,
         var optimized: Boolean,
         var isEco: Boolean
     ) : ServiceConnection {
+        private var textureW = 0
+        private var textureH = 0
         private var rotation = 0
         private var manualMode: LiveDisplayMode? = null
         val orientationLocked get() = manualMode != null
@@ -944,13 +946,45 @@ object LiveDashboard {
             applyResize(updatePolicy = true)
         }
 
+        // Under Skia (EnableImpeller=false), resizing an existing SurfaceProducer in place can leave
+        // the underlying SurfaceTexture BufferQueue at its initial 1080x1920 size, shrinking resized
+        // games (e.g. 360x640) into the top-left 1/3 corner. Allocate a fresh SurfaceProducer whenever
+        // the buffer dimensions change so SurfaceFlinger and Flutter always share an exact-size buffer.
+        private fun surfaceFor(targetW: Int, targetH: Int): android.view.Surface? {
+            if (textureW == 0 && textureH == 0) {
+                return runCatching {
+                    texture.setSize(targetW, targetH)
+                    textureW = targetW
+                    textureH = targetH
+                    texture.surface
+                }.getOrNull()
+            }
+            if (textureW == targetW && textureH == targetH) {
+                return runCatching { texture.surface }.getOrNull()
+            }
+            val renderer = engine?.renderer ?: return null
+            val nextTexture = runCatching {
+                renderer.createSurfaceProducer(TextureRegistry.SurfaceLifecycle.manual).also {
+                    it.setSize(targetW, targetH)
+                }
+            }.getOrNull() ?: return null
+            val freshSurface = runCatching { nextTexture.surface }.getOrNull()
+            if (freshSurface == null) {
+                runCatching { nextTexture.release() }
+                return null
+            }
+            val previousTexture = texture
+            texture = nextTexture
+            textureW = targetW
+            textureH = targetH
+            main.postDelayed({ runCatching { previousTexture.release() } }, 500L)
+            return freshSurface
+        }
+
         private fun applySurface(): Boolean {
             val next = fullMode.render(isEco)
             if (mode.matches(next)) return false
-            val freshSurface = runCatching {
-                texture.setSize(next.width, next.height)
-                texture.surface
-            }.getOrNull() ?: run {
+            val freshSurface = surfaceFor(next.width, next.height) ?: run {
                 failed("Preview surface unavailable.")
                 return false
             }
@@ -992,10 +1026,7 @@ object LiveDashboard {
             detail = "Starting private display…"
             main.removeCallbacks(timeout)
             main.postDelayed(timeout, 25000)
-            val surface = runCatching {
-                texture.setSize(width, height)
-                texture.surface
-            }.getOrNull()
+            val surface = surfaceFor(width, height)
             if (surface == null) {
                 failed("Preview surface unavailable.")
                 return
