@@ -89,6 +89,5 @@ jobs:
         with:
           tag_name: latest
           name: ReLife v${{ env.APP_VER_NAME }}
-          body: |
-            ReLife v${{ env.APP_VER_NAME }} — Silent Root OTA Updater, Permanent Release Keystore, Rejoiner & Configure tabs.
+          body_path: RELEASE_NOTES.md
           files: build/app/outputs/flutter-apk/DeltaCloner.apk
