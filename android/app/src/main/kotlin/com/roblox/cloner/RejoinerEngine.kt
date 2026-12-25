@@ -277,10 +277,11 @@ object RejoinerEngine {
         @Volatile var disconnectStrikes: Int = 0,
         @Volatile var blackScreenStrikes: Int = 0,
         @Volatile var lastRelaunchAtMs: Long = 0L,
-        @Volatile var lastLogCleanMs: Long = 0L
+        @Volatile var lastLogCleanMs: Long = 0L,
+        @Volatile var lastUsedLowPopJobId: String = ""
     )
 
-    private const val LOW_POP_CACHE_TTL_MS = 45_000L
+    private const val LOW_POP_CACHE_TTL_MS = 15_000L
     private const val LOG_CLEAN_INTERVAL_MS = 15L * 60_000L
 
     private val running = AtomicBoolean(false)
@@ -1014,6 +1015,7 @@ object RejoinerEngine {
                 var hbStatusTag = ""
                 if (hbIsRelevant && hb != null) {
                     st.sawHeartbeatForLaunch = true
+                    st.lastUsedLowPopJobId = ""
                     st.noGameStrikes = 0
                     st.noGameForceStopNext = false
                     st.pingMs = hb.pingMs
@@ -1427,7 +1429,16 @@ object RejoinerEngine {
                 }
             }
         }
-        val deepLink = resolveLaunchUri(targetForClone(cfg, pkg), cfg, idx)
+        // If the previous launch used a low-pop gameInstanceId and never reached in-game
+        // (e.g. "This experience has ended" when a server closed mid-load), fall back to a
+        // normal Place ID join on this retry so it always connects cleanly.
+        val allowLowPop = cfg.joinLowPopServers && (st.sawHeartbeatForLaunch || st.lastUsedLowPopJobId.isEmpty())
+        val deepLink = resolveLaunchUri(targetForClone(cfg, pkg), cfg, idx, allowLowPop)
+        st.lastUsedLowPopJobId = if (allowLowPop) {
+            Regex("[?&]gameInstanceId=([^&]+)", RegexOption.IGNORE_CASE).find(deepLink)?.groupValues?.get(1).orEmpty()
+        } else {
+            ""
+        }
         // Only null delegates to floating mode. If Live Mode is persisted, NEVER launch floating clones!
         // If already hosted (e.g. crashed/black VirtualDisplay), tear down & recreate the display cleanly.
         val liveOk = if (LiveDashboard.hosting(pkg)) {
@@ -1512,7 +1523,12 @@ object RejoinerEngine {
         return RobloxInspector.launchPackage(ctx, pkg, preferLive = false)
     }
 
-    private fun resolveLaunchUri(target: CloneTarget, cfg: Config, slotIndex: Int): String {
+    private fun resolveLaunchUri(
+        target: CloneTarget,
+        cfg: Config,
+        slotIndex: Int,
+        allowLowPop: Boolean = cfg.joinLowPopServers
+    ): String {
         val rawLink = target.privateServerUrl.trim()
         if (rawLink.isNotBlank()) {
             if (rawLink.startsWith("roblox://", ignoreCase = true) || rawLink.startsWith("robloxmobile://", ignoreCase = true)) {
@@ -1520,7 +1536,7 @@ object RejoinerEngine {
                     "[?&](?:privateServerLinkCode|linkCode|gameInstanceId|accessCode|shareCode)=|[?&]type=Server",
                     RegexOption.IGNORE_CASE
                 ).containsMatchIn(rawLink)
-                if (!hasExplicitServer && cfg.joinLowPopServers) {
+                if (!hasExplicitServer && allowLowPop) {
                     val pid = Regex("[?&]placeId=(\\d+)", RegexOption.IGNORE_CASE).find(rawLink)?.groupValues?.get(1)
                     if (!pid.isNullOrEmpty()) {
                         val jobId = fetchLowPopServerJobId(pid, slotIndex)
@@ -1549,24 +1565,24 @@ object RejoinerEngine {
                     return rawLink
                 }
                 if (!pidMatch.isNullOrEmpty()) {
-                    return buildPublicLaunchUri(pidMatch, cfg, slotIndex)
+                    return buildPublicLaunchUri(pidMatch, allowLowPop, slotIndex)
                 }
                 return rawLink
             }
             if (rawLink.all { it.isDigit() }) {
-                return buildPublicLaunchUri(rawLink, cfg, slotIndex)
+                return buildPublicLaunchUri(rawLink, allowLowPop, slotIndex)
             }
             return rawLink
         }
         val placeId = target.placeId.replace(Regex("[^0-9]"), "")
         if (placeId.isNotBlank()) {
-            return buildPublicLaunchUri(placeId, cfg, slotIndex)
+            return buildPublicLaunchUri(placeId, allowLowPop, slotIndex)
         }
         return ""
     }
 
-    private fun buildPublicLaunchUri(placeId: String, cfg: Config, slotIndex: Int): String {
-        if (cfg.joinLowPopServers) {
+    private fun buildPublicLaunchUri(placeId: String, allowLowPop: Boolean, slotIndex: Int): String {
+        if (allowLowPop) {
             val jobId = fetchLowPopServerJobId(placeId, slotIndex)
             if (!jobId.isNullOrBlank()) {
                 return "roblox://experiences/start?placeId=$placeId&gameInstanceId=$jobId"
@@ -1576,9 +1592,10 @@ object RejoinerEngine {
     }
 
     /**
-     * Queries Roblox's public servers list sorted ascending by player count and caches results for 45s
-     * so multiple clones avoid rate limits while spreading across the lowest-population live servers.
-     * Always fails open (returns null -> normal Place ID join) on network errors or rate limits.
+     * Queries Roblox's public servers list sorted ascending by player count and caches results for 15s
+     * so multiple clones avoid rate limits while picking ONLY stable low-population live servers
+     * (2+ players and at least 2 open slots) — never dying 1-player servers that trigger
+     * "This experience has ended". Always fails open (returns null -> normal Place ID join).
      */
     private fun fetchLowPopServerJobId(placeId: String, slotIndex: Int): String? {
         if (placeId.isBlank()) return null
@@ -1608,7 +1625,9 @@ object RejoinerEngine {
                         val id = item.optString("id", "").trim()
                         val playing = item.optInt("playing", 0)
                         val maxPlayers = item.optInt("maxPlayers", 0)
-                        if (id.isNotBlank() && playing >= 1 && (maxPlayers <= 0 || playing < maxPlayers)) {
+                        // Require >= 2 active players and >= 2 open slots so the server doesn't close mid-load
+                        val hasHeadroom = maxPlayers <= 0 || playing <= (maxPlayers - 2).coerceAtLeast(2)
+                        if (id.isNotBlank() && playing >= 2 && hasHeadroom) {
                             candidates.add(playing to id)
                         }
                     }
