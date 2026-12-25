@@ -308,6 +308,8 @@ object RejoinerEngine {
     private var lastTickAtMs: Long = 0L
     @Volatile
     private var lastCrashLogCleanMs: Long = 0L
+    @Volatile
+    private var lastHeartbeatInstallMs: Long = 0L
 
     fun isRunning(): Boolean = running.get()
 
@@ -818,6 +820,13 @@ object RejoinerEngine {
         val storage = if (root) DeltaCloneStorage.sync(ctx, installed = allClones) else DeltaCloneStorage.Result()
         val missingKeys = storage.missingKeys
         val pkgList = clones.map { it["pkg"].toString() }
+        val now = System.currentTimeMillis()
+        lastTickAtMs = now
+        // Keep per-clone & shared relife_heartbeat.lua synced every 60s (only into existing Autoexecute folders)
+        if (root && pkgList.isNotEmpty() && (now - lastHeartbeatInstallMs) >= 60_000L) {
+            lastHeartbeatInstallMs = now
+            runCatching { DeltaHeartbeatManager.ensureScriptInstalled(ctx, pkgList) }
+        }
         // Single lightweight batched root call reads PID + VmRSS + CPU ticks for ALL clones at once!
         val procStats = if (root && pkgList.isNotEmpty()) {
             RobloxInspector.readBatchProcessStats(pkgList)
@@ -829,8 +838,31 @@ object RejoinerEngine {
         val visiblePkgs = if (root && floatingPkgs.isNotEmpty()) {
             RobloxInspector.readVisibleClonePackages(floatingPkgs)
         } else null
-        val now = System.currentTimeMillis()
-        lastTickAtMs = now
+
+        val runningPkgs = mutableListOf<String>()
+        val launchSecByPkg = mutableMapOf<String, Long>()
+        val pkgToUserId = mutableMapOf<String, Long>()
+        for (c in clones) {
+            val p = c["pkg"].toString()
+            val ps = procStats[p]
+            val alive = LiveDashboard.hosting(p) || (ps?.first ?: 0) > 0 || (ps?.second ?: 0) > 0
+            if (!alive) continue
+            runningPkgs.add(p)
+            val stExisting = slotStates[p]
+            if (stExisting != null && stExisting.lastLaunchMs > 0L) {
+                launchSecByPkg[p] = stExisting.lastLaunchMs / 1000L
+            }
+            val uid = stExisting?.userId?.takeIf { it > 0L }
+                ?: RobloxAccountChecker.getCached(p)?.userId?.takeIf { it > 0L }
+                ?: 0L
+            if (uid > 0L) pkgToUserId[p] = uid
+        }
+        val batchHeartbeats = if (pkgToUserId.isNotEmpty()) {
+            runCatching { DeltaHeartbeatManager.readBatchHeartbeats(pkgToUserId) }.getOrDefault(emptyMap())
+        } else emptyMap()
+        val batchLogDisconnects = if (root && runningPkgs.isNotEmpty()) {
+            runCatching { RobloxLogWatcher.scanBatchDisconnects(runningPkgs, launchSecByPkg) }.getOrDefault(emptyMap())
+        } else emptyMap()
 
         val total = clones.size.coerceAtLeast(1)
         val activePkgs = pkgList.toSet()
@@ -1002,15 +1034,53 @@ object RejoinerEngine {
                     }
                 }
 
-                // 4) Non-aggressive in-game heartbeat check (NEVER kills a healthy lagging clone!)
+                // 4) Dual-layer in-game heartbeat & native Roblox log disconnect check
+                // Catches Error 273 ("Same account launched"), 277, 278, 267, and "Experience ended"
+                // even during startup grace (after 20s) and even before Delta loads!
                 val nowSec = now / 1000L
                 val launchSec = if (st.lastLaunchMs > 0L) st.lastLaunchMs / 1000L else 0L
-                val hb = if (st.userId > 0L) DeltaHeartbeatManager.readHeartbeat(st.userId) else null
+                val hb = batchHeartbeats[pkg] ?: if (st.userId > 0L) DeltaHeartbeatManager.readHeartbeat(st.userId) else null
                 // Accept recent heartbeats written even before a service restart (3 min tolerance when launchSec == 0)
                 val hbIsRelevant = hb != null && hb.placeId > 0L && (
                     if (launchSec > 0L) hb.tsSec >= launchSec - 15L
                     else (nowSec - hb.tsSec) <= 300L
                 )
+
+                val hbDisconnectLabel: String? = if (hbIsRelevant && hb != null && (hb.disconnected || hb.errorCode > 0)) {
+                    when {
+                        hb.errorCode == 273 || hb.errorMessage.contains("same account", ignoreCase = true) ->
+                            "Same account launched (273)"
+                        hb.errorMessage.contains("experience has ended", ignoreCase = true) ||
+                            hb.errorMessage.contains("game has ended", ignoreCase = true) ->
+                            "Experience ended"
+                        hb.errorCode > 0 -> "Error ${hb.errorCode}"
+                        else -> "Disconnected"
+                    }
+                } else null
+                val logDisconnectLabel: String? = batchLogDisconnects[pkg]?.label
+                val activeDisconnectLabel: String? = hbDisconnectLabel ?: logDisconnectLabel
+
+                // Explicit disconnect / Error 273 ("Same account launched"): allow after 20s post-launch
+                // (never wait 3 full minutes of startupGraceSec!) with 2 consecutive checks (~20-40s).
+                if (activeDisconnectLabel != null && elapsedSinceLaunchSec >= 20L) {
+                    st.disconnectStrikes++
+                    st.state = "DISCONNECTED"
+                    st.detail = "$activeDisconnectLabel (${st.disconnectStrikes}/2)"
+                    if (st.disconnectStrikes >= 2 && cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(System.currentTimeMillis(), cfg)) {
+                        st.disconnectStrikes = 0
+                        st.sawHeartbeatForLaunch = false
+                        st.pingMs = 0
+                        st.freezeStrikes = 0
+                        st.lastCpuTicks = -1L
+                        if (root) RobloxInspector.stopPackage(pkg)
+                        Thread.sleep(600L)
+                        relaunchClone(ctx, pkg, label, idx, total, cfg, st, activeDisconnectLabel)
+                        launchedThisTick = true
+                    }
+                    return@forEachIndexed
+                } else {
+                    st.disconnectStrikes = 0
+                }
 
                 var hbStatusTag = ""
                 if (hbIsRelevant && hb != null) {
@@ -1021,34 +1091,12 @@ object RejoinerEngine {
                     st.pingMs = hb.pingMs
                     val ageSec = (nowSec - hb.tsSec).coerceAtLeast(0L)
 
-                    // Explicit disconnect / error dialog: require 2 consecutive strikes so brief match teleports never false-trigger!
-                    if ((hb.disconnected || hb.errorCode > 0) && !inGrace) {
-                        st.disconnectStrikes++
-                        val errLabel = if (hb.errorCode > 0) "Error ${hb.errorCode}" else "Disconnected"
-                        st.state = "DISCONNECTED"
-                        st.detail = "$errLabel (${st.disconnectStrikes}/2)"
-                        if (st.disconnectStrikes >= 2 && cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
-                            st.disconnectStrikes = 0
-                            st.sawHeartbeatForLaunch = false
-                            st.pingMs = 0
-                            st.freezeStrikes = 0
-                            st.lastCpuTicks = -1L
-                            if (root) RobloxInspector.stopPackage(pkg)
-                            Thread.sleep(600L)
-                            relaunchClone(ctx, pkg, label, idx, total, cfg, st, "In-game $errLabel")
-                            launchedThisTick = true
-                        }
-                        return@forEachIndexed
-                    } else {
-                        st.disconnectStrikes = 0
-                    }
-
                     // CRITICAL FIX: A stale heartbeat while CPU is STILL ALIVE just means Roblox is lagging / loading a wave!
                     // NEVER force-stop a lagging clone! Only relaunch if BOTH heartbeat is stale >= 180s AND CPU truly froze!
                     if (ageSec >= 180L && !cpuAlive && st.freezeStrikes >= 3 && cfg.antiFreezeEnabled && !inGrace) {
                         st.state = "FROZEN"
                         st.detail = "Frozen (HB ${ageSec}s + CPU dead)"
-                        if (!launchedThisTick && canLaunchNow(now, cfg)) {
+                        if (!launchedThisTick && canLaunchNow(System.currentTimeMillis(), cfg)) {
                             st.sawHeartbeatForLaunch = false
                             st.pingMs = 0
                             st.freezeStrikes = 0
@@ -1064,7 +1112,6 @@ object RejoinerEngine {
                     }
                 } else {
                     st.pingMs = 0
-                    st.disconnectStrikes = 0
                     // Live Dashboard blank-screen guard: if VirtualDisplay frame stays >98% pure BLACK
                     // OR >98% pure WHITE (stuck Roblox splash!) for 3 consecutive checks (~60s) with no heartbeat,
                     // tear down & relaunch fresh!

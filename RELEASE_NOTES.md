@@ -1,8 +1,9 @@
-## 🚀 ReLife Update — v1.0.151
+## 🚀 ReLife Update — v1.0.152
 
-### 🛠️ Low-Population Server Stability Fix
-- **Fixed "This experience has ended" on Low-Pop Joins**:
-  - Updated the low-population server picker to only select **stable live servers (2+ active players & 2+ open slots)** instead of 1-player servers that shut down mid-load when the last player leaves or teleports.
-  - Reduced the public server list cache from `45s` → `15s` so server IDs are always fresh across staggered clone launches.
-  - Added automatic retry fallback: if a clone fails to load into a low-pop server, its retry automatically joins via standard Place ID matchmaking so it never gets stuck.
-- **Includes**: Delta runtime & source APK preservation, strict startup cooldown between clones (`10s–60s`), Fresh Start on Rejoiner Start, Cloud Phone RAM Booster, Per-Clone Potato FFlags, Custom Links (Same & Per-Clone), and Custom Lua Scripts.
+### 🛠️ Fixed "Same Account Launched" (Error 273) & All Disconnect Auto-Rejoins
+- **Native Roblox Log Disconnect Detector (`RobloxLogWatcher`)** — Scans each clone's newest Roblox `.log` file in one fast batched pass to immediately detect:
+  - **Error 273 (`Same account launched experience from different device`)**
+  - **Error 277 (`Connection lost`)**, **Error 278 (`Idle kicked`)**, **Error 267 (`Kicked`)**, and **`This experience has ended`**
+  - Works even before Delta loads or if Delta isn't injected yet, and no longer waits 3 full minutes of startup grace (rejoins after 2 confirmed checks once 20s past launch).
+- **Per-Clone SeaPhone Heartbeat Fix (`DeltaHeartbeatManager v2`)** — Now installs `relife_heartbeat.lua` into each clone's own `Android/data/<pkg>/files/gloop/.../Autoexecute` folder (not just `/sdcard/Delta`) and reads heartbeats from each clone's own `Workspace`, plus hooks `ErrorPrompt` & `GuiService.ErrorMessageChanged` for instant disconnect reporting.
+- **Includes**: Stable low-pop server joins (2+ players), Delta runtime & source APK preservation, strict startup cooldown between clones (`10s–60s`), Fresh Start on Rejoiner Start, Cloud Phone RAM Booster, Per-Clone Potato FFlags, Custom Links, and Custom Lua Scripts.
