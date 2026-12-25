@@ -38,7 +38,6 @@ object RootDisplayClient {
         private set
     val displayIds = ConcurrentHashMap<String, Int>()
     private val snapshotLatches = ConcurrentHashMap<String, CountDownLatch>()
-    private val snapshotOk = ConcurrentHashMap<String, Boolean>()
 
     private val replyMessenger = Messenger(Handler(Looper.getMainLooper()) { msg ->
         val b = msg.data
@@ -63,10 +62,6 @@ object RootDisplayClient {
                 val h = b.getInt("height", 0)
                 val dpi = b.getInt("dpi", 133)
                 if (w > 0 && h > 0) listener?.onResized(pkg, displayId, w, h, dpi)
-            }
-            RootDisplayDaemon.EV_SNAPSHOT -> {
-                snapshotOk[pkg] = b.getBoolean("ok", false)
-                snapshotLatches.remove(pkg)?.countDown()
             }
         }
         true
@@ -191,10 +186,11 @@ object RootDisplayClient {
 
     fun touch(pkg: String, action: String, pointer: Int, x: Float, y: Float) {
         val target = daemon ?: return
-        if (!displayIds.containsKey(pkg)) return
+        val displayId = displayIds[pkg]?.takeIf { it > 0 } ?: return
         val msg = Message.obtain(null, RootDisplayDaemon.CMD_TOUCH).apply {
             data = Bundle().apply {
                 putString("pkg", pkg)
+                putInt("displayId", displayId)
                 putString("action", action)
                 putInt("pointer", pointer)
                 putFloat("x", x)
@@ -219,70 +215,109 @@ object RootDisplayClient {
         runCatching { target.send(msg) }
     }
 
-    fun sendText(pkg: String, text: String, enter: Boolean = false) {
-        val target = daemon ?: return
-        if (!displayIds.containsKey(pkg)) return
+    fun cancelInput(pkg: String) {
+        touch(pkg, "cancel", 0, 0f, 0f)
+    }
+
+    fun sendText(pkg: String, text: String, enter: Boolean, complete: ((String) -> Unit)? = null): Boolean {
+        val target = daemon ?: return false
+        val displayId = displayIds[pkg]?.takeIf { it > 0 } ?: return false
         val msg = Message.obtain(null, RootDisplayDaemon.CMD_TEXT).apply {
             data = Bundle().apply {
                 putString("pkg", pkg)
+                putInt("displayId", displayId)
                 putString("text", text)
                 putBoolean("enter", enter)
             }
         }
-        runCatching { target.send(msg) }
+        // A per-request reply prevents a late acknowledgement from clearing the next draft.
+        val finished = AtomicBoolean(false)
+        val timeout = Runnable {
+            if (finished.compareAndSet(false, true)) complete?.invoke("timeout")
+        }
+        if (complete != null) {
+            msg.replyTo = Messenger(Handler(Looper.getMainLooper()) { reply ->
+                if (reply.what == RootDisplayDaemon.EV_TEXT_RESULT &&
+                    reply.data.getInt("displayId") == displayId && reply.data.getString("pkg") == pkg &&
+                    finished.compareAndSet(false, true)) {
+                    main.removeCallbacks(timeout)
+                    complete(reply.data.getString("message") ?: "unavailable")
+                }
+                true
+            })
+        }
+        return runCatching {
+            target.send(msg)
+            if (complete != null) main.postDelayed(timeout, 4000)
+            true
+        }.getOrDefault(false)
     }
 
-    fun sendKey(pkg: String, keyCode: Int, metaState: Int = 0, action: Int = -1) {
-        val target = daemon ?: return
-        if (!displayIds.containsKey(pkg)) return
+    fun sendKey(pkg: String, keyCode: Int, metaState: Int = 0, action: Int = -1): Boolean {
+        val target = daemon ?: return false
+        val displayId = displayIds[pkg]?.takeIf { it > 0 } ?: return false
         val msg = Message.obtain(null, RootDisplayDaemon.CMD_KEY).apply {
             data = Bundle().apply {
                 putString("pkg", pkg)
+                putInt("displayId", displayId)
                 putInt("keyCode", keyCode)
                 putInt("metaState", metaState)
                 putInt("action", action)
             }
         }
-        runCatching { target.send(msg) }
+        return runCatching { target.send(msg); true }.getOrDefault(false)
     }
 
     fun captureSnapshot(ctx: Context, pkg: String): Bitmap? {
+        // Results are delivered on the main looper. Never wait for one from that looper.
+        if (Looper.myLooper() == Looper.getMainLooper()) return null
         val target = daemon ?: return null
-        if (!displayIds.containsKey(pkg)) return null
-        val outFile = File(ctx.cacheDir, "vcap_${System.nanoTime()}.png")
+        val displayId = displayIds[pkg]?.takeIf { it > 0 } ?: return null
+        fun canCapture() = LiveDashboard.focusedPkg != pkg && daemon === target && displayIds[pkg] == displayId
+        if (!canCapture()) return null
         val latch = CountDownLatch(1)
-        snapshotOk.remove(pkg)
-        snapshotLatches[pkg] = latch
-        var pfd: ParcelFileDescriptor? = null
+        if (snapshotLatches.putIfAbsent(pkg, latch) != null) return null
+        var file: File? = null
         return try {
-            pfd = ParcelFileDescriptor.open(
-                outFile,
-                ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE
-            )
-            val msg = Message.obtain(null, RootDisplayDaemon.CMD_SNAPSHOT).apply {
-                replyTo = replyMessenger
-                data = Bundle().apply {
-                    putString("pkg", pkg)
-                    putParcelable("pfd", pfd)
+            // A late result after a timeout belongs only to this request, never the next one.
+            val ok = AtomicBoolean(false)
+            val response = Messenger(Handler(Looper.getMainLooper()) { result ->
+                if (result.what == RootDisplayDaemon.EV_SNAPSHOT && result.data.getString("pkg") == pkg) {
+                    ok.set(result.data.getBoolean("ok", false))
+                    latch.countDown()
                 }
+                true
+            })
+            val outFile = File.createTempFile("vcap_", ".png", ctx.cacheDir)
+            file = outFile
+            ParcelFileDescriptor.open(outFile, ParcelFileDescriptor.MODE_WRITE_ONLY).use { pfd ->
+                if (!canCapture()) return null
+                val msg = Message.obtain(null, RootDisplayDaemon.CMD_SNAPSHOT).apply {
+                    replyTo = response
+                    data = Bundle().apply {
+                        putString("pkg", pkg)
+                        putInt("displayId", displayId)
+                        putParcelable("pfd", pfd)
+                    }
+                }
+                target.send(msg)
             }
-            target.send(msg)
-            runCatching { pfd.close() }
-            pfd = null
-            val finished = latch.await(2200L, TimeUnit.MILLISECONDS)
-            val ok = finished && snapshotOk.remove(pkg) == true
-            if (ok && outFile.exists() && outFile.length() > 512L) {
-                BitmapFactory.decodeFile(outFile.absolutePath)
-            } else {
+            if (!latch.await(2200L, TimeUnit.MILLISECONDS) || !ok.get() || !canCapture() || outFile.length() <= 512L) {
+                return null
+            }
+            val bitmap = BitmapFactory.decodeFile(outFile.absolutePath) ?: return null
+            if (canCapture()) bitmap else {
+                bitmap.recycle()
                 null
             }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
         } catch (_: Throwable) {
             null
         } finally {
-            snapshotLatches.remove(pkg)
-            snapshotOk.remove(pkg)
-            runCatching { pfd?.close() }
-            runCatching { outFile.delete() }
+            runCatching { file?.delete() }
+            snapshotLatches.remove(pkg, latch)
         }
     }
 

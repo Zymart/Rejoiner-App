@@ -1,6 +1,7 @@
 import 'package:flutter/gestures.dart' show PointerEvent;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show Clipboard, DeviceOrientation, MethodChannel, SystemChrome;
+import 'package:flutter/services.dart'
+    show Clipboard, DeviceOrientation, MethodChannel, SmartDashesType, SmartQuotesType, SystemChrome;
 
 import '../models/clone_models.dart';
 import '../models/live_state.dart';
@@ -8,7 +9,7 @@ import '../theme/cyber_theme.dart';
 
 typedef LiveTouch = void Function(String pkg, String action, int pointer, double x, double y);
 typedef LiveResize = void Function(String pkg, int width, int height, int dpi);
-typedef LiveSendText = void Function(String pkg, String text, {bool enter});
+typedef LiveSendText = Future<String> Function(String pkg, String text, {bool enter});
 typedef LiveSendKey = void Function(String pkg, int keyCode);
 typedef LiveMute = void Function(String pkg, bool muted);
 typedef LiveMuteAll = void Function(List<String> packages, bool muted);
@@ -552,6 +553,9 @@ class _LiveDashboardState extends State<LiveDashboard> {
   String? _expanded;
   bool _rotated = false;
   bool _kbOpen = false;
+  bool _sending = false;
+  String? _sendError;
+  int _inputSession = 0;
   bool _deviceLandscape = false;
   bool _topBarCollapsed = false;
   bool _fillScreen = false;
@@ -585,12 +589,18 @@ class _LiveDashboardState extends State<LiveDashboard> {
   void didUpdateWidget(covariant LiveDashboard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (_expanded != null) {
+      final previous = oldWidget.feeds[_expanded];
+      final current = widget.feeds[_expanded];
+      if (previous?.textureId != current?.textureId || current?.ready != true) {
+        _resetInput();
+      }
       _syncExpandedOrientation();
     }
   }
 
   @override
   void dispose() {
+    _resetInput();
     if (_deviceLandscape) {
       _deviceLandscape = false;
       SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
@@ -605,13 +615,23 @@ class _LiveDashboardState extends State<LiveDashboard> {
     _liveChannel.invokeMethod<void>('typing', {'open': open}).catchError((_) {});
   }
 
+  void _resetInput() {
+    _inputSession++;
+    _kbFocus.unfocus();
+    if (_kbOpen) _setTypingBarOpen(false);
+    _kbOpen = false;
+    _sending = false;
+    _sendError = null;
+    _kbCtrl.clear();
+  }
+
   void _toggleSystemKeyboard() {
+    if (_sending) return;
     if (_kbOpen) {
       _kbFocus.unfocus();
       _setTypingBarOpen(false);
       setState(() => _kbOpen = false);
     } else {
-      _kbCtrl.clear();
       _setTypingBarOpen(true);
       setState(() => _kbOpen = true);
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -620,33 +640,49 @@ class _LiveDashboardState extends State<LiveDashboard> {
     }
   }
 
-  void _sendTypedText(String pkg, {bool enter = false}) {
+  Future<void> _sendTypedText(String pkg, {bool enter = false}) async {
+    final send = widget.onSendText;
     final text = _kbCtrl.text;
-    _kbCtrl.clear();
+    if (_sending || send == null || (!enter && text.isEmpty)) return;
+    final session = _inputSession;
+    setState(() {
+      _sending = true;
+      _sendError = null;
+    });
     _kbFocus.unfocus();
-    _setTypingBarOpen(false);
-    setState(() => _kbOpen = false);
-    if (text.isNotEmpty) {
-      // Short 45ms delay lets Display 0 release IME focus before injecting text into VirtualDisplay!
-      Future.delayed(const Duration(milliseconds: 45), () {
-        widget.onSendText?.call(pkg, text, enter: enter);
-      });
-    } else if (enter) {
-      Future.delayed(const Duration(milliseconds: 45), () {
-        widget.onSendKey?.call(pkg, 66); // KEYCODE_ENTER
-      });
+    // Finish the host editor's focus change before handing off to the game.
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || session != _inputSession || _expanded != pkg) return;
+    String status;
+    try {
+      status = await send(pkg, text, enter: enter);
+    } catch (_) {
+      status = 'unavailable';
     }
+    if (!mounted || session != _inputSession || _expanded != pkg) return;
+    setState(() {
+      _sending = false;
+      if (status == 'ok') {
+        _kbCtrl.clear();
+        _kbOpen = false;
+        _setTypingBarOpen(false);
+      } else {
+        _sendError = switch (status) {
+          'unsupported' => 'Some characters aren’t supported by this keyboard.',
+          'partial' || 'timeout' => 'Check the game field before resending.',
+          _ => 'Tap the game field, then try Send again.',
+        };
+      }
+    });
   }
 
   Future<void> _pasteToGame(String pkg) async {
+    final session = _inputSession;
     final data = await Clipboard.getData('text/plain');
     final clip = data?.text ?? '';
-    if (clip.isEmpty) return;
-    _kbFocus.unfocus();
-    _setTypingBarOpen(false);
-    if (mounted && _kbOpen) setState(() => _kbOpen = false);
-    await Future.delayed(const Duration(milliseconds: 45));
-    widget.onSendText?.call(pkg, clip, enter: false);
+    if (!mounted || !_kbOpen || _sending || session != _inputSession || _expanded != pkg || clip.isEmpty) return;
+    _kbCtrl.value = TextEditingValue(text: clip, selection: TextSelection.collapsed(offset: clip.length));
+    await _sendTypedText(pkg);
   }
 
   void _expand(String pkg) {
@@ -663,8 +699,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
   }
 
   void _collapse() {
-    _kbFocus.unfocus();
-    _setTypingBarOpen(false);
+    _resetInput();
     _portal.hide();
     widget.onFocusChanged?.call(null);
     setState(() {
@@ -680,97 +715,37 @@ class _LiveDashboardState extends State<LiveDashboard> {
     final pkg = _expanded;
     final clone = widget.clones.where((item) => item.pkg == pkg).firstOrNull;
     final feed = widget.feeds[pkg];
-    final view = View.of(context);
-    final safeTop = view.padding.top / view.devicePixelRatio;
+    final safe = MediaQuery.paddingOf(context);
+    final safeTop = safe.top;
     final kbBottom = MediaQuery.viewInsetsOf(context).bottom;
 
     return Positioned.fill(
       child: Material(
         color: Colors.black,
         child: Padding(
-          padding: EdgeInsets.only(bottom: kbBottom),
-          child: Stack(
+          padding: EdgeInsets.fromLTRB(safe.left, safeTop, safe.right, kbBottom + safe.bottom),
+          // Lay out controls beside the game, never on top of its hit area.
+          child: Column(
             children: [
-              // Full-bleed game surface (optionally fills edge-to-edge on ultra-wide screens)
-              Positioned.fill(
-                child: Center(
-                  child: clone != null && feed != null && _hasFrame(feed)
-                      ? RepaintBoundary(
-                          child: RotatedBox(
-                            quarterTurns: _rotated ? 1 : 0,
-                            child: _InteractiveFeed(
-                              key: ValueKey('$_rotated:$_fillScreen'),
-                              pkg: clone.pkg,
-                              feed: feed,
-                              fill: _fillScreen,
-                              onTouch: widget.onTouch,
-                            ),
-                          ),
-                        )
-                      : Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Text(
-                            feed != null && feed.message.isNotEmpty ? feed.message : 'Live view unavailable',
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                ),
-              ),
-              // Sleek compact top bar pinned to the very top edge (floating over game, zero vertical shrink)
-              Positioned(
-                top: safeTop,
-                left: 0,
-                right: 0,
-                child: _topBarCollapsed
-                    ? Align(
-                        alignment: Alignment.topLeft,
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.65),
-                              borderRadius: BorderRadius.circular(18),
-                              border: Border.all(color: Colors.white24),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                IconButton(
-                                  tooltip: 'Back to dashboard',
-                                  constraints: const BoxConstraints(minWidth: 34, minHeight: 32),
-                                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                                  onPressed: _collapse,
-                                  icon: const Icon(Icons.arrow_back_rounded, size: 17, color: Colors.white),
-                                ),
-                                Text(
-                                  clone == null ? 'Live' : _name(clone),
-                                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 11.5),
-                                ),
-                                IconButton(
-                                  tooltip: 'Show controls',
-                                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                                  onPressed: () => setState(() => _topBarCollapsed = false),
-                                  icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: CyberColors.emerald),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      )
-                    : Container(
-                        height: 36,
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              Colors.black.withValues(alpha: 0.78),
-                              Colors.black.withValues(alpha: 0.32),
-                            ],
-                          ),
-                        ),
+              if (_topBarCollapsed)
+                SizedBox(
+                  height: 24,
+                  width: double.infinity,
+                  child: IconButton(
+                    tooltip: 'Show controls',
+                    padding: EdgeInsets.zero,
+                    onPressed: () => setState(() => _topBarCollapsed = false),
+                    icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: CyberColors.emerald),
+                  ),
+                )
+              else
+                SizedBox(
+                  height: 40,
+                  child: LayoutBuilder(builder: (_, bounds) {
+                    return SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: SizedBox(
+                        width: bounds.maxWidth < 380 ? 380 : bounds.maxWidth,
                         child: Row(
                           children: [
                             IconButton(
@@ -844,8 +819,9 @@ class _LiveDashboardState extends State<LiveDashboard> {
                               ),
                             if (clone != null && feed != null && widget.onResize != null && feed.width > feed.height)
                               GestureDetector(
+                                behavior: HitTestBehavior.opaque,
                                 onTap: () {
-                                  // Cycle FAST (640x360) -> SD (960x540) -> HD (1280x720) -> FAST (all 16-aligned!)
+                                  // Cycle FAST (640x360) -> SD (960x540) -> HD (1280x720) -> FAST
                                   if (feed.width >= 1100) {
                                     widget.onResize!(clone.pkg, 640, 360, 120);
                                   } else if (feed.width >= 800) {
@@ -855,8 +831,8 @@ class _LiveDashboardState extends State<LiveDashboard> {
                                   }
                                 },
                                 child: Container(
-                                  margin: const EdgeInsets.symmetric(horizontal: 2),
-                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                  margin: const EdgeInsets.symmetric(horizontal: 3, vertical: 4),
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
                                   decoration: BoxDecoration(
                                     color: (feed.width >= 1100
                                             ? CyberColors.cyan
@@ -929,69 +905,97 @@ class _LiveDashboardState extends State<LiveDashboard> {
                           ],
                         ),
                       ),
+                    );
+                  }),
+                ),
+              Expanded(
+                child: Center(
+                  child: clone != null && feed != null && _hasFrame(feed)
+                      ? RepaintBoundary(
+                          child: RotatedBox(
+                            quarterTurns: _rotated ? 1 : 0,
+                            child: _InteractiveFeed(
+                              key: ValueKey('$_rotated:$_fillScreen'),
+                              pkg: clone.pkg,
+                              feed: feed,
+                              fill: _fillScreen,
+                              onTouch: widget.onTouch,
+                            ),
+                          ),
+                        )
+                      : Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Text(
+                            feed != null && feed.message.isNotEmpty ? feed.message : 'Live view unavailable',
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                ),
               ),
               if (clone != null && widget.onSendText != null && _kbOpen)
-                Positioned(
-                  bottom: 0,
-                  left: 0,
-                  right: 0,
-                  child: Container(
-                    padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF0E121E),
-                      border: Border(top: BorderSide(color: CyberColors.violet.withValues(alpha: 0.45))),
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            focusNode: _kbFocus,
-                            controller: _kbCtrl,
-                            autocorrect: false,
-                            enableSuggestions: false,
-                            style: const TextStyle(color: Colors.white, fontSize: 13.5),
-                            decoration: InputDecoration(
-                              hintText: 'Type or paste code / text…',
-                              hintStyle: TextStyle(color: Colors.white.withValues(alpha: 0.45), fontSize: 12.5),
-                              isDense: true,
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                              filled: true,
-                              fillColor: const Color(0xFF171D2E),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(10),
-                                borderSide: BorderSide.none,
+                Container(
+                  padding: const EdgeInsets.fromLTRB(8, 5, 8, 5),
+                  color: const Color(0xFF0E121E),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_sendError != null)
+                        Text(_sendError!, style: const TextStyle(color: CyberColors.amber, fontSize: 12)),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              focusNode: _kbFocus,
+                              controller: _kbCtrl,
+                              readOnly: _sending,
+                              autocorrect: false,
+                              smartQuotesType: SmartQuotesType.disabled,
+                              smartDashesType: SmartDashesType.disabled,
+                              enableSuggestions: false,
+                              style: const TextStyle(color: Colors.white, fontSize: 13.5),
+                              decoration: InputDecoration(
+                                hintText: 'Type or paste code / text…',
+                                hintStyle: TextStyle(color: Colors.white.withValues(alpha: 0.45), fontSize: 12.5),
+                                isDense: true,
+                                contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                filled: true,
+                                fillColor: const Color(0xFF171D2E),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                  borderSide: BorderSide.none,
+                                ),
                               ),
+                              onSubmitted: (_) => _sendTypedText(clone.pkg, enter: true),
                             ),
-                            onSubmitted: (_) => _sendTypedText(clone.pkg, enter: true),
                           ),
-                        ),
-                        const SizedBox(width: 4),
-                        IconButton(
-                          tooltip: 'Paste clipboard directly',
-                          constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-                          padding: EdgeInsets.zero,
-                          onPressed: () => _pasteToGame(clone.pkg),
-                          icon: const Icon(Icons.content_paste_rounded, size: 18, color: CyberColors.cyan),
-                        ),
-                        IconButton(
-                          tooltip: 'Backspace',
-                          constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-                          padding: EdgeInsets.zero,
-                          onPressed: () => widget.onSendKey?.call(clone.pkg, 67),
-                          icon: const Icon(Icons.backspace_outlined, size: 18, color: Colors.white70),
-                        ),
-                        FilledButton(
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                            minimumSize: const Size(0, 34),
-                            backgroundColor: CyberColors.emerald,
-                            foregroundColor: const Color(0xFF080A10),
+                          const SizedBox(width: 4),
+                          IconButton(
+                            tooltip: 'Paste clipboard directly',
+                            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                            padding: EdgeInsets.zero,
+                            onPressed: _sending ? null : () => _pasteToGame(clone.pkg),
+                            icon: const Icon(Icons.content_paste_rounded, size: 18, color: CyberColors.cyan),
                           ),
-                          onPressed: () => _sendTypedText(clone.pkg, enter: false),
-                          child: const Text('Send', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12)),
-                        ),
-                      ],
-                    ),
+                          IconButton(
+                            tooltip: 'Backspace',
+                            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                            padding: EdgeInsets.zero,
+                            onPressed: _sending ? null : () => widget.onSendKey?.call(clone.pkg, 67),
+                            icon: const Icon(Icons.backspace_outlined, size: 18, color: Colors.white70),
+                          ),
+                          FilledButton(
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                              minimumSize: const Size(0, 34),
+                              backgroundColor: CyberColors.emerald,
+                              foregroundColor: const Color(0xFF080A10),
+                            ),
+                            onPressed: _sending ? null : () => _sendTypedText(clone.pkg, enter: false),
+                            child: const Text('Send', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12)),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
             ],
@@ -1334,7 +1338,7 @@ class _InteractiveFeed extends StatefulWidget {
 
 class _InteractiveFeedState extends State<_InteractiveFeed> with WidgetsBindingObserver {
   final _pointers = <int, Offset>{};
-  final _lastMoveAtMs = <int, int>{};
+  final _lastMove = <int, Duration>{};
 
   @override
   void initState() {
@@ -1343,11 +1347,12 @@ class _InteractiveFeedState extends State<_InteractiveFeed> with WidgetsBindingO
   }
 
   void _cancel(_InteractiveFeed target) {
-    for (final entry in _pointers.entries) {
+    if (_pointers.isNotEmpty) {
+      final entry = _pointers.entries.first;
       target.onTouch?.call(target.pkg, 'cancel', entry.key, entry.value.dx, entry.value.dy);
     }
     _pointers.clear();
-    _lastMoveAtMs.clear();
+    _lastMove.clear();
   }
 
   @override
@@ -1379,23 +1384,36 @@ class _InteractiveFeedState extends State<_InteractiveFeed> with WidgetsBindingO
     final child = LayoutBuilder(builder: (_, constraints) {
       void send(String action, PointerEvent event) {
         if (widget.onTouch == null || (action != 'down' && !_pointers.containsKey(event.pointer))) return;
-        final x = (event.localPosition.dx / constraints.maxWidth).clamp(0.0, 1.0).toDouble();
-        final y = (event.localPosition.dy / constraints.maxHeight).clamp(0.0, 1.0).toDouble();
-        if (action == 'move') {
-          final prev = _pointers[event.pointer];
-          final nowMs = DateTime.now().millisecondsSinceEpoch;
-          final lastMs = _lastMoveAtMs[event.pointer];
-          if (prev != null && lastMs != null) {
-            final dx = x - prev.dx;
-            final dy = y - prev.dy;
-            // Drop sub-pixel jitter flooding the MethodChannel while preserving every real swipe move
-            if ((nowMs - lastMs) < 12 && (dx * dx + dy * dy) < 0.000016) return;
-          }
-          _lastMoveAtMs[event.pointer] = nowMs;
+        if (action == 'cancel') {
+          // Android CANCEL ends every finger in the gesture.
+          _cancel(widget);
+          return;
         }
-        if (action == 'up' || action == 'cancel') {
+        final width = constraints.maxWidth;
+        final height = constraints.maxHeight;
+        if (width <= 0 || height <= 0) return;
+        var x = (event.localPosition.dx / width).clamp(0.0, 1.0).toDouble();
+        var y = (event.localPosition.dy / height).clamp(0.0, 1.0).toDouble();
+        final previous = _pointers[event.pointer];
+        final last = _lastMove[event.pointer];
+        // Keep tiny movements on the host from turning taps into drags
+        // on a larger virtual display. The first real swipe is sent immediately.
+        if (previous != null && last == null) {
+          final dx = (x - previous.dx) * width;
+          final dy = (y - previous.dy) * height;
+          if (dx * dx + dy * dy <= 9) {
+            if (action == 'move') return;
+            x = previous.dx;
+            y = previous.dy;
+          }
+        }
+        if (action == 'move') {
+          if (last != null && event.timeStamp - last < const Duration(milliseconds: 8)) return;
+          _lastMove[event.pointer] = event.timeStamp;
+        }
+        if (action == 'up') {
           _pointers.remove(event.pointer);
-          _lastMoveAtMs.remove(event.pointer);
+          _lastMove.remove(event.pointer);
         } else {
           _pointers[event.pointer] = Offset(x, y);
         }

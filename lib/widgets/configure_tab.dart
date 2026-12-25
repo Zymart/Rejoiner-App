@@ -312,7 +312,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
           children: [
             _switchTile(
               title: 'Low-Lag FPS Optimization',
-              subtitle: 'Disables Android system animations for smoother multi-clone AFK',
+              subtitle: 'Starts games at 640×360 to reduce load. Change quality in Live view.',
               value: _cfg.fpsOptimization,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(fpsOptimization: v)),
             ),

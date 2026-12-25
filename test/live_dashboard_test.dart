@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:delta_cloner/models/clone_models.dart';
 import 'package:delta_cloner/models/live_state.dart';
 import 'package:delta_cloner/theme/cyber_theme.dart';
@@ -27,6 +29,7 @@ Widget _app({
   ValueChanged<List<String>>? upgrade,
   ValueChanged<String>? launch,
   LiveTouch? touch,
+  LiveSendText? sendText,
 }) {
   return MaterialApp(
     theme: buildCyberTheme(),
@@ -47,6 +50,7 @@ Widget _app({
         onUpgrade: upgrade,
         onLaunchLive: launch,
         onLiveTouch: touch,
+        onSendTextLive: sendText,
         onTogglePause: () => fail('Unexpected pause'),
         onToggleRejoiner: () => fail('Unexpected start or stop'),
       ),
@@ -55,6 +59,17 @@ Widget _app({
 }
 
 Finder _texture(int id) => find.byWidgetPredicate((w) => w is Texture && w.textureId == id);
+
+Future<void> _openEditor(WidgetTester tester, LiveSendText sendText) async {
+  await _phone(tester);
+  await tester.pumpWidget(_app(live: _active, sendText: sendText));
+  await tester.tapAt(tester.getCenter(_texture(7)));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byTooltip('Show keyboard'));
+  await tester.pumpAndSettle();
+  await tester.enterText(find.byType(TextField), 'Draft 42');
+  await tester.pump();
+}
 
 void main() {
   testWidgets('All licensed users see Live Dashboard with no Floating mode switcher', (tester) async {
@@ -196,5 +211,89 @@ void main() {
     final size = tester.getSize(_texture(21));
     expect(size.width / size.height, closeTo(9 / 16, .001));
     expect(find.text('Coming soon'), findsNothing);
+  });
+
+  testWidgets('Landscape top row receives jittery taps below both toolbar sizes', (tester) async {
+    await _phone(tester);
+    final events = <(String, Offset)>[];
+    await tester.pumpWidget(_app(
+      live: _active,
+      touch: (pkg, action, pointer, x, y) => events.add((action, Offset(x, y))),
+    ));
+    await tester.tapAt(tester.getCenter(_texture(7)));
+    await tester.binding.setSurfaceSize(const Size(820, 390));
+    await tester.pumpAndSettle();
+
+    for (final tooltip in ['Hide top bar', 'Show controls']) {
+      final control = find.byTooltip(tooltip);
+      final game = tester.getRect(_texture(7));
+      expect(tester.getRect(control).bottom, lessThanOrEqualTo(game.top));
+      final finger = await tester.startGesture(game.topCenter + const Offset(0, 1));
+      await finger.moveBy(const Offset(2, 1));
+      await finger.up();
+      expect(events.map((e) => e.$1), ['down', 'up']);
+      expect(events.first.$2.dx, closeTo(.5, .001));
+      expect(events.first.$2.dy, closeTo(1 / game.height, .001));
+      expect(events.last.$2, events.first.$2);
+      events.clear();
+      await tester.tap(control);
+      await tester.pumpAndSettle();
+      expect(events, isEmpty);
+    }
+  });
+
+  testWidgets('Rejected typing preserves the draft until a successful retry', (tester) async {
+    final sent = <(String, String, bool)>[];
+    await _openEditor(tester, (pkg, text, {bool enter = false}) async {
+      sent.add((pkg, text, enter));
+      return sent.length == 1 ? 'unavailable' : 'ok';
+    });
+    final field = find.byType(TextField);
+    await tester.tap(find.text('Send'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, 'Draft 42');
+    expect(find.textContaining('try Send again'), findsOneWidget);
+    await tester.tap(find.text('Send'));
+    await tester.pumpAndSettle();
+    expect(sent, [(_one, 'Draft 42', false), (_one, 'Draft 42', false)]);
+    expect(field, findsNothing);
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    expect(find.textContaining('try Send again'), findsNothing);
+  });
+
+  testWidgets('Collapsing before the next frame cancels queued typing', (tester) async {
+    final sent = <String>[];
+    await _openEditor(tester, (pkg, text, {bool enter = false}) async {
+      sent.add(text);
+      return 'ok';
+    });
+    await tester.tap(find.text('Send'));
+    // Do not pump between taps. The editor hands off text at the end of the frame.
+    await tester.tap(find.byTooltip('Back to dashboard'));
+    await tester.pumpAndSettle();
+    expect(sent, isEmpty);
+    expect(find.byType(TextField), findsNothing);
+    expect(_texture(9), findsOneWidget);
+  });
+
+  testWidgets('Repeated Send taps cannot duplicate a pending request', (tester) async {
+    final pending = Completer<String>();
+    final sent = <String>[];
+    await _openEditor(tester, (pkg, text, {bool enter = false}) {
+      sent.add(text);
+      return pending.future;
+    });
+    await tester.tap(find.text('Send'));
+    await tester.tap(find.text('Send'));
+    await tester.pumpAndSettle();
+    expect(sent, ['Draft 42']);
+    expect(tester.widget<TextField>(find.byType(TextField)).readOnly, isTrue);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Send')).onPressed, isNull);
+    pending.complete('ok');
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    expect(sent, ['Draft 42']);
   });
 }

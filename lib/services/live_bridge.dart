@@ -109,11 +109,11 @@ class LiveBridge extends ValueNotifier<LiveState> {
     });
   }
 
-  Future<void> sendText(String pkg, String text, {bool enter = false}) async {
-    if (_closed || !_owner || !value.enabled || pkg.isEmpty) return;
-    await _channel.invokeMethod<void>('sendText', {
+  Future<String> sendText(String pkg, String text, {bool enter = false}) async {
+    if (_closed || !_owner || !value.enabled || value.feeds[pkg]?.ready != true) return 'unavailable';
+    return await _channel.invokeMethod<String>('sendText', {
       'pkg': pkg, 'text': text, 'enter': enter,
-    });
+    }) ?? 'unavailable';
   }
 
   Future<void> sendKey(String pkg, int keyCode) async {

@@ -29,18 +29,6 @@ object LiveDashboard {
     private const val LIVE_VERSION = 3
     private const val SERVICE = "com.robloxcloner.runtime.LiveSessionService"
     private const val PERMISSION = "com.roblox.cloner.permission.LIVE_SESSION"
-    // Portrait: 1080x1920 @ 320dpi (proven unclipped 2-Step Verification WebView on Seaphone: 411dp even at 420dpi fallback!)
-    // Landscape: 960x540 @ 180dpi (16-aligned exact 16:9 -> 1.8x fewer pixels than 720p with zero stride misalignment!)
-    // Eco / Ultra-AFK: 320x180 @ 100dpi (16x fewer pixels — lets low-RAM cloud phones hold 6-9+ clones smoothly!)
-    private const val LAND_WIDTH = 960
-    private const val LAND_HEIGHT = 540
-    private const val LAND_DPI = 180
-    private const val PORT_WIDTH = 1080
-    private const val PORT_HEIGHT = 1920
-    private const val PORT_DPI = 320
-    private const val ECO_WIDTH = 320
-    private const val ECO_HEIGHT = 180
-    private const val ECO_DPI = 100
     private const val START = 1
     private const val TOUCH = 2
     private const val END = 3
@@ -57,6 +45,8 @@ object LiveDashboard {
     private var engine: FlutterEngine? = null
     private var channel: MethodChannel? = null
     private val sessions = mutableMapOf<String, Session>()
+    // Survive a display restart, but forget manual quality when the user stops the session.
+    private val landscapeChoices = mutableMapOf<String, LiveDisplayMode>()
     private val blocked = ConcurrentHashMap.newKeySet<String>()
     private val legacy = linkedSetOf<String>()
     @Volatile private var scanning = false
@@ -123,7 +113,11 @@ object LiveDashboard {
             it.setMethodCallHandler { call, result ->
                 if (!LicenseManager.isLicensedInSession()) {
                     if (selected) disable(false)
-                    result.success(if (call.method == "touch") null else snapshot())
+                    when (call.method) {
+                        "touch", "sendKey", "typing", "focus" -> result.success(null)
+                        "sendText" -> result.success("unavailable")
+                        else -> result.success(snapshot())
+                    }
                     return@setMethodCallHandler
                 }
                 when (call.method) {
@@ -148,7 +142,7 @@ object LiveDashboard {
                     "touch" -> {
                         if (enabled()) {
                             val pkg = call.argument<String>("pkg")
-                            if (pkg != null) sessions[pkg]?.touch(call.arguments as? Map<*, *>)
+                            if (pkg != null && pkg == focusedPkg) sessions[pkg]?.touch(call.arguments as? Map<*, *>)
                         }
                         result.success(null)
                     }
@@ -188,7 +182,7 @@ object LiveDashboard {
                         val pkg = call.argument<String>("pkg").orEmpty()
                         val w = (call.argument<Number>("width"))?.toInt() ?: 0
                         val h = (call.argument<Number>("height"))?.toInt() ?: 0
-                        val dpi = (call.argument<Number>("dpi"))?.toInt() ?: PORT_DPI
+                        val dpi = (call.argument<Number>("dpi"))?.toInt() ?: LiveDisplayMode.HOME.dpi
                         if (enabled() && pkg.isNotBlank() && w >= 320 && h >= 320) {
                             sessions[pkg]?.resizeDisplay(w, h, dpi)
                         }
@@ -198,19 +192,25 @@ object LiveDashboard {
                         val pkg = call.argument<String>("pkg").orEmpty()
                         val text = call.argument<String>("text").orEmpty()
                         val enter = call.argument<Boolean>("enter") == true
-                        if (enabled() && pkg.isNotBlank()) sendTextToDisplay(pkg, text, enter)
-                        result.success(null)
+                        val queued = acceptsInput(pkg) && RootDisplayClient.sendText(pkg, text, enter) { status ->
+                            result.success(status)
+                        }
+                        if (!queued) result.success("unavailable")
                     }
                     "sendKey" -> {
                         val pkg = call.argument<String>("pkg").orEmpty()
                         val code = (call.argument<Number>("keyCode"))?.toInt() ?: 0
-                        if (enabled() && pkg.isNotBlank() && code > 0) sendKeyToDisplay(pkg, code)
+                        if (acceptsInput(pkg) && code > 0) RootDisplayClient.sendKey(pkg, code)
                         result.success(null)
                     }
                     "focus" -> {
                         val pkg = call.argument<String>("pkg").orEmpty()
                         val nextFocus = if (enabled() && pkg.isNotBlank()) pkg else null
                         val prevFocus = focusedPkg
+                        if (prevFocus != nextFocus) {
+                            typingBarOpen = false
+                            if (prevFocus != null) RootDisplayClient.cancelInput(prevFocus)
+                        }
                         focusedPkg = nextFocus
                         if (ecoMode && enabled()) {
                             if (prevFocus != null && prevFocus != nextFocus) {
@@ -223,7 +223,7 @@ object LiveDashboard {
                         result.success(null)
                     }
                     "typing" -> {
-                        typingBarOpen = call.argument<Boolean>("open") == true
+                        typingBarOpen = focusedPkg != null && call.argument<Boolean>("open") == true
                         result.success(null)
                     }
                     "eco" -> {
@@ -312,6 +312,8 @@ object LiveDashboard {
                         pkg to (support(app, pkg) to (row["isRunning"] == true))
                     }
             }
+            val optimized = moveRunning && rows.getOrNull()?.values?.any { it.second } == true &&
+                RejoinerEngine.loadConfig(app).fpsOptimization
             main.post {
                 if (version != generation || !enabled()) return@post
                 scanning = false
@@ -326,7 +328,7 @@ object LiveDashboard {
                         if (active.contains(pkg)) continue
                         val (status, running) = pair
                         record(pkg, status)
-                        if (moveRunning && running && status.uid != null) open(pkg, status.uid, "", true)
+                        if (moveRunning && running && status.uid != null) open(pkg, status.uid, "", optimized)
                     }
                     if (legacy.isEmpty()) message = ""
                 }
@@ -404,6 +406,7 @@ object LiveDashboard {
         val wasLive = selected
         selected = false
         focusedPkg = null
+        typingBarOpen = false
         if (restore) {
             app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE).edit().putBoolean(KEY_LIVE_ENABLED, false).apply()
         }
@@ -416,6 +419,7 @@ object LiveDashboard {
         message = ""
         val previous = sessions.values.toList()
         sessions.clear()
+        landscapeChoices.clear()
         publish()
         previous.forEach { it.close(restore) }
         if (previous.any { it.rootMode } || RootDisplayClient.isConnected()) {
@@ -439,8 +443,10 @@ object LiveDashboard {
             }
             return false
         }
+        // loadConfig may need the backup vault, so read it on the launch worker.
+        val optimized = RejoinerEngine.loadConfig(ctx).fpsOptimization
         main.post {
-            if (version == generation && enabled()) open(pkg, uid, uri, true)
+            if (version == generation && enabled()) open(pkg, uid, uri, optimized)
         }
         return true
     }
@@ -470,10 +476,11 @@ object LiveDashboard {
             worker.execute {
                 RobloxInspector.stopPackage(pkg)
                 runCatching { Thread.sleep(450) }
+                val optimized = RejoinerEngine.loadConfig(app).fpsOptimization
                 main.post {
                     if (version == generation && enabled()) {
                         notices.remove(pkg)
-                        open(pkg, uid, uri, true)
+                        open(pkg, uid, uri, optimized)
                     }
                 }
             }
@@ -484,7 +491,7 @@ object LiveDashboard {
     fun dispatchHardwareKey(event: android.view.KeyEvent): Boolean {
         if (typingBarOpen) return false
         val pkg = focusedPkg ?: return false
-        if (!enabled() || !RootDisplayClient.displayIds.containsKey(pkg)) return false
+        if (!acceptsInput(pkg)) return false
         val code = event.keyCode
         // Never swallow Android system navigation/volume/power keys
         if (code == android.view.KeyEvent.KEYCODE_BACK ||
@@ -498,28 +505,19 @@ object LiveDashboard {
         if (event.action == android.view.KeyEvent.ACTION_MULTIPLE) {
             val chars = event.characters
             if (!chars.isNullOrEmpty()) {
-                RootDisplayClient.sendText(pkg, chars, false)
-                return true
+                return RootDisplayClient.sendText(pkg, chars, false)
             }
             return false
         }
         if (event.action == android.view.KeyEvent.ACTION_DOWN || event.action == android.view.KeyEvent.ACTION_UP) {
-            RootDisplayClient.sendKey(pkg, code, event.metaState, event.action)
-            return true
+            return RootDisplayClient.sendKey(pkg, code, event.metaState, event.action)
         }
         return false
     }
 
-    private fun sendTextToDisplay(pkg: String, text: String, pressEnter: Boolean) {
-        if (!RootDisplayClient.displayIds.containsKey(pkg)) return
-        // Inject directly via IInputManager KeyEvents (works across Android 9-15, zero shell lag!)
-        RootDisplayClient.sendText(pkg, text, pressEnter)
-    }
-
-    private fun sendKeyToDisplay(pkg: String, keyCode: Int) {
-        if (!RootDisplayClient.displayIds.containsKey(pkg)) return
-        RootDisplayClient.sendKey(pkg, keyCode, 0, -1)
-    }
+    private fun acceptsInput(pkg: String): Boolean =
+        enabled() && focusedPkg == pkg && sessions[pkg]?.ready == true &&
+            (RootDisplayClient.displayIds[pkg] ?: -1) > 0
 
     private fun setMutedMany(requested: List<String>, mute: Boolean) {
         val targets = requested.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -541,6 +539,7 @@ object LiveDashboard {
 
     private fun stopOne(pkg: String) {
         val prev = sessions.remove(pkg)
+        landscapeChoices.remove(pkg)
         active.remove(pkg)
         notices.remove(pkg)
         publish()
@@ -551,9 +550,12 @@ object LiveDashboard {
     }
 
     private fun stopMany(requested: List<String>) {
-        val targets = (requested.ifEmpty { sessions.keys.toList() }).distinct()
+        val targets = (requested.ifEmpty {
+            sessions.keys + notices.filterValues { it == "Restarting…" }.keys
+        }).distinct()
         for (pkg in targets) {
             val prev = sessions.remove(pkg)
+            landscapeChoices.remove(pkg)
             active.remove(pkg)
             notices.remove(pkg)
             prev?.close(false)
@@ -579,14 +581,15 @@ object LiveDashboard {
             runCatching { Thread.sleep(350) }
             val status = support(app, pkg)
             val uid = status.uid
+            val optimized = RejoinerEngine.loadConfig(app).fpsOptimization
             main.post {
-                if (version != generation || !enabled()) return@post
+                if (version != generation || !enabled() || notices[pkg] != "Restarting…") return@post
                 if (uid == null) {
                     record(pkg, status)
                     publish()
                 } else {
                     notices.remove(pkg)
-                    open(pkg, uid, savedUri, true)
+                    open(pkg, uid, savedUri, optimized)
                 }
             }
         }
@@ -610,25 +613,33 @@ object LiveDashboard {
                 if (version != generation || !enabled()) return@execute
                 RobloxInspector.stopPackage(pkg)
             }
-            runCatching { Thread.sleep(450) }
-            for ((idx, pkg) in targets.withIndex()) {
-                if (version != generation || !enabled()) return@execute
-                val status = support(app, pkg)
-                val uid = status.uid
-                main.post {
-                    if (version != generation || !enabled()) return@post
-                    if (uid == null) {
-                        record(pkg, status)
-                        publish()
-                    } else {
-                        notices.remove(pkg)
-                        open(pkg, uid, savedUris[pkg].orEmpty(), true)
+            val optimized = RejoinerEngine.loadConfig(app).fpsOptimization
+            // The same worker opens surfaces and launches activities. Sleeping in a
+            // loop here used to queue all the expensive starts behind the last delay.
+            fun restartNext(index: Int) {
+                if (version != generation || !enabled() || index >= targets.size) return
+                val pkg = targets[index]
+                worker.execute {
+                    val status = support(app, pkg)
+                    main.post {
+                        if (version != generation || !enabled()) return@post
+                        if (notices[pkg] == "Restarting…") {
+                            val uid = status.uid
+                            if (uid == null) {
+                                record(pkg, status)
+                                publish()
+                            } else {
+                                notices.remove(pkg)
+                                open(pkg, uid, savedUris[pkg].orEmpty(), optimized)
+                            }
+                        }
+                        if (index + 1 < targets.size) {
+                            main.postDelayed({ restartNext(index + 1) }, 900L)
+                        }
                     }
                 }
-                if (idx + 1 < targets.size) {
-                    runCatching { Thread.sleep(900) }
-                }
             }
+            main.postDelayed({ restartNext(0) }, 450L)
         }
     }
 
@@ -675,11 +686,12 @@ object LiveDashboard {
         return ""
     }
 
-    private fun open(pkg: String, uid: Int, uri: String, launch: Boolean) {
+    private fun open(pkg: String, uid: Int, uri: String, optimized: Boolean) {
         val renderer = engine?.renderer ?: return
         val existing = sessions[pkg]
         if (existing != null) {
-            if (uri.isNotBlank() && launch) existing.startGame(uri)
+            existing.optimized = optimized
+            if (uri.isNotBlank()) existing.startGame(uri)
             return
         }
         val useRoot = RobloxInspector.isRootAvailable()
@@ -694,21 +706,11 @@ object LiveDashboard {
             fallback(pkg, uri, "Preview unavailable.")
             return
         }
-        // Always start in Portrait so Login, 2FA, and Home screens NEVER get stuck in Landscape.
-        // RootDisplayDaemon auto-switches to Landscape only when Roblox actually enters a 3D game!
-        val fullW = PORT_WIDTH
-        val fullH = PORT_HEIGHT
-        val fullDpi = PORT_DPI
-        val startInEco = ecoMode && focusedPkg != pkg
-        val initW = if (startInEco) ECO_HEIGHT else fullW
-        val initH = if (startInEco) ECO_WIDTH else fullH
-        val initDpi = if (startInEco) ECO_DPI else fullDpi
         val session = Session(
             pkg, uid, texture, uri,
             rootMode = useRoot,
-            width = initW, height = initH, dpi = initDpi,
-            savedWidth = fullW, savedHeight = fullH, savedDpi = fullDpi,
-            isEco = startInEco
+            optimized = optimized,
+            isEco = ecoMode && focusedPkg != pkg
         )
         sessions[pkg] = session
         active.add(pkg)
@@ -716,7 +718,7 @@ object LiveDashboard {
         legacy.remove(pkg)
         notices.remove(pkg)
         publish()
-        if (useRoot) session.startRoot(launch) else session.bind(launch)
+        if (useRoot) session.startRoot(true) else session.bind(true)
     }
 
     private fun fallback(pkg: String, uri: String, reason: String) {
@@ -763,15 +765,18 @@ object LiveDashboard {
         val uid: Int,
         val texture: TextureRegistry.SurfaceProducer,
         var uri: String,
-        val rootMode: Boolean = false,
-        var width: Int = PORT_WIDTH,
-        var height: Int = PORT_HEIGHT,
-        var dpi: Int = PORT_DPI,
-        var savedWidth: Int = PORT_WIDTH,
-        var savedHeight: Int = PORT_HEIGHT,
-        var savedDpi: Int = PORT_DPI,
-        var isEco: Boolean = false
+        val rootMode: Boolean,
+        var optimized: Boolean,
+        var isEco: Boolean
     ) : ServiceConnection {
+        private var fullMode = LiveDisplayMode.launch(
+            uri.isNotBlank(), optimized, app.resources.displayMetrics.densityDpi, landscapeChoices[pkg]
+        )
+        private var mode = fullMode.render(isEco)
+        val width get() = mode.width
+        val height get() = mode.height
+        private val dpi get() = mode.dpi
+        private var followHomeRotation = uri.isBlank()
         var ready = false
         var detail = "Opening game…"
         private var remote: Messenger? = null
@@ -833,12 +838,19 @@ object LiveDashboard {
         fun onRootReady(displayId: Int) {
             if (sessions[pkg] !== this || released) return
             main.removeCallbacks(timeout)
+            val first = !ready
             ready = true
             detail = ""
-            publish()
+            // A join or Eco change can arrive while CMD_OPEN is still in flight.
+            val resized = applySurface()
+            if (released) return
+            if (first || resized) publish()
             if (shouldLaunch && displayId > 0) {
+                shouldLaunch = false
                 val link = uri
+                val setup = if (first || resized) windowSetup(displayId) + "sleep 0.08; " else ""
                 worker.execute {
+                    if (RootDisplayClient.displayIds[pkg] != displayId) return@execute
                     val comp = resolveEntryComponent(pkg, link).replace("'", "")
                     val safePkg = pkg.replace("'", "")
                     val safeUri = link.replace("'", "")
@@ -857,13 +869,7 @@ object LiveDashboard {
                     val mutePrefix = if (muted.contains(pkg)) {
                         "appops set '$safePkg' PLAY_AUDIO ignore >/dev/null 2>&1; "
                     } else ""
-                    val wmPrefix = mutePrefix +
-                        "wm size ${width}x${height} -d $displayId >/dev/null 2>&1 || true; " +
-                        "wm density $dpi -d $displayId >/dev/null 2>&1 || true; " +
-                        "wm set-ignore-orientation-request -d $displayId true >/dev/null 2>&1 || true; " +
-                        "wm fixed-to-user-rotation -d $displayId enabled >/dev/null 2>&1 || true; " +
-                        "sleep 0.08; "
-                    var out = RobloxInspector.execRoot(wmPrefix + cmd, timeoutSec = 15L)
+                    var out = RobloxInspector.execRoot(mutePrefix + setup + cmd, timeoutSec = 15L)
                     // After a ReLife reinstall/update, the old VirtualDisplay was destroyed so Android may print
                     // "Warning: Activity not started..." leaving the new VirtualDisplay solid black.
                     // Relaunch cleanly with `-S` onto the new displayId so it always renders!
@@ -871,7 +877,8 @@ object LiveDashboard {
                         out.contains("current task has been brought to the front", true)
                     ) {
                         val forceCmd = cmd.replaceFirst("am start ", "am start -S ")
-                        out = RobloxInspector.execRoot(wmPrefix + forceCmd, timeoutSec = 15L)
+                        if (RootDisplayClient.displayIds[pkg] != displayId) return@execute
+                        out = RobloxInspector.execRoot(forceCmd, timeoutSec = 15L)
                     }
                     if (out.contains("Error:", true) || out.contains("Exception", true) || out.contains("unable to resolve", true)) {
                         main.post { failed("am start #$displayId: ${out.take(90)}") }
@@ -891,63 +898,83 @@ object LiveDashboard {
         }
 
         fun onRootResized(displayId: Int, w: Int, h: Int, newDpi: Int) {
-            if (sessions[pkg] !== this || released) return
-            resizeDisplay(w, h, newDpi)
+            if (sessions[pkg] !== this || released || RootDisplayClient.displayIds[pkg] != displayId) return
+            // The daemon signals an app-requested landscape transition. A late
+            // rotation must never overwrite a manual quality or portrait choice.
+            if (!followHomeRotation || w <= h || newDpi <= 0) return
+            followHomeRotation = false
+            fullMode = LiveDisplayMode.game(optimized, landscapeChoices[pkg])
+            applyResize()
         }
 
         fun enterEco() {
             if (!rootMode || released || sessions[pkg] !== this || isEco) return
-            savedWidth = width
-            savedHeight = height
-            savedDpi = dpi
             isEco = true
-            val ecoW = if (savedWidth >= savedHeight) ECO_WIDTH else ECO_HEIGHT
-            val ecoH = if (savedWidth >= savedHeight) ECO_HEIGHT else ECO_WIDTH
-            resizeDisplay(ecoW, ecoH, ECO_DPI, keepEcoFlag = true)
+            applyResize()
         }
 
         fun exitEco() {
             if (!rootMode || released || sessions[pkg] !== this || !isEco) return
             isEco = false
-            val targetW = if (savedWidth >= 480) savedWidth else PORT_WIDTH
-            val targetH = if (savedHeight >= 480) savedHeight else PORT_HEIGHT
-            val targetDpi = if (savedDpi in 120..420) savedDpi else PORT_DPI
-            resizeDisplay(targetW, targetH, targetDpi, keepEcoFlag = true)
+            applyResize()
         }
 
-        fun resizeDisplay(w: Int, h: Int, newDpi: Int, keepEcoFlag: Boolean = false) {
+        fun resizeDisplay(w: Int, h: Int, newDpi: Int) {
             if (!rootMode || released || sessions[pkg] !== this) return
-            width = w
-            height = h
-            dpi = newDpi
-            if (!keepEcoFlag) {
-                isEco = (w.toLong() * h.toLong() <= 90000L)
-                if (!isEco) {
-                    savedWidth = w
-                    savedHeight = h
-                    savedDpi = newDpi
-                }
+            val request = LiveDisplayMode(w, h, newDpi)
+            fullMode = if (fullMode.isLandscapeToggle(request)) {
+                LiveDisplayMode.game(optimized, landscapeChoices[pkg])
+            } else {
+                if (w > h) landscapeChoices[pkg] = request
+                request
             }
+            followHomeRotation = false
+            applyResize()
+        }
+
+        private fun applySurface(): Boolean {
+            val next = fullMode.render(isEco)
+            if (mode.matches(next)) return false
             val freshSurface = runCatching {
-                texture.setSize(w, h)
+                texture.setSize(next.width, next.height)
                 texture.surface
-            }.getOrNull()
-            RootDisplayClient.resize(pkg, w, h, newDpi, freshSurface)
-            val dId = RootDisplayClient.displayIds[pkg]
-            if (dId != null && dId > 0) {
-                worker.execute {
-                    RobloxInspector.execRoot(
-                        "wm size ${w}x${h} -d $dId >/dev/null 2>&1 || true; " +
-                            "wm density $newDpi -d $dId >/dev/null 2>&1 || true",
-                        timeoutSec = 4L
-                    )
+            }.getOrNull() ?: run {
+                failed("Preview surface unavailable.")
+                return false
+            }
+            mode = next
+            RootDisplayClient.resize(pkg, width, height, dpi, freshSurface)
+            return true
+        }
+
+        // Let a game opened from Home signal landscape via the daemon's rotation
+        // check. Pin direct joins and explicit orientations on this display only.
+        private fun windowSetup(displayId: Int): String {
+            val followApp = followHomeRotation && !isEco
+            val rotation = if (followApp) "disabled" else "enabled"
+            return "wm size ${width}x${height} -d $displayId >/dev/null 2>&1 || true; " +
+                "wm density $dpi -d $displayId >/dev/null 2>&1 || true; " +
+                "wm set-ignore-orientation-request -d $displayId ${!followApp} >/dev/null 2>&1 || true; " +
+                "wm fixed-to-user-rotation -d $displayId $rotation >/dev/null 2>&1 || true; "
+        }
+
+        private fun applyResize() {
+            if (!ready) return
+            val displayId = RootDisplayClient.displayIds[pkg]?.takeIf { it > 0 } ?: return
+            if (!applySurface()) return
+            val setup = windowSetup(displayId)
+            worker.execute {
+                if (RootDisplayClient.displayIds[pkg] == displayId) {
+                    RobloxInspector.execRoot(setup, timeoutSec = 4L)
                 }
             }
             publish()
         }
 
         fun startRoot(launch: Boolean) {
+            ready = false
             shouldLaunch = launch
+            mode = fullMode.render(isEco)
             detail = "Starting private display…"
             main.removeCallbacks(timeout)
             main.postDelayed(timeout, 25000)
@@ -1014,7 +1041,18 @@ object LiveDashboard {
             uri = link
             shouldLaunch = launch
             if (rootMode) {
-                startRoot(launch)
+                if (link.isNotBlank()) {
+                    followHomeRotation = false
+                    fullMode = LiveDisplayMode.game(optimized, landscapeChoices[pkg])
+                }
+                // An outstanding open will pick up the newest URI in onRootReady.
+                if (!ready) return
+                val displayId = RootDisplayClient.displayIds[pkg]
+                if (displayId != null && displayId > 0 && RootDisplayClient.isConnected()) {
+                    onRootReady(displayId)
+                } else {
+                    startRoot(launch)
+                }
                 return
             }
             if (remote == null) return

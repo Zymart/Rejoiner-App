@@ -52,6 +52,7 @@ public final class RootDisplayDaemon {
     static final int EV_CLOSED = 12;
     static final int EV_RESIZED = 13;
     static final int EV_SNAPSHOT = 14;
+    static final int EV_TEXT_RESULT = 15;
 
     private static final int FLAG_PUBLIC = 1;
     private static final int FLAG_OWN_CONTENT_ONLY = 1 << 3;
@@ -96,7 +97,8 @@ public final class RootDisplayDaemon {
             props.id = id;
             props.toolType = MotionEvent.TOOL_TYPE_FINGER;
             coords.pressure = 1f;
-            coords.size = 1f;
+            // Normalized contact area, not pressure. 1.0 describes the largest contact.
+            coords.size = 0.05f;
         }
     }
 
@@ -369,7 +371,7 @@ public final class RootDisplayDaemon {
                 resizeDisplay(pkg, b);
                 break;
             case CMD_TEXT:
-                handleText(pkg, b);
+                sendEvent(msg.replyTo, EV_TEXT_RESULT, pkg, b.getInt("displayId", -1), handleText(pkg, b));
                 break;
             case CMD_KEY:
                 handleKey(pkg, b);
@@ -409,6 +411,13 @@ public final class RootDisplayDaemon {
         Entry existing = entries.get(pkg);
         if (existing != null && existing.vd != null) {
             try {
+                cancelGesture(existing);
+                if (existing.width != width || existing.height != height) {
+                    existing.vd.resize(width, height, dpi);
+                    existing.width = width;
+                    existing.height = height;
+                    existing.autoLandscapeRequested = width > height;
+                }
                 existing.vd.setSurface(surface);
                 if (existing.surface != null && existing.surface != surface) existing.surface.release();
                 existing.surface = surface;
@@ -663,6 +672,7 @@ public final class RootDisplayDaemon {
         int dpi = Math.max(80, Math.min(480, b.getInt("dpi", 180)));
         Surface newSurface = b.getParcelable("surface");
         try {
+            cancelGesture(e);
             // Detach -> resize -> re-attach fresh Surface so BufferQueue matches new (w, h) with ZERO stretching!
             e.vd.setSurface(null);
             e.vd.resize(w, h, dpi);
@@ -680,12 +690,30 @@ public final class RootDisplayDaemon {
             }
             System.err.println(TAG + " resized+reattached " + pkg + " -> " + w + "x" + h + "@" + dpi);
         } catch (Throwable t) {
+            try {
+                if (e.surface != null && e.surface.isValid()) e.vd.setSurface(e.surface);
+            } catch (Throwable ignored) {}
             System.err.println(TAG + " resize failed: " + t);
         }
     }
 
-    private void handleTouch(String pkg, Bundle b) {
+    private void cancelGesture(Entry e) {
+        if (e.pointers.isEmpty()) return;
+        injectMotion(e, MotionEvent.ACTION_CANCEL, null);
+        e.pointers.clear();
+    }
+
+    // A package can be relaunched onto a new display while an old message is queued.
+    // Never send a stale event to a replacement display or to the phone itself.
+    private Entry inputTarget(String pkg, Bundle b) {
         Entry e = entries.get(pkg);
+        if (e == null || e.displayId <= 0 || e.displayId != b.getInt("displayId", -1)
+                || setDisplayIdMethod == null || inputManager == null || injectMethod == null) return null;
+        return e;
+    }
+
+    private void handleTouch(String pkg, Bundle b) {
+        Entry e = inputTarget(pkg, b);
         if (e == null) return;
         String action = b.getString("action", "");
         int pointer = b.getInt("pointer", -1);
@@ -696,10 +724,7 @@ public final class RootDisplayDaemon {
         float py = Math.max(0f, Math.min(e.height - 1f, ny * e.height));
 
         if ("cancel".equals(action)) {
-            if (!e.pointers.isEmpty()) {
-                injectMotion(e, MotionEvent.ACTION_CANCEL, null);
-                e.pointers.clear();
-            }
+            cancelGesture(e);
             return;
         }
 
@@ -743,12 +768,17 @@ public final class RootDisplayDaemon {
         }
         ps.coords.x = px;
         ps.coords.y = py;
-        injectMotion(e, evAction, ps);
+        if (!injectMotion(e, evAction, ps)) {
+            // Don't leave a ghost finger after a rejected down/up transition.
+            if (evAction == MotionEvent.ACTION_DOWN) e.pointers.clear();
+            else cancelGesture(e);
+            return;
+        }
         if ("up".equals(action)) e.pointers.remove(pointer);
     }
 
-    private void injectMotion(Entry e, int action, PointerState changed) {
-        if (inputManager == null || injectMethod == null) return;
+    private boolean injectMotion(Entry e, int action, PointerState changed) {
+        if (inputManager == null || injectMethod == null || setDisplayIdMethod == null || e.displayId <= 0) return false;
         int count = e.pointers.size();
         MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[count];
         MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[count];
@@ -769,60 +799,51 @@ public final class RootDisplayDaemon {
                 InputDevice.SOURCE_TOUCHSCREEN, 0
         );
         try {
-            if (setDisplayIdMethod != null) {
-                setDisplayIdMethod.invoke(ev, e.displayId);
-            }
+            setDisplayIdMethod.invoke(ev, e.displayId);
             Object ok = injectMethod.invoke(inputManager, ev, 0 /* INJECT_INPUT_EVENT_MODE_ASYNC */);
             if (Boolean.FALSE.equals(ok)) {
                 System.err.println(TAG + " injectInputEvent returned false for display=" + e.displayId);
+                return false;
             }
+            return true;
         } catch (Throwable t) {
             Throwable c = t.getCause() != null ? t.getCause() : t;
             System.err.println(TAG + " injectInputEvent failed: " + c.getClass().getSimpleName() + ": " + c.getMessage());
+            return false;
         } finally {
             ev.recycle();
         }
     }
 
-    private void handleText(String pkg, Bundle b) {
-        Entry e = entries.get(pkg);
-        if (e == null) return;
+    private String handleText(String pkg, Bundle b) {
+        Entry e = inputTarget(pkg, b);
+        if (e == null) return "unavailable";
         String text = b.getString("text", "");
-        boolean enter = b.getBoolean("enter", false);
+        boolean accepted = false;
         if (!text.isEmpty()) {
-            boolean sent = false;
-            if (inputManager != null && injectMethod != null) {
-                try {
-                    android.view.KeyCharacterMap kcm = android.view.KeyCharacterMap.load(
-                            android.view.KeyCharacterMap.VIRTUAL_KEYBOARD);
-                    android.view.KeyEvent[] events = kcm.getEvents(text.toCharArray());
-                    if (events != null && events.length > 0) {
-                        for (android.view.KeyEvent kev : events) {
-                            injectKeyEvent(e.displayId, kev);
-                        }
-                        sent = true;
-                    }
-                } catch (Throwable t) {
-                    System.err.println(TAG + " handleText failed: " + t);
-                }
+            // Translate the whole draft before sending anything. A partial send must never
+            // retry the original text or submit a half-filled field with Enter.
+            android.view.KeyEvent[] events;
+            try {
+                events = android.view.KeyCharacterMap.load(android.view.KeyCharacterMap.VIRTUAL_KEYBOARD)
+                        .getEvents(text.toCharArray());
+            } catch (RuntimeException unavailable) {
+                return "unavailable";
             }
-            if (!sent) {
-                final int dId = e.displayId;
-                final String safe = text.replace("'", "'\\''").replace(" ", "%s");
-                new Thread(() -> {
-                    try {
-                        Runtime.getRuntime().exec(new String[]{"sh", "-c", "input -d " + dId + " text '" + safe + "' >/dev/null 2>&1"});
-                    } catch (Throwable ignored) {}
-                }).start();
+            if (events == null || events.length == 0) return "unsupported";
+            for (android.view.KeyEvent key : events) {
+                if (!injectKeyEvent(e.displayId, key)) return accepted ? "partial" : "unavailable";
+                accepted = true;
             }
         }
-        if (enter && inputManager != null && injectMethod != null) {
-            injectKeyPair(e.displayId, android.view.KeyEvent.KEYCODE_ENTER, 0);
+        if (b.getBoolean("enter", false) && !injectKeyPair(e.displayId, android.view.KeyEvent.KEYCODE_ENTER, 0)) {
+            return accepted ? "partial" : "unavailable";
         }
+        return "ok";
     }
 
     private void handleKey(String pkg, Bundle b) {
-        Entry e = entries.get(pkg);
+        Entry e = inputTarget(pkg, b);
         if (e == null || inputManager == null || injectMethod == null) return;
         int keyCode = b.getInt("keyCode", 0);
         int meta = b.getInt("metaState", 0);
@@ -840,27 +861,66 @@ public final class RootDisplayDaemon {
         }
     }
 
-    private void injectKeyPair(int displayId, int keyCode, int meta) {
+    private boolean injectKeyPair(int displayId, int keyCode, int meta) {
         long now = SystemClock.uptimeMillis();
-        injectKeyEvent(displayId, new android.view.KeyEvent(
+        if (!injectKeyEvent(displayId, new android.view.KeyEvent(
                 now, now, android.view.KeyEvent.ACTION_DOWN, keyCode, 0, meta,
                 android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0,
-                InputDevice.SOURCE_KEYBOARD));
-        injectKeyEvent(displayId, new android.view.KeyEvent(
+                InputDevice.SOURCE_KEYBOARD))) return false;
+        return injectKeyEvent(displayId, new android.view.KeyEvent(
                 now, SystemClock.uptimeMillis(), android.view.KeyEvent.ACTION_UP, keyCode, 0, meta,
                 android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0,
                 InputDevice.SOURCE_KEYBOARD));
     }
 
-    private void injectKeyEvent(int displayId, android.view.KeyEvent kev) {
+    private boolean injectKeyEvent(int displayId, android.view.KeyEvent kev) {
         try {
-            if (setDisplayIdMethod != null) {
-                setDisplayIdMethod.invoke(kev, displayId);
-            }
-            injectMethod.invoke(inputManager, kev, 0 /* INJECT_INPUT_EVENT_MODE_ASYNC */);
+            if (displayId <= 0 || setDisplayIdMethod == null) return false;
+            setDisplayIdMethod.invoke(kev, displayId);
+            return Boolean.TRUE.equals(injectMethod.invoke(inputManager, kev, 0));
         } catch (Throwable t) {
-            Throwable c = t.getCause() != null ? t.getCause() : t;
-            System.err.println(TAG + " injectKeyEvent failed: " + c.getClass().getSimpleName() + ": " + c.getMessage());
+            // Do not log the user's input.
+            return false;
+        }
+    }
+
+    // One encoder, one queued frame. Reject excess captures before allocating an
+    // ImageReader or detaching a display. Only the display handler updates this count.
+    private int snapshotsInFlight;
+    private final java.util.concurrent.ThreadPoolExecutor snapshotEncoder =
+            new java.util.concurrent.ThreadPoolExecutor(
+                    1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<Runnable>(1),
+                    task -> {
+                        Thread thread = new Thread(task, "LiveSnapshotEncoder");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
+
+    private static void closeSnapshotResource(AutoCloseable resource) {
+        if (resource != null) {
+            try { resource.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    // The worker owns the detached bitmap and output descriptor. It never touches
+    // a display, Surface, ImageReader, Image or Entry.
+    private static boolean encodeSnapshot(android.graphics.Bitmap frame, int w, int h,
+                                          android.os.ParcelFileDescriptor output) {
+        android.graphics.Bitmap cropped = null;
+        try (java.io.OutputStream stream = new android.os.ParcelFileDescriptor.AutoCloseOutputStream(output)) {
+            cropped = frame.getWidth() == w ? frame : android.graphics.Bitmap.createBitmap(frame, 0, 0, w, h);
+            boolean ok = cropped.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, stream);
+            stream.flush();
+            return ok;
+        } catch (Throwable t) {
+            System.err.println(TAG + " snapshot encode failed: " + t);
+            // AutoCloseOutputStream may itself have failed to open.
+            closeSnapshotResource(output);
+            return false;
+        } finally {
+            if (cropped != null && cropped != frame) cropped.recycle();
+            frame.recycle();
         }
     }
 
@@ -868,95 +928,106 @@ public final class RootDisplayDaemon {
     private void handleSnapshot(final String pkg, Bundle b, final Messenger reply) {
         final Entry e = entries.get(pkg);
         final android.os.ParcelFileDescriptor pfd = b.getParcelable("pfd");
-        if (e == null || e.vd == null || pfd == null || e.width <= 0 || e.height <= 0 || e.capturing) {
-            if (pfd != null) {
-                try { pfd.close(); } catch (Throwable ignored) {}
-            }
+        if (e == null || e.vd == null || e.displayId != b.getInt("displayId", -1) ||
+                pfd == null || e.width <= 0 || e.height <= 0 || e.capturing ||
+                e.surface == null || !e.surface.isValid() || snapshotsInFlight >= 2) {
+            closeSnapshotResource(pfd);
             sendSnapshotResult(reply, pkg, false, 0, 0);
             return;
         }
         final int w = e.width;
         final int h = e.height;
-        e.capturing = true;
         final android.media.ImageReader reader;
         try {
             reader = android.media.ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 2);
         } catch (Throwable t) {
-            e.capturing = false;
-            try { pfd.close(); } catch (Throwable ignored) {}
+            closeSnapshotResource(pfd);
             sendSnapshotResult(reply, pkg, false, 0, 0);
             return;
         }
-        final boolean[] finished = new boolean[]{false};
-        final Runnable finishFail = new Runnable() {
-            @Override
-            public void run() {
-                if (finished[0]) return;
-                finished[0] = true;
-                e.capturing = false;
-                try {
-                    if (entries.get(pkg) == e && e.vd != null && e.surface != null && e.surface.isValid()) {
-                        e.vd.setSurface(e.surface);
-                    }
-                } catch (Throwable ignored) {}
-                try { reader.close(); } catch (Throwable ignored) {}
-                try { pfd.close(); } catch (Throwable ignored) {}
-                sendSnapshotResult(reply, pkg, false, w, h);
+
+        // Frame delivery and the timeout share this handler and can finish acquisition only once.
+        class Capture implements android.media.ImageReader.OnImageAvailableListener, Runnable {
+            private boolean reading = true;
+
+            private boolean current() {
+                return entries.get(pkg) == e && e.width == w && e.height == h;
             }
-        };
-        reader.setOnImageAvailableListener(new android.media.ImageReader.OnImageAvailableListener() {
-            @Override
-            public void onImageAvailable(android.media.ImageReader r) {
-                if (finished[0]) return;
-                android.media.Image img = null;
-                try {
-                    img = r.acquireLatestImage();
-                } catch (Throwable ignored) {}
-                if (img == null) return;
-                finished[0] = true;
-                handler.removeCallbacks(finishFail);
+
+            private void complete(boolean ok) {
                 e.capturing = false;
+                snapshotsInFlight--;
+                sendSnapshotResult(reply, pkg, ok && current(), w, h);
+            }
+
+            @Override public void run() {
+                if (reading) finishRead(null);
+            }
+
+            @Override public void onImageAvailable(android.media.ImageReader source) {
+                if (!reading) return;
+                android.media.Image image;
                 try {
-                    if (entries.get(pkg) == e && e.vd != null && e.surface != null && e.surface.isValid()) {
+                    image = source.acquireLatestImage();
+                } catch (Throwable t) {
+                    finishRead(null);
+                    return;
+                }
+                if (image != null) finishRead(image);
+            }
+
+            private void finishRead(android.media.Image image) {
+                reading = false;
+                handler.removeCallbacks(this);
+                android.graphics.Bitmap frame = null;
+                boolean copied = false;
+                try {
+                    // Restore the current surface immediately, even if acquisition timed out.
+                    if (entries.get(pkg) == e && e.surface != null && e.surface.isValid()) {
                         e.vd.setSurface(e.surface);
-                    }
-                } catch (Throwable ignored) {}
-                boolean ok = false;
-                try {
-                    android.media.Image.Plane plane = img.getPlanes()[0];
-                    java.nio.ByteBuffer buffer = plane.getBuffer();
-                    int pixelStride = plane.getPixelStride();
-                    int rowStride = plane.getRowStride();
-                    int rowPadding = rowStride - pixelStride * w;
-                    int paddedW = w + (pixelStride > 0 ? rowPadding / pixelStride : 0);
-                    android.graphics.Bitmap full = android.graphics.Bitmap.createBitmap(
-                            paddedW, h, android.graphics.Bitmap.Config.ARGB_8888);
-                    full.copyPixelsFromBuffer(buffer);
-                    android.graphics.Bitmap outBmp = (paddedW == w)
-                            ? full
-                            : android.graphics.Bitmap.createBitmap(full, 0, 0, w, h);
-                    if (outBmp != full) full.recycle();
-                    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(pfd.getFileDescriptor())) {
-                        ok = outBmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, fos);
-                        fos.flush();
-                    } finally {
-                        outBmp.recycle();
+                        if (image != null && current()) {
+                            android.media.Image.Plane plane = image.getPlanes()[0];
+                            int paddedWidth = plane.getRowStride() / plane.getPixelStride();
+                            frame = android.graphics.Bitmap.createBitmap(
+                                    paddedWidth, h, android.graphics.Bitmap.Config.ARGB_8888);
+                            frame.copyPixelsFromBuffer(plane.getBuffer());
+                            copied = true;
+                        }
                     }
                 } catch (Throwable t) {
-                    System.err.println(TAG + " snapshot encode failed: " + t);
+                    System.err.println(TAG + " snapshot read failed: " + t);
                 } finally {
-                    try { img.close(); } catch (Throwable ignored) {}
-                    try { r.close(); } catch (Throwable ignored) {}
-                    try { pfd.close(); } catch (Throwable ignored) {}
+                    closeSnapshotResource(image);
+                    closeSnapshotResource(reader);
                 }
-                sendSnapshotResult(reply, pkg, ok, w, h);
+
+                if (copied) {
+                    final android.graphics.Bitmap pixels = frame;
+                    try {
+                        snapshotEncoder.execute(() -> {
+                            final boolean ok = encodeSnapshot(pixels, w, h, pfd);
+                            handler.post(() -> complete(ok));
+                        });
+                        return;
+                    } catch (Throwable t) {
+                        System.err.println(TAG + " snapshot queue failed: " + t);
+                    }
+                }
+                closeSnapshotResource(pfd);
+                if (frame != null) frame.recycle();
+                complete(false);
             }
-        }, handler);
+        }
+
+        Capture capture = new Capture();
+        snapshotsInFlight++;
+        e.capturing = true;
         try {
+            reader.setOnImageAvailableListener(capture, handler);
             e.vd.setSurface(reader.getSurface());
-            handler.postDelayed(finishFail, 750L);
+            if (!handler.postDelayed(capture, 750L)) capture.run();
         } catch (Throwable t) {
-            finishFail.run();
+            capture.run();
         }
     }
 
@@ -977,6 +1048,7 @@ public final class RootDisplayDaemon {
     private void closeDisplay(String pkg, boolean killApp) {
         Entry e = entries.remove(pkg);
         if (e != null) {
+            cancelGesture(e);
             try { e.vd.release(); } catch (Throwable ignored) {}
             try { if (e.surface != null) e.surface.release(); } catch (Throwable ignored) {}
             sendEvent(e.replyTo, EV_CLOSED, pkg, e.displayId, "");
