@@ -170,6 +170,47 @@ void main() {
     expect(saved!.perCloneScripts['com.roblox.clienw']!.scripts, {'buang': true, 'nousigi': true});
   });
 
+  testWidgets('Custom script works in both shared and per-clone Setup Rejoiner modes', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(640, 1100));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    RejoinerConfig? saved;
+    await tester.pumpWidget(MaterialApp(
+      theme: buildCyberTheme(),
+      home: Scaffold(body: Builder(builder: (context) => TextButton(
+        onPressed: () async {
+          final result = await showModalBottomSheet<SetupResult>(
+            context: context,
+            isScrollControlled: true,
+            builder: (_) => SetupRejoinerSheet(
+              initialConfig: saved ?? const RejoinerConfig(),
+              clones: [
+                InstalledClone.fromMap({'pkg': 'com.roblox.clienv', 'slotNumber': 1}),
+                InstalledClone.fromMap({'pkg': 'com.roblox.clienw', 'slotNumber': 2}),
+              ],
+            ),
+          );
+          saved = result?.config;
+        },
+        child: const Text('Open'),
+      ))),
+    ));
+    for (final label in ['Open', 'NEXT', 'NEXT', 'Custom Script']) {
+      await tester.ensureVisible(find.text(label));
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+    final sharedField = find.byKey(const ValueKey('custom-script-shared'));
+    await tester.ensureVisible(sharedField);
+    await tester.enterText(sharedField, 'loadstring(game:HttpGet("https://example.com/my.lua"))()');
+    await tester.tap(find.text('SAVE SETUP'));
+    await tester.pumpAndSettle();
+    expect(saved!.scripts['custom'], isTrue);
+    expect(saved!.customScript, 'loadstring(game:HttpGet("https://example.com/my.lua"))()');
+    final roundTripped = RejoinerConfig.fromMap(saved!.toMap());
+    expect(roundTripped.scripts['custom'], isTrue);
+    expect(roundTripped.customScript, saved!.customScript);
+  });
+
   test('Legacy choices migrate, including disabled and empty per-clone selections', () {
     final config = RejoinerConfig.fromMap({
       'selectedScript': 'bigfroot',

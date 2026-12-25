@@ -206,9 +206,13 @@ object DeltaCloneStorage {
             if (cfg.scriptMode != "different") {
                 for ((id, enabled) in shared.scripts) {
                     if (!enabled) continue
-                    val hasSecretKey = ScriptLoader.acceptsKey(id) && !scriptKeys?.optString(id).isNullOrBlank()
-                    if (hasSecretKey) continue
-                    val content = ScriptLoader.build(id, true, "") ?: continue
+                    val content = if (id == "custom") {
+                        ScriptLoader.buildCustom(true, shared.customScript)
+                    } else {
+                        val hasSecretKey = ScriptLoader.acceptsKey(id) && !scriptKeys?.optString(id).isNullOrBlank()
+                        if (hasSecretKey) continue
+                        ScriptLoader.build(id, true, "")
+                    } ?: continue
                     sharedPublicFiles[id] = loaders.getOrPut(content) { stage(content) }
                 }
             }
@@ -216,10 +220,16 @@ object DeltaCloneStorage {
             val pubIds = sharedPublicFiles.keys.joinToString(",")
             // Mirror current Setup Rejoiner scripts into ReLife Shared Master store.
             runCatching {
-                val activeIds = shared.scripts.filterValues { it }.keys
-                for (id in activeIds) {
-                    val scriptKey = if (ScriptLoader.acceptsKey(id)) scriptKeys?.optString(id).orEmpty() else ""
-                    val content = ScriptLoader.build(id, true, scriptKey) ?: continue
+                val activeIds = mutableSetOf<String>()
+                for ((id, enabled) in shared.scripts) {
+                    if (!enabled) continue
+                    val content = if (id == "custom") {
+                        ScriptLoader.buildCustom(true, shared.customScript)
+                    } else {
+                        val scriptKey = if (ScriptLoader.acceptsKey(id)) scriptKeys?.optString(id).orEmpty() else ""
+                        ScriptLoader.build(id, true, scriptKey)
+                    } ?: continue
+                    activeIds.add(id)
                     val target = File(masterAutoDir, "relife_$id.lua")
                     if (!target.exists() || target.readText() != content) target.writeText(content)
                 }
@@ -253,10 +263,14 @@ object DeltaCloneStorage {
                 val files = linkedMapOf<String, String>()
                 for ((id, enabled) in selection.scripts) {
                     if (!enabled) continue
-                    val scriptKey = if (ScriptLoader.acceptsKey(id)) scriptKeys?.optString(id).orEmpty() else ""
-                    val useKey = scriptKey.isEmpty() || trusted
-                    if (!useKey) keySkipped.add(pkg)
-                    val content = ScriptLoader.build(id, true, if (useKey) scriptKey else "") ?: continue
+                    val content = if (id == "custom") {
+                        ScriptLoader.buildCustom(true, selection.customScript)
+                    } else {
+                        val scriptKey = if (ScriptLoader.acceptsKey(id)) scriptKeys?.optString(id).orEmpty() else ""
+                        val useKey = scriptKey.isEmpty() || trusted
+                        if (!useKey) keySkipped.add(pkg)
+                        ScriptLoader.build(id, true, if (useKey) scriptKey else "")
+                    } ?: continue
                     files[id] = loaders.getOrPut(content) { stage(content) }
                 }
                 val src = files.values.joinToString(",")

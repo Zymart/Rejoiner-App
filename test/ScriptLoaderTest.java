@@ -23,6 +23,10 @@ public class ScriptLoaderTest {
         check(!ScriptLoader.build("bigfroot", true, "ignore").contains("ignore"));
         check(!ScriptLoader.build("hinahub", true, "ignore").contains("ignore"));
         check(ScriptLoader.build("none", true, "ignore") == null);
+        check("print('ok')\n".equals(ScriptLoader.buildCustom(true, "  print('ok')\r\n")));
+        check(ScriptLoader.buildCustom(false, "print('ok')") == null);
+        check(ScriptLoader.buildCustom(true, "   \n  ") == null);
+        check(ScriptLoader.buildCustom(true, "a\0b") == null);
         Files.writeString(Path.of(args[0], "buang-keyed"), buang);
         Files.writeString(Path.of(args[0], "nousigi-keyed"), nousigi);
         System.out.println("Script loader key tests passed.");

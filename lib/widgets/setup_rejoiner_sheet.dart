@@ -100,6 +100,15 @@ const List<_ScriptChoice> kScriptChoices = [
     loader: 'loadstring(game:HttpGet("https://raw.githubusercontent.com/Threeeps/acc/refs/heads/main/HINAHUB"))()',
   ),
   _ScriptChoice(
+    id: 'custom',
+    name: 'Custom Script',
+    badge: 'CUSTOM LUA',
+    accent: Color(0xFF38BDF8),
+    description: 'Paste your own Lua loader or script to auto-run via Delta AutoExecute.',
+    supportsAutoExecute: true,
+    loader: '',
+  ),
+  _ScriptChoice(
     id: 'none',
     name: 'None / Skip',
     badge: 'OPTIONAL',
@@ -149,6 +158,8 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
   late bool _hasIndividualChoices;
   late Map<String, bool> _scripts;
   final _cloneScripts = <String, Map<String, bool>>{};
+  late TextEditingController _customScriptCtrl;
+  final _cloneCustomCtrls = <String, TextEditingController>{};
   String _copiedNotice = '';
   final _keyFields = {for (final id in _keyLinks.keys) id: TextEditingController()};
   final _cleared = <String>{};
@@ -236,6 +247,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
     _scriptMode = cfg.scriptMode == 'different' ? 'different' : 'same';
     _hasIndividualChoices = _scriptMode == 'different';
     _scripts = {...cfg.scripts};
+    _customScriptCtrl = TextEditingController(text: cfg.customScript);
     _clonePlaceCtrls = {};
     _cloneVipCtrls = {};
     _cloneGameNames = {};
@@ -245,13 +257,21 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
       _cloneVipCtrls[c.pkg] = TextEditingController(text: existing?.privateServerUrl ?? '');
       _cloneGameNames[c.pkg] = existing?.gameName ?? cfg.targetGameName;
 
-      _cloneScripts[c.pkg] = Map.of(cfg.perCloneScripts[c.pkg]?.scripts ?? _scripts);
+      final existingScript = cfg.perCloneScripts[c.pkg];
+      _cloneScripts[c.pkg] = Map.of(existingScript?.scripts ?? _scripts);
+      _cloneCustomCtrls[c.pkg] = TextEditingController(
+        text: existingScript != null ? existingScript.customScript : cfg.customScript,
+      );
     }
   }
 
   @override
   void dispose() {
     for (final ctrl in _keyFields.values) {
+      ctrl.dispose();
+    }
+    _customScriptCtrl.dispose();
+    for (final ctrl in _cloneCustomCtrls.values) {
       ctrl.dispose();
     }
     _samePlaceCtrl.dispose();
@@ -297,7 +317,10 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
       ...widget.initialConfig.perCloneScripts,
       if (_scriptMode == 'different')
         for (final entry in _cloneScripts.entries)
-          entry.key: CloneScriptConfig(scripts: Map.of(entry.value)),
+          entry.key: CloneScriptConfig(
+            scripts: Map.of(entry.value),
+            customScript: _cloneCustomCtrls[entry.key]?.text.trim() ?? '',
+          ),
     };
 
     final updated = widget.initialConfig.copyWith(
@@ -308,6 +331,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
       perCloneTargets: nextTargets,
       scriptMode: _scriptMode,
       scripts: Map.of(_scripts),
+      customScript: _customScriptCtrl.text.trim(),
       perCloneScripts: nextScripts,
     );
     final edits = <String, String>{
@@ -760,12 +784,103 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                 if (mode == 'different' && !_hasIndividualChoices) {
                   for (final clone in widget.clones) {
                     _cloneScripts[clone.pkg] = Map.of(_scripts);
+                    _cloneCustomCtrls[clone.pkg]?.text = _customScriptCtrl.text;
                   }
                   _hasIndividualChoices = true;
                 }
                 _scriptMode = mode;
               }),
             ),
+        ],
+      ),
+    );
+  }
+
+  Widget _customScriptEditor({
+    required Key fieldKey,
+    required TextEditingController controller,
+    required String label,
+    required Color accent,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            key: fieldKey,
+            controller: controller,
+            minLines: 3,
+            maxLines: 7,
+            autocorrect: false,
+            enableSuggestions: false,
+            keyboardType: TextInputType.multiline,
+            style: const TextStyle(color: CyberColors.textPrimary, fontFamily: 'monospace', fontSize: 11.5),
+            decoration: InputDecoration(
+              labelText: label,
+              hintText: 'loadstring(game:HttpGet("https://..."))()',
+              alignLabelWithHint: true,
+              helperText: 'Saved as relife_custom.lua in Delta Autoexecute when AutoExecute is ON.',
+              helperMaxLines: 2,
+            ),
+            onChanged: (_) {
+              if (_scriptMode == 'same') _hasIndividualChoices = false;
+            },
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final clip = (await Clipboard.getData('text/plain'))?.text?.trim() ?? '';
+                  if (clip.isEmpty || !mounted) return;
+                  setState(() {
+                    controller.text = clip;
+                    if (_scriptMode == 'same') _hasIndividualChoices = false;
+                  });
+                },
+                style: OutlinedButton.styleFrom(
+                  side: BorderSide(color: accent.withValues(alpha: 0.55)),
+                  foregroundColor: accent,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                icon: const Icon(Icons.content_paste_rounded, size: 14),
+                label: const Text('Paste', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+              ),
+              OutlinedButton.icon(
+                onPressed: () {
+                  if (controller.text.trim().isNotEmpty) {
+                    _copyToClipboard(controller.text.trim(), label);
+                  }
+                },
+                style: OutlinedButton.styleFrom(
+                  side: const BorderSide(color: CyberColors.border),
+                  foregroundColor: CyberColors.textSecondary,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                icon: const Icon(Icons.copy_rounded, size: 14),
+                label: const Text('Copy', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => setState(() {
+                  controller.clear();
+                  if (_scriptMode == 'same') _hasIndividualChoices = false;
+                }),
+                style: OutlinedButton.styleFrom(
+                  side: const BorderSide(color: CyberColors.border),
+                  foregroundColor: CyberColors.crimson,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                icon: const Icon(Icons.delete_outline_rounded, size: 14),
+                label: const Text('Clear', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+              ),
+            ],
+          ),
         ],
       ),
     );
@@ -874,13 +989,21 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                           ),
                         ),
                       ),
-                      IconButton(
-                        tooltip: 'Copy ${choice.name} loader',
-                        color: choice.accent,
-                        icon: const Icon(Icons.copy_rounded, size: 16),
-                        onPressed: () => _copyToClipboard(choice.loader, '${c.label} ${choice.name} Loader'),
-                      ),
+                      if (choice.loader.isNotEmpty)
+                        IconButton(
+                          tooltip: 'Copy ${choice.name} loader',
+                          color: choice.accent,
+                          icon: const Icon(Icons.copy_rounded, size: 16),
+                          onPressed: () => _copyToClipboard(choice.loader, '${c.label} ${choice.name} Loader'),
+                        ),
                     ],
+                  ),
+                if (scripts.containsKey('custom'))
+                  _customScriptEditor(
+                    fieldKey: ValueKey('custom-script-${c.pkg}'),
+                    controller: _cloneCustomCtrls[c.pkg]!,
+                    label: '${c.label} Custom Lua Script',
+                    accent: const Color(0xFF38BDF8),
                   ),
               ],
             ),
@@ -996,6 +1119,13 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                           ),
                         ),
                       if (_keyLinks.containsKey(s.id) && _scripts[s.id] == true) _keyField(s),
+                      if (s.id == 'custom')
+                        _customScriptEditor(
+                          fieldKey: const ValueKey('custom-script-shared'),
+                          controller: _customScriptCtrl,
+                          label: 'Custom Lua Script',
+                          accent: s.accent,
+                        ),
                       const SizedBox(height: 8),
                       Wrap(
                         spacing: 8,

@@ -536,15 +536,19 @@ class CloneTargetConfig {
 // A selected script stays available for manual use when its AutoExecute switch is off.
 class CloneScriptConfig {
   final Map<String, bool> scripts;
+  final String customScript;
 
-  const CloneScriptConfig({this.scripts = const {}});
+  const CloneScriptConfig({this.scripts = const {}, this.customScript = ''});
 
-  Map<String, dynamic> toMap() => {'scripts': scripts};
+  Map<String, dynamic> toMap() => {
+        'scripts': scripts,
+        'customScript': customScript,
+      };
 
   static Map<String, bool> read(Map<dynamic, dynamic> data, {bool shared = false}) {
     final raw = data['scripts'];
     if (raw is Map) {
-      return {for (final id in const ['nousigi', 'buang', 'bigfroot', 'hinahub'])
+      return {for (final id in const ['nousigi', 'buang', 'bigfroot', 'hinahub', 'custom'])
         if (raw[id] is bool) id: raw[id] as bool};
     }
     // Before v1.0.74 each selection was a single ID and switch.
@@ -553,7 +557,10 @@ class CloneScriptConfig {
     return {id: data[shared ? 'scriptAutoExecute' : 'autoExecute'] == true};
   }
 
-  factory CloneScriptConfig.fromMap(Map<dynamic, dynamic> m) => CloneScriptConfig(scripts: read(m));
+  factory CloneScriptConfig.fromMap(Map<dynamic, dynamic> m) => CloneScriptConfig(
+        scripts: read(m),
+        customScript: m['customScript']?.toString() ?? '',
+      );
 }
 
 class RejoinerConfig {
@@ -564,6 +571,7 @@ class RejoinerConfig {
   final Map<String, CloneTargetConfig> perCloneTargets;
   final String scriptMode; // "same" | "different"
   final Map<String, bool> scripts;
+  final String customScript;
   final Map<String, CloneScriptConfig> perCloneScripts;
   // Script IDs only. Actual keys are never part of the configuration or its backup.
   final Set<String> savedScriptKeys;
@@ -588,6 +596,7 @@ class RejoinerConfig {
     this.perCloneTargets = const {},
     this.scriptMode = 'same',
     this.scripts = const {},
+    this.customScript = '',
     this.perCloneScripts = const {},
     this.savedScriptKeys = const {},
     this.autoStartOnBoot = true,
@@ -612,6 +621,7 @@ class RejoinerConfig {
     Map<String, CloneTargetConfig>? perCloneTargets,
     String? scriptMode,
     Map<String, bool>? scripts,
+    String? customScript,
     Map<String, CloneScriptConfig>? perCloneScripts,
     bool? autoStartOnBoot,
     bool? autoTileOnLaunch,
@@ -634,6 +644,7 @@ class RejoinerConfig {
       perCloneTargets: perCloneTargets ?? this.perCloneTargets,
       scriptMode: scriptMode ?? this.scriptMode,
       scripts: scripts ?? this.scripts,
+      customScript: customScript ?? this.customScript,
       perCloneScripts: perCloneScripts ?? this.perCloneScripts,
       savedScriptKeys: savedScriptKeys,
       autoStartOnBoot: autoStartOnBoot ?? this.autoStartOnBoot,
@@ -659,6 +670,7 @@ class RejoinerConfig {
         'perCloneTargets': perCloneTargets.map((k, v) => MapEntry(k, v.toMap())),
         'scriptMode': scriptMode,
         'scripts': scripts,
+        'customScript': customScript,
         'perCloneScripts': perCloneScripts.map((k, v) => MapEntry(k, v.toMap())),
         'autoStartOnBoot': autoStartOnBoot,
         'autoTileOnLaunch': autoTileOnLaunch,
@@ -703,6 +715,7 @@ class RejoinerConfig {
       perCloneTargets: targets,
       scriptMode: m['scriptMode']?.toString() == 'different' ? 'different' : 'same',
       scripts: CloneScriptConfig.read(m, shared: true),
+      customScript: m['customScript']?.toString() ?? '',
       perCloneScripts: scripts,
       savedScriptKeys: (m['savedScriptKeys'] as List?)?.whereType<String>().toSet() ?? const {},
       autoStartOnBoot: m['autoStartOnBoot'] != false,

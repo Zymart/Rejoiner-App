@@ -18,7 +18,7 @@ fix_file_access() {
             owner=$(stat -c '%u:%g' "/data/data/$pkg" 2>/dev/null) || owner=""
             if [ -n "$owner" ]; then chown "$owner" "$dst" 2>/dev/null || :; fi
             case "${dst##*/}" in
-                license|relife_buang.lua|relife_nousigi.lua) chmod 600 "$dst" 2>/dev/null || : ;;
+                license|relife_buang.lua|relife_nousigi.lua|relife_custom.lua) chmod 600 "$dst" 2>/dev/null || : ;;
                 *) chmod 644 "$dst" 2>/dev/null || : ;;
             esac
             ;;
@@ -60,7 +60,7 @@ sync_loader() {
         id=${ids%%,*}
         src=${sources%%,*}
         case "$id" in
-            buang|nousigi|bigfroot|hinahub) ;;
+            buang|nousigi|bigfroot|hinahub|custom) ;;
             *) echo "script_error:$pkg"; return 0 ;;
         esac
         if ! replace_if_changed "$src" "$dir/relife_$id.lua"; then
@@ -72,7 +72,7 @@ sync_loader() {
     done
     if [ -n "$loader" ]; then echo "script_ok:$pkg"; fi
     # Only remove ReLife's other selections, never the heartbeat or personal scripts.
-    for id in selected_script buang nousigi bigfroot hinahub; do
+    for id in selected_script buang nousigi bigfroot hinahub custom; do
         case ",$script_id," in *,"$id",*) continue ;; esac
         old="$dir/relife_$id.lua"
         if [ -f "$old" ] && [ ! -L "$old" ]; then

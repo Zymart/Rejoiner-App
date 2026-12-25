@@ -39,4 +39,12 @@ public final class ScriptLoader {
         }
         return prefix + "loadstring(game:HttpGet(\"" + url + "\"))()\n";
     }
+
+    public static String buildCustom(boolean autoExecute, String source) {
+        if (!autoExecute || source == null) return null;
+        if (source.indexOf('\0') >= 0) return null;
+        String normalized = source.replace("\r\n", "\n").replace('\r', '\n').trim();
+        if (normalized.isEmpty() || normalized.length() > 65536) return null;
+        return normalized + "\n";
+    }
 }

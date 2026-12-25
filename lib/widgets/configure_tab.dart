@@ -63,6 +63,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
         oldWidget.initialConfig.gameMode != widget.initialConfig.gameMode ||
         oldWidget.initialConfig.scriptMode != widget.initialConfig.scriptMode ||
         oldWidget.initialConfig.perCloneScripts != widget.initialConfig.perCloneScripts ||
+        oldWidget.initialConfig.customScript != widget.initialConfig.customScript ||
         oldWidget.initialConfig.scripts != widget.initialConfig.scripts) {
       _cfg = widget.initialConfig;
     }

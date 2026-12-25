@@ -1,7 +1,8 @@
-## 🚀 ReLife Update — v1.0.145
+## 🚀 ReLife Update — v1.0.146
 
 ### ✨ What's New
-- **New Delta UI Auto-Key Support (`Get key`)** — Added full pixel-vision detection for the **new Delta sidebar UI** (`Welcome back!` → `Enter text...` → solid blue `Continue` → `Get key`) so auto-clicking **Get key** and auto-entering saved Delta keys work out of the box.
-- **Full Old Delta UI Compatibility Kept** — Classic Delta UI (`Receive Key` / outlined blue `Continue`) remains 100% supported alongside the new UI.
-- **Full-Screen Landscape Resize Fix (v1.0.144)** — Allocates a fresh GPU `SurfaceProducer` on orientation or quality changes (`HOME` / `FAST` / `SD` / `HD` / `ECO`) so games always fill 100% edge-to-edge.
-- **Live Dashboard (Up to 9 Clones) + Eco 320p Ultra-AFK Mode** — Built-in Type & Paste bar (`⌨`), auto Portrait ↔ Landscape rotation, and 24/7 Auto-Rejoiner.
+- **Custom Lua Script in Setup Rejoiner** — You can now add your own **Custom Script** directly in **Setup Rejoiner → Step 3** (works in both **Same scripts for all** and **Per clone** modes!).
+  - Includes a multi-line code editor with 1-tap **Paste**, **Copy**, and **Clear** buttons.
+  - Automatically syncs to `relife_custom.lua` inside every clone's Delta `Autoexecute` folder when AutoExecute is enabled, and cleanly removes it when deselected.
+- **New Delta UI Auto-Key Support (`Get key`)** — Full support for both the **new Delta sidebar UI** and **classic Old Delta UI**.
+- **Live Dashboard (Up to 9 Clones) + Eco 320p Ultra-AFK Mode** — Smooth fullscreen Landscape resizing, Type & Paste bar (`⌨`), and 24/7 Auto-Rejoiner.
