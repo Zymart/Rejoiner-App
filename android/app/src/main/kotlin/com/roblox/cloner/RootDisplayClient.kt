@@ -25,7 +25,7 @@ object RootDisplayClient {
         fun onReady(pkg: String, displayId: Int)
         fun onError(pkg: String, message: String)
         fun onClosed(pkg: String)
-        fun onResized(pkg: String, displayId: Int, width: Int, height: Int, dpi: Int)
+        fun onRotation(pkg: String, displayId: Int, rotation: Int)
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -57,11 +57,11 @@ object RootDisplayClient {
                 displayIds.remove(pkg)
                 listener?.onClosed(pkg)
             }
-            RootDisplayDaemon.EV_RESIZED -> {
-                val w = b.getInt("width", 0)
-                val h = b.getInt("height", 0)
-                val dpi = b.getInt("dpi", 133)
-                if (w > 0 && h > 0) listener?.onResized(pkg, displayId, w, h, dpi)
+            RootDisplayDaemon.EV_ROTATION -> {
+                val rotation = b.getInt("rotation", -1)
+                if (rotation in 0..3 && displayIds[pkg] == displayId) {
+                    listener?.onRotation(pkg, displayId, rotation)
+                }
             }
         }
         true

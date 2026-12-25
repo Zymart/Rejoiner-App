@@ -505,6 +505,14 @@ class DashboardModeControl extends StatelessWidget {
 bool _hasFrame(LiveFeed? feed) =>
     feed != null && feed.ready && feed.textureId >= 0 && feed.width > 0 && feed.height > 0;
 
+Widget _uprightTexture(LiveFeed feed, FilterQuality quality) {
+  final texture = Texture(textureId: feed.textureId, filterQuality: quality);
+  // Android already measures touch in the upright display's coordinate space.
+  // Only the video buffer needs correcting, inside the aspect ratio and listener.
+  if (feed.textureTurns == 0) return texture;
+  return RotatedBox(quarterTurns: feed.textureTurns, child: texture);
+}
+
 String _name(RejoinerCloneStatus clone) => clone.username.isEmpty ? clone.label : '@${clone.username}';
 
 /// Display ownership stays on Android. Expanding only changes where Flutter paints
@@ -556,33 +564,23 @@ class _LiveDashboardState extends State<LiveDashboard> {
   bool _sending = false;
   String? _sendError;
   int _inputSession = 0;
-  bool _deviceLandscape = false;
+  bool? _requestedLandscape;
   bool _topBarCollapsed = false;
   bool _fillScreen = false;
 
+  void _requestOrientation(bool landscape) {
+    if (_requestedLandscape == landscape) return;
+    _requestedLandscape = landscape;
+    SystemChrome.setPreferredOrientations(landscape
+        ? const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]
+        : const [DeviceOrientation.portraitUp]);
+  }
+
   void _syncExpandedOrientation() {
-    final pkg = _expanded;
-    if (pkg == null) {
-      if (_deviceLandscape) {
-        _deviceLandscape = false;
-        SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
-      }
-      return;
-    }
-    final feed = widget.feeds[pkg];
-    // Never rotate the device while still transitioning out of Eco mode.
-    if (feed == null || feed.isEco) return;
-    final wantLandscape = feed.width > feed.height;
-    if (wantLandscape && !_deviceLandscape) {
-      _deviceLandscape = true;
-      SystemChrome.setPreferredOrientations(const [
-        DeviceOrientation.landscapeLeft,
-        DeviceOrientation.landscapeRight,
-      ]);
-    } else if (!wantLandscape && _deviceLandscape) {
-      _deviceLandscape = false;
-      SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
-    }
+    final feed = widget.feeds[_expanded];
+    // Placeholder sizes and Eco thumbnails are temporary while the display wakes.
+    if (feed == null || !_hasFrame(feed) || feed.isEco) return;
+    _requestOrientation(feed.width > feed.height);
   }
 
   @override
@@ -591,6 +589,14 @@ class _LiveDashboardState extends State<LiveDashboard> {
     if (_expanded != null) {
       final previous = oldWidget.feeds[_expanded];
       final current = widget.feeds[_expanded];
+      // A manual preview rotation belongs to the old screen. Clear it when
+      // Roblox rotates, even when the same surface stays attached.
+      if (previous == null || current == null ||
+          previous.textureId != current.textureId ||
+          previous.textureTurns != current.textureTurns ||
+          (previous.width > previous.height) != (current.width > current.height)) {
+        _rotated = false;
+      }
       if (previous?.textureId != current?.textureId || current?.ready != true) {
         _resetInput();
       }
@@ -601,11 +607,10 @@ class _LiveDashboardState extends State<LiveDashboard> {
   @override
   void dispose() {
     _resetInput();
-    if (_deviceLandscape) {
-      _deviceLandscape = false;
-      SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
+    if (_expanded != null) {
+      _requestOrientation(false);
+      widget.onFocusChanged?.call(null);
     }
-    if (_expanded != null) widget.onFocusChanged?.call(null);
     _kbFocus.dispose();
     _kbCtrl.dispose();
     super.dispose();
@@ -708,7 +713,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
       _topBarCollapsed = false;
       _fillScreen = false;
     });
-    _syncExpandedOrientation();
+    _requestOrientation(false);
   }
 
   Widget _fullView(BuildContext context) {
@@ -797,10 +802,18 @@ class _LiveDashboardState extends State<LiveDashboard> {
                               ),
                             if (clone != null && feed != null && widget.onResize != null)
                               IconButton(
-                                tooltip: feed.width > feed.height ? 'Switch display to Portrait' : 'Switch display to Landscape (Fast)',
+                                tooltip: feed.orientationLocked
+                                    ? 'Follow Roblox orientation'
+                                    : feed.width > feed.height
+                                        ? 'Switch display to Portrait'
+                                        : 'Switch display to Landscape',
                                 constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
                                 padding: EdgeInsets.zero,
                                 onPressed: () {
+                                  if (feed.orientationLocked) {
+                                    widget.onResize!(clone.pkg, 0, 0, 0);
+                                    return;
+                                  }
                                   final toPortrait = feed.width > feed.height;
                                   widget.onResize!(
                                     clone.pkg,
@@ -810,9 +823,11 @@ class _LiveDashboardState extends State<LiveDashboard> {
                                   );
                                 },
                                 icon: Icon(
-                                  feed.width > feed.height
-                                      ? Icons.stay_current_portrait_rounded
-                                      : Icons.stay_current_landscape_rounded,
+                                  feed.orientationLocked
+                                      ? Icons.screen_lock_rotation_rounded
+                                      : feed.width > feed.height
+                                          ? Icons.stay_current_portrait_rounded
+                                          : Icons.stay_current_landscape_rounded,
                                   size: 18,
                                   color: Colors.white,
                                 ),
@@ -1206,7 +1221,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
                                   : RepaintBoundary(
                                       child: AspectRatio(
                                         aspectRatio: feed.width / feed.height,
-                                        child: Texture(textureId: feed.textureId, filterQuality: FilterQuality.none),
+                                        child: _uprightTexture(feed, FilterQuality.none),
                                       ),
                                     ))
                           : Padding(
@@ -1360,6 +1375,7 @@ class _InteractiveFeedState extends State<_InteractiveFeed> with WidgetsBindingO
     super.didUpdateWidget(oldWidget);
     if (oldWidget.pkg != widget.pkg ||
         oldWidget.feed.textureId != widget.feed.textureId ||
+        oldWidget.feed.textureTurns != widget.feed.textureTurns ||
         oldWidget.feed.width != widget.feed.width ||
         oldWidget.feed.height != widget.feed.height ||
         widget.onTouch == null) {
@@ -1426,7 +1442,7 @@ class _InteractiveFeedState extends State<_InteractiveFeed> with WidgetsBindingO
         onPointerMove: (e) => send('move', e),
         onPointerUp: (e) => send('up', e),
         onPointerCancel: (e) => send('cancel', e),
-        child: Texture(textureId: widget.feed.textureId, filterQuality: FilterQuality.low),
+        child: _uprightTexture(widget.feed, FilterQuality.low),
       );
     });
     if (widget.fill) {

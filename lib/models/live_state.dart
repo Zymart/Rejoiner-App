@@ -2,6 +2,9 @@ class LiveFeed {
   final int textureId;
   final int width;
   final int height;
+  // Width, height and input coordinates are already upright. Only the pixels turn.
+  final int textureTurns;
+  final bool orientationLocked;
   final bool ready;
   final bool blocked;
   final bool needsUpdate;
@@ -12,6 +15,8 @@ class LiveFeed {
     this.textureId = -1,
     this.width = 1080,
     this.height = 1920,
+    this.textureTurns = 0,
+    this.orientationLocked = false,
     this.ready = false,
     this.blocked = false,
     this.needsUpdate = false,
@@ -26,6 +31,8 @@ class LiveFeed {
       textureId: (data['textureId'] as num?)?.toInt() ?? -1,
       width: w,
       height: h,
+      textureTurns: ((data['textureTurns'] as num?)?.toInt() ?? 0) % 4,
+      orientationLocked: data['orientationLocked'] == true,
       ready: data['ready'] == true,
       blocked: data['blocked'] == true || data['needsUpdate'] == true,
       needsUpdate: data['needsUpdate'] == true,

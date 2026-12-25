@@ -72,8 +72,8 @@ object LiveDashboard {
         override fun onClosed(pkg: String) {
             sessions[pkg]?.onRootClosed()
         }
-        override fun onResized(pkg: String, displayId: Int, width: Int, height: Int, dpi: Int) {
-            sessions[pkg]?.onRootResized(displayId, width, height, dpi)
+        override fun onRotation(pkg: String, displayId: Int, rotation: Int) {
+            sessions[pkg]?.onRootRotation(displayId, rotation)
         }
     }
 
@@ -183,8 +183,9 @@ object LiveDashboard {
                         val w = (call.argument<Number>("width"))?.toInt() ?: 0
                         val h = (call.argument<Number>("height"))?.toInt() ?: 0
                         val dpi = (call.argument<Number>("dpi"))?.toInt() ?: LiveDisplayMode.HOME.dpi
-                        if (enabled() && pkg.isNotBlank() && w >= 320 && h >= 320) {
-                            sessions[pkg]?.resizeDisplay(w, h, dpi)
+                        if (enabled() && pkg.isNotBlank()) {
+                            if (w == 0 && h == 0 && dpi == 0) sessions[pkg]?.followApp()
+                            else if (w >= 320 && h >= 320) sessions[pkg]?.resizeDisplay(w, h, dpi)
                         }
                         result.success(null)
                     }
@@ -749,7 +750,8 @@ object LiveDashboard {
             "blocked" to (pkg in blocked), "needsUpdate" to (pkg in legacy)) }
         sessions.forEach { (pkg, s) ->
             feeds[pkg] = mapOf("textureId" to s.texture.id(), "ready" to s.ready,
-                "width" to s.width, "height" to s.height, "message" to s.detail, "isEco" to s.isEco)
+                "width" to s.logicalWidth, "height" to s.logicalHeight, "textureTurns" to s.textureTurns,
+                "orientationLocked" to s.orientationLocked, "message" to s.detail, "isEco" to s.isEco)
         }
         return mapOf("enabled" to enabled(), "feeds" to feeds, "message" to message,
             "updating" to updating, "scanning" to scanning, "muted" to muted.toList(),
@@ -769,14 +771,19 @@ object LiveDashboard {
         var optimized: Boolean,
         var isEco: Boolean
     ) : ServiceConnection {
-        private var fullMode = LiveDisplayMode.launch(
-            uri.isNotBlank(), optimized, app.resources.displayMetrics.densityDpi, landscapeChoices[pkg]
+        private var rotation = 0
+        private var manualMode: LiveDisplayMode? = null
+        val orientationLocked get() = manualMode != null
+        private val fullMode get() = manualMode ?: LiveDisplayMode.automatic(
+            uri.isNotBlank(), optimized, app.resources.displayMetrics.densityDpi, landscapeChoices[pkg], rotation
         )
         private var mode = fullMode.render(isEco)
-        val width get() = mode.width
-        val height get() = mode.height
+        private val width get() = mode.width
+        private val height get() = mode.height
         private val dpi get() = mode.dpi
-        private var followHomeRotation = uri.isBlank()
+        val logicalWidth get() = mode.logicalWidth(rotation)
+        val logicalHeight get() = mode.logicalHeight(rotation)
+        val textureTurns get() = LiveDisplayMode.textureTurns(rotation)
         var ready = false
         var detail = "Opening game…"
         private var remote: Messenger? = null
@@ -803,6 +810,7 @@ object LiveDashboard {
                             if (dId > 0 && comp.isNotBlank()) {
                                 detail = "Starting on display #$dId…"
                                 publish()
+                                val wmPrefix = windowSetup(dId)
                                 worker.execute {
                                     if (!RobloxInspector.isRootAvailable()) {
                                         main.post { failed("Android blocked private display launch (grant root su).") }
@@ -813,8 +821,6 @@ object LiveDashboard {
                                     } else {
                                         "am start --display $dId -n '$comp' -f 0x10000000 2>&1"
                                     }
-                                    val wmPrefix = "wm set-ignore-orientation-request -d $dId true >/dev/null 2>&1; " +
-                                        "wm fixed-to-user-rotation -d $dId enabled >/dev/null 2>&1; "
                                     val out = RobloxInspector.execRoot(wmPrefix + cmd, timeoutSec = 15L)
                                     if (out.contains("Error", true) || out.contains("Exception", true)) {
                                         main.post { failed("Display #$dId launch failed: ${out.take(80)}") }
@@ -848,7 +854,7 @@ object LiveDashboard {
             if (shouldLaunch && displayId > 0) {
                 shouldLaunch = false
                 val link = uri
-                val setup = if (first || resized) windowSetup(displayId) + "sleep 0.08; " else ""
+                val setup = windowSetup(displayId)
                 worker.execute {
                     if (RootDisplayClient.displayIds[pkg] != displayId) return@execute
                     val comp = resolveEntryComponent(pkg, link).replace("'", "")
@@ -897,13 +903,12 @@ object LiveDashboard {
             disconnected()
         }
 
-        fun onRootResized(displayId: Int, w: Int, h: Int, newDpi: Int) {
-            if (sessions[pkg] !== this || released || RootDisplayClient.displayIds[pkg] != displayId) return
-            // The daemon signals an app-requested landscape transition. A late
-            // rotation must never overwrite a manual quality or portrait choice.
-            if (!followHomeRotation || w <= h || newDpi <= 0) return
-            followHomeRotation = false
-            fullMode = LiveDisplayMode.game(optimized, landscapeChoices[pkg])
+        fun onRootRotation(displayId: Int, next: Int) {
+            if (sessions[pkg] !== this || released || !ready || rotation == next ||
+                RootDisplayClient.displayIds[pkg] != displayId) return
+            rotation = next
+            // A 90 -> 270 change still needs a new texture transform even though
+            // no Surface resize occurs. Eco sessions also track the latest angle.
             applyResize()
         }
 
@@ -922,14 +927,21 @@ object LiveDashboard {
         fun resizeDisplay(w: Int, h: Int, newDpi: Int) {
             if (!rootMode || released || sessions[pkg] !== this) return
             val request = LiveDisplayMode(w, h, newDpi)
-            fullMode = if (fullMode.isLandscapeToggle(request)) {
-                LiveDisplayMode.game(optimized, landscapeChoices[pkg])
+            val switchOrientation = (w > h) != (logicalWidth > logicalHeight)
+            if (switchOrientation) {
+                manualMode = if (w > h) LiveDisplayMode.game(optimized, landscapeChoices[pkg]) else request
             } else {
                 if (w > h) landscapeChoices[pkg] = request
-                request
+                // Selecting FAST, SD or HD must never stop the rotation listener.
+                if (orientationLocked) manualMode = request
             }
-            followHomeRotation = false
-            applyResize()
+            applyResize(updatePolicy = switchOrientation)
+        }
+
+        fun followApp() {
+            if (!rootMode || released || sessions[pkg] !== this || !orientationLocked) return
+            manualMode = null
+            applyResize(updatePolicy = true)
         }
 
         private fun applySurface(): Boolean {
@@ -947,25 +959,27 @@ object LiveDashboard {
             return true
         }
 
-        // Let a game opened from Home signal landscape via the daemon's rotation
-        // check. Pin direct joins and explicit orientations on this display only.
+        // VirtualDisplay.resize controls the natural buffer size and density.
+        // A forced wm size would outlive that resize and desync the touch map.
         private fun windowSetup(displayId: Int): String {
-            val followApp = followHomeRotation && !isEco
-            val rotation = if (followApp) "disabled" else "enabled"
-            return "wm size ${width}x${height} -d $displayId >/dev/null 2>&1 || true; " +
-                "wm density $dpi -d $displayId >/dev/null 2>&1 || true; " +
-                "wm set-ignore-orientation-request -d $displayId ${!followApp} >/dev/null 2>&1 || true; " +
-                "wm fixed-to-user-rotation -d $displayId $rotation >/dev/null 2>&1 || true; "
+            require(displayId > 0)
+            val lock = if (orientationLocked) "enabled" else "disabled"
+            val command = if (Build.VERSION.SDK_INT <= 30) "set-fix-to-user-rotation" else "fixed-to-user-rotation"
+            return "wm set-ignore-orientation-request -d $displayId $orientationLocked >/dev/null 2>&1 || true; " +
+                "wm $command -d $displayId $lock >/dev/null 2>&1 || true; "
         }
 
-        private fun applyResize() {
+        private fun applyResize(updatePolicy: Boolean = false) {
             if (!ready) return
             val displayId = RootDisplayClient.displayIds[pkg]?.takeIf { it > 0 } ?: return
-            if (!applySurface()) return
-            val setup = windowSetup(displayId)
-            worker.execute {
-                if (RootDisplayClient.displayIds[pkg] == displayId) {
-                    RobloxInspector.execRoot(setup, timeoutSec = 4L)
+            applySurface()
+            if (released) return
+            if (updatePolicy) {
+                val setup = windowSetup(displayId)
+                worker.execute {
+                    if (RootDisplayClient.displayIds[pkg] == displayId) {
+                        RobloxInspector.execRoot(setup, timeoutSec = 4L)
+                    }
                 }
             }
             publish()
@@ -1041,9 +1055,10 @@ object LiveDashboard {
             uri = link
             shouldLaunch = launch
             if (rootMode) {
-                if (link.isNotBlank()) {
-                    followHomeRotation = false
-                    fullMode = LiveDisplayMode.game(optimized, landscapeChoices[pkg])
+                // Joining a new experience always hands orientation back to it.
+                if (link.isNotBlank() && orientationLocked) {
+                    manualMode = null
+                    if (ready) publish()
                 }
                 // An outstanding open will pick up the newest URI in onRootReady.
                 if (!ready) return

@@ -50,7 +50,7 @@ public final class RootDisplayDaemon {
     static final int EV_READY = 10;
     static final int EV_ERROR = 11;
     static final int EV_CLOSED = 12;
-    static final int EV_RESIZED = 13;
+    static final int EV_ROTATION = 13;
     static final int EV_SNAPSHOT = 14;
     static final int EV_TEXT_RESULT = 15;
 
@@ -67,7 +67,8 @@ public final class RootDisplayDaemon {
         final int displayId;
         int width;
         int height;
-        boolean autoLandscapeRequested = false;
+        int rotation;
+        int publishedRotation = -1;
         boolean capturing = false;
         Surface surface;
         Messenger replyTo;
@@ -105,6 +106,19 @@ public final class RootDisplayDaemon {
     private final Map<String, Entry> entries = new HashMap<>();
     private final Handler handler;
     private final Messenger messenger;
+    private DisplayManager observedDisplays;
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) {}
+        @Override public void onDisplayRemoved(int id) {}
+        @Override public void onDisplayChanged(int id) {
+            for (Entry e : entries.values()) {
+                if (e.displayId == id) {
+                    checkRotation(e);
+                    break;
+                }
+            }
+        }
+    };
 
     private Object inputManager;
     private Method injectMethod;
@@ -147,30 +161,42 @@ public final class RootDisplayDaemon {
         this.handler = new Handler(Looper.getMainLooper(), this::handleMessage);
         this.messenger = new Messenger(this.handler);
         initInputInjection();
-        this.handler.postDelayed(this::checkRotations, 700L);
+        this.handler.postDelayed(this::checkRotations, 1000L);
+    }
+
+    private void observeDisplays(DisplayManager dm) {
+        if (observedDisplays != null) return;
+        try {
+            dm.registerDisplayListener(displayListener, handler);
+            observedDisplays = dm;
+        } catch (Throwable ignored) {
+            // Some cloud Android builds don't deliver display callbacks to app_process.
+        }
     }
 
     private void checkRotations() {
+        for (Entry e : entries.values()) checkRotation(e);
+        handler.postDelayed(this::checkRotations, observedDisplays == null ? 350L : 1000L);
+    }
+
+    private void checkRotation(Entry e) {
         try {
-            for (Entry e : entries.values()) {
-                if (e.vd == null) continue;
-                Display d = e.vd.getDisplay();
-                if (d == null) continue;
-                int rot = d.getRotation();
-                // Skip auto-landscape while in Eco / Ultra-AFK Mode (320x180 or 180x320).
-                if ((long) e.width * e.height <= 90000L) continue;
-                // If a portrait VirtualDisplay gets rotated 90/270 by Roblox entering a landscape game,
-                // ask ReLife to resize its Flutter SurfaceProducer first and send back a fresh 16-aligned 960x540 Surface!
-                if (e.width < e.height && !e.autoLandscapeRequested &&
-                        (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270)) {
-                    e.autoLandscapeRequested = true;
-                    System.err.println(TAG + " requesting upright landscape resize for " + e.pkg);
-                    sendResized(e.replyTo, e.pkg, e.displayId, 960, 540, 180);
-                }
-            }
-        } catch (Throwable ignored) {
+            Display display = e.vd.getDisplay();
+            if (display == null || !display.isValid() || e.replyTo == null) return;
+            int rotation = display.getRotation();
+            if (rotation == e.publishedRotation) return;
+            if (rotation != e.rotation) cancelGesture(e);
+            e.rotation = rotation;
+            Message message = Message.obtain(null, EV_ROTATION);
+            Bundle data = message.getData();
+            data.putString("pkg", e.pkg);
+            data.putInt("displayId", e.displayId);
+            data.putInt("rotation", rotation);
+            e.replyTo.send(message);
+            e.publishedRotation = rotation;
+        } catch (RuntimeException | RemoteException ignored) {
+            // Retry independently of the other active sessions.
         }
-        this.handler.postDelayed(this::checkRotations, 700L);
     }
 
     private void initInputInjection() {
@@ -416,13 +442,14 @@ public final class RootDisplayDaemon {
                     existing.vd.resize(width, height, dpi);
                     existing.width = width;
                     existing.height = height;
-                    existing.autoLandscapeRequested = width > height;
                 }
                 existing.vd.setSurface(surface);
                 if (existing.surface != null && existing.surface != surface) existing.surface.release();
                 existing.surface = surface;
                 existing.replyTo = reply;
                 sendEvent(reply, EV_READY, pkg, existing.displayId, "");
+                existing.publishedRotation = -1;
+                checkRotation(existing);
                 return;
             } catch (Throwable ignored) {
                 closeDisplay(pkg, false);
@@ -451,6 +478,7 @@ public final class RootDisplayDaemon {
         entries.put(pkg, entry);
         // Host (ReLife) launches the clone on displayId via UID 0 `am start --display <id>` upon EV_READY.
         sendEvent(reply, EV_READY, pkg, displayId, "");
+        checkRotation(entry);
     }
 
     private String lastVdError = "";
@@ -508,9 +536,9 @@ public final class RootDisplayDaemon {
         // Do NOT set FLAG_PRESENTATION — presentation displays block touch & IME focus on Android 10-14!
         int[] flagSets = new int[]{
                 FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_ROTATES_WITH_CONTENT | FLAG_DESTROY_CONTENT_ON_REMOVAL | FLAG_TRUSTED,
-                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_TRUSTED,
-                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH,
-                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY
+                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_ROTATES_WITH_CONTENT | FLAG_SUPPORTS_TOUCH | FLAG_TRUSTED,
+                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_ROTATES_WITH_CONTENT | FLAG_SUPPORTS_TOUCH,
+                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_ROTATES_WITH_CONTENT
         };
 
         int myUid = android.os.Process.myUid();
@@ -523,6 +551,7 @@ public final class RootDisplayDaemon {
             ctor.setAccessible(true);
             for (String pName : new String[]{primaryPkg, secondaryPkg}) {
                 DisplayManager dm = ctor.newInstance(makeFakeContext(pName));
+                observeDisplays(dm);
                 for (int flags : flagSets) {
                     try {
                         VirtualDisplay vd = dm.createVirtualDisplay(name, width, height, dpi, surface, flags);
@@ -678,7 +707,6 @@ public final class RootDisplayDaemon {
             e.vd.resize(w, h, dpi);
             e.width = w;
             e.height = h;
-            e.autoLandscapeRequested = (w > h);
             if (newSurface != null && newSurface.isValid()) {
                 e.vd.setSurface(newSurface);
                 if (e.surface != null && e.surface != newSurface) {
@@ -720,8 +748,13 @@ public final class RootDisplayDaemon {
         float nx = b.getFloat("x", Float.NaN);
         float ny = b.getFloat("y", Float.NaN);
         if (pointer < 0 || !Float.isFinite(nx) || !Float.isFinite(ny)) return;
-        float px = Math.max(0f, Math.min(e.width - 1f, nx * e.width));
-        float py = Math.max(0f, Math.min(e.height - 1f, ny * e.height));
+        // Flutter has already straightened the texture inside the touch area.
+        // InputManager receives coordinates in the rotated display's logical axes.
+        boolean swapped = LiveDisplayMode.swapsAxes(e.rotation);
+        int logicalWidth = swapped ? e.height : e.width;
+        int logicalHeight = swapped ? e.width : e.height;
+        float px = Math.max(0f, Math.min(logicalWidth - 1f, nx * logicalWidth));
+        float py = Math.max(0f, Math.min(logicalHeight - 1f, ny * logicalHeight));
 
         if ("cancel".equals(action)) {
             cancelGesture(e);
@@ -905,11 +938,15 @@ public final class RootDisplayDaemon {
 
     // The worker owns the detached bitmap and output descriptor. It never touches
     // a display, Surface, ImageReader, Image or Entry.
-    private static boolean encodeSnapshot(android.graphics.Bitmap frame, int w, int h,
+    private static boolean encodeSnapshot(android.graphics.Bitmap frame, int w, int h, int rotation,
                                           android.os.ParcelFileDescriptor output) {
         android.graphics.Bitmap cropped = null;
         try (java.io.OutputStream stream = new android.os.ParcelFileDescriptor.AutoCloseOutputStream(output)) {
-            cropped = frame.getWidth() == w ? frame : android.graphics.Bitmap.createBitmap(frame, 0, 0, w, h);
+            // Match the upright preview, including when the natural buffer has
+            // row padding. Rotate only this background copy, never live frames.
+            android.graphics.Matrix upright = new android.graphics.Matrix();
+            upright.setRotate(90f * LiveDisplayMode.textureTurns(rotation));
+            cropped = android.graphics.Bitmap.createBitmap(frame, 0, 0, w, h, upright, false);
             boolean ok = cropped.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, stream);
             stream.flush();
             return ok;
@@ -937,6 +974,7 @@ public final class RootDisplayDaemon {
         }
         final int w = e.width;
         final int h = e.height;
+        final int rotation = e.rotation;
         final android.media.ImageReader reader;
         try {
             reader = android.media.ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 2);
@@ -951,13 +989,14 @@ public final class RootDisplayDaemon {
             private boolean reading = true;
 
             private boolean current() {
-                return entries.get(pkg) == e && e.width == w && e.height == h;
+                return entries.get(pkg) == e && e.width == w && e.height == h && e.rotation == rotation;
             }
 
             private void complete(boolean ok) {
                 e.capturing = false;
                 snapshotsInFlight--;
-                sendSnapshotResult(reply, pkg, ok && current(), w, h);
+                boolean swapped = LiveDisplayMode.swapsAxes(rotation);
+                sendSnapshotResult(reply, pkg, ok && current(), swapped ? h : w, swapped ? w : h);
             }
 
             @Override public void run() {
@@ -1005,7 +1044,7 @@ public final class RootDisplayDaemon {
                     final android.graphics.Bitmap pixels = frame;
                     try {
                         snapshotEncoder.execute(() -> {
-                            final boolean ok = encodeSnapshot(pixels, w, h, pfd);
+                            final boolean ok = encodeSnapshot(pixels, w, h, rotation, pfd);
                             handler.post(() -> complete(ok));
                         });
                         return;
@@ -1057,21 +1096,6 @@ public final class RootDisplayDaemon {
             try {
                 Runtime.getRuntime().exec(new String[]{"sh", "-c", "am force-stop '" + pkg.replace("'", "") + "' >/dev/null 2>&1"});
             } catch (Throwable ignored) {}
-        }
-    }
-
-    private void sendResized(Messenger target, String pkg, int displayId, int w, int h, int dpi) {
-        if (target == null) return;
-        Message m = Message.obtain(null, EV_RESIZED);
-        Bundle b = m.getData();
-        b.putString("pkg", pkg);
-        b.putInt("displayId", displayId);
-        b.putInt("width", w);
-        b.putInt("height", h);
-        b.putInt("dpi", dpi);
-        try {
-            target.send(m);
-        } catch (RemoteException ignored) {
         }
     }
 

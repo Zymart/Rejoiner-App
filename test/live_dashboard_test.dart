@@ -6,6 +6,7 @@ import 'package:delta_cloner/theme/cyber_theme.dart';
 import 'package:delta_cloner/widgets/live_dashboard.dart';
 import 'package:delta_cloner/widgets/rejoiner_tab.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 
 const _one = 'com.roblox.clienv';
@@ -20,6 +21,22 @@ Future<void> _phone(WidgetTester tester) async {
   addTearDown(() => tester.binding.setSurfaceSize(null));
 }
 
+const _portrait = ['DeviceOrientation.portraitUp'];
+const _landscape = ['DeviceOrientation.landscapeLeft', 'DeviceOrientation.landscapeRight'];
+
+List<List<String>> _orientationRequests(WidgetTester tester) {
+  final requests = <List<String>>[];
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+    if (call.method == 'SystemChrome.setPreferredOrientations') {
+      requests.add(List<String>.from(call.arguments as List));
+    }
+    return null;
+  });
+  addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+  return requests;
+}
+
 Widget _app({
   bool owner = true,
   bool running = true,
@@ -29,6 +46,7 @@ Widget _app({
   ValueChanged<List<String>>? upgrade,
   ValueChanged<String>? launch,
   LiveTouch? touch,
+  LiveResize? resize,
   LiveSendText? sendText,
 }) {
   return MaterialApp(
@@ -50,6 +68,7 @@ Widget _app({
         onUpgrade: upgrade,
         onLaunchLive: launch,
         onLiveTouch: touch,
+        onResizeLive: resize,
         onSendTextLive: sendText,
         onTogglePause: () => fail('Unexpected pause'),
         onToggleRejoiner: () => fail('Unexpected start or stop'),
@@ -211,6 +230,93 @@ void main() {
     final size = tester.getSize(_texture(21));
     expect(size.width / size.height, closeTo(9 / 16, .001));
     expect(find.text('Coming soon'), findsNothing);
+  });
+
+  testWidgets('Live follows the foreground game both ways and keeps touches upright', (tester) async {
+    await _phone(tester);
+    final requests = _orientationRequests(tester);
+    const lobby = LiveState(enabled: true, feeds: {
+      _one: LiveFeed(textureId: 7, ready: true),
+      _two: LiveFeed(textureId: 9, ready: true, width: 640, height: 360, textureTurns: 1),
+    });
+    LiveState game(int turns) => LiveState(enabled: true, feeds: {
+      _one: LiveFeed.fromMap({
+        'textureId': 7, 'ready': true, 'width': 640, 'height': 360, 'textureTurns': turns,
+      }),
+    });
+    final mode = ValueNotifier(lobby);
+    addTearDown(mode.dispose);
+    final touches = <(String, Offset)>[];
+    await tester.pumpWidget(_app(
+      updates: mode,
+      touch: (pkg, action, pointer, x, y) => touches.add((action, Offset(x, y))),
+    ));
+    final corrected = find.byWidgetPredicate((w) => w is RotatedBox && w.child is Texture);
+    expect(tester.widget<RotatedBox>(corrected).quarterTurns, 1);
+    expect(requests, isEmpty);
+    await tester.tapAt(tester.getCenter(_texture(7)));
+    await tester.pumpAndSettle();
+    expect(requests, [_portrait]);
+    await tester.tap(find.byTooltip('Rotate view'));
+    await tester.pumpAndSettle();
+    mode.value = game(3);
+    await tester.binding.setSurfaceSize(const Size(820, 390));
+    await tester.pumpAndSettle();
+    expect(requests, [_portrait, _landscape]);
+    expect(find.byTooltip('Reset view'), findsNothing);
+    expect(tester.widget<RotatedBox>(corrected).quarterTurns, 3);
+    final screen = tester.getRect(corrected);
+    expect(screen.width / screen.height, closeTo(16 / 9, .001));
+    final drag = await tester.startGesture(screen.topLeft + Offset(screen.width * .25, screen.height * .75));
+    expect(touches.single.$2.dx, closeTo(.25, .001));
+    expect(touches.single.$2.dy, closeTo(.75, .001));
+    mode.value = game(1);
+    await tester.pumpAndSettle();
+    await drag.up();
+    expect(touches.map((e) => e.$1), ['down', 'cancel']);
+    expect(tester.widget<RotatedBox>(corrected).quarterTurns, 1);
+    mode.value = lobby;
+    await tester.pumpAndSettle();
+    expect(requests, [_portrait, _landscape, _portrait]);
+    expect(corrected, findsNothing);
+    expect(tester.getSize(_texture(7)).aspectRatio, closeTo(9 / 16, .001));
+  });
+
+  testWidgets('Live ignores temporary Eco and startup dimensions and restores portrait on Back', (tester) async {
+    await _phone(tester);
+    final requests = _orientationRequests(tester);
+    final mode = ValueNotifier(const LiveState(enabled: true, feeds: {
+      _one: LiveFeed(textureId: 7, ready: true, width: 320, height: 180, isEco: true),
+    }));
+    addTearDown(mode.dispose);
+    await tester.pumpWidget(_app(updates: mode));
+    await tester.tap(find.text('Roblox 1'));
+    await tester.pumpAndSettle();
+    mode.value = const LiveState(enabled: true, feeds: {_one: LiveFeed(textureId: 7)});
+    await tester.pumpAndSettle();
+    expect(requests, isEmpty);
+    mode.value = _active;
+    await tester.pumpAndSettle();
+    expect(requests, [_landscape]);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(requests, [_landscape, _portrait]);
+  });
+
+  testWidgets('The display lock button can resume following Roblox', (tester) async {
+    await _phone(tester);
+    final sizes = <(String, int, int, int)>[];
+    await tester.pumpWidget(_app(
+      live: LiveState(enabled: true, feeds: {
+        _one: LiveFeed.fromMap({'textureId': 7, 'ready': true, 'orientationLocked': true}),
+      }),
+      resize: (pkg, w, h, dpi) => sizes.add((pkg, w, h, dpi)),
+    ));
+    await tester.tapAt(tester.getCenter(_texture(7)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Follow Roblox orientation'));
+    await tester.pumpAndSettle();
+    expect(sizes, [(_one, 0, 0, 0)]);
   });
 
   testWidgets('Landscape top row receives jittery taps below both toolbar sizes', (tester) async {

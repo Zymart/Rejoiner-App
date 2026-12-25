@@ -24,9 +24,15 @@ final class LiveDisplayMode {
         return optimized ? FAST : SD;
     }
 
-    static LiveDisplayMode launch(boolean gameLink, boolean optimized, int fallbackDpi,
-                                  LiveDisplayMode preference) {
-        if (gameLink) return game(optimized, preference);
+    // Keep a natural portrait panel for the entire automatic session. Android
+    // can then rotate its contents in either direction without changing the
+    // meaning of ROTATION_0. A game link selects quality, never orientation.
+    static LiveDisplayMode automatic(boolean gameLink, boolean optimized, int fallbackDpi,
+                                     LiveDisplayMode preference, int rotation) {
+        if (gameLink || swapsAxes(rotation)) {
+            LiveDisplayMode quality = game(optimized, preference);
+            return new LiveDisplayMode(quality.height, quality.width, quality.dpi);
+        }
         // Some phones use the host density for the verification WebView. Keep at
         // least the 411dp that 1080px provides at SeaPhone's 420dpi fallback.
         return optimized && fallbackDpi > 0 && fallbackDpi <= 280 ? COMPACT_HOME : HOME;
@@ -41,9 +47,21 @@ final class LiveDisplayMode {
         return width == other.width && height == other.height && dpi == other.dpi;
     }
 
-    boolean isLandscapeToggle(LiveDisplayMode request) {
-        // The Live toolbar sends SD for the rotate button. From landscape
-        // the same request is an explicit quality selection instead.
-        return width < height && request.matches(SD);
+    static boolean swapsAxes(int rotation) {
+        return (rotation & 1) != 0;
+    }
+
+    static int textureTurns(int rotation) {
+        // Android rotates the pixels clockwise. Undo that inside the texture,
+        // leaving the touch listener in Android's logical coordinate space.
+        return (4 - rotation) & 3;
+    }
+
+    int logicalWidth(int rotation) {
+        return swapsAxes(rotation) ? height : width;
+    }
+
+    int logicalHeight(int rotation) {
+        return swapsAxes(rotation) ? width : height;
     }
 }
