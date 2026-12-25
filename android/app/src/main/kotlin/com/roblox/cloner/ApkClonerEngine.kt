@@ -180,21 +180,7 @@ object ApkClonerEngine {
                     }
                 }
             }
-            val p = sourcePath?.trim().orEmpty()
-            if (p.isNotEmpty() && p.endsWith(".apk", ignoreCase = true) &&
-                !p.startsWith("/data/app/") && !p.startsWith("/system/") && !p.startsWith("/vendor/")
-            ) {
-                val src = File(p)
-                if (src.exists() && src.isFile) {
-                    val ok = src.delete()
-                    if (ok) {
-                        deletedAny = true
-                    } else if (RobloxInspector.isRootAvailable()) {
-                        RobloxInspector.execRoot("rm -f '${p.replace("'", "'\\''")}'", timeoutSec = 5L)
-                        deletedAny = !src.exists()
-                    }
-                }
-            }
+            // Keep the user's downloaded source Delta APK intact so it never disappears from the Cloner tab!
         }
         return deletedAny
     }
@@ -253,6 +239,15 @@ object ApkClonerEngine {
             ZipFile(baseApk).use { zip ->
                 val entries = zip.entries().toList()
                 val availableAbis = LinkedHashSet<String>()
+                val abiLibNames = mutableMapOf<String, MutableSet<String>>()
+                fun recordLibEntry(entryName: String) {
+                    val abi = extractAbiFromLibEntry(entryName) ?: return
+                    availableAbis.add(abi)
+                    val soName = entryName.substringAfterLast('/').lowercase()
+                    if (soName.endsWith(".so")) {
+                        abiLibNames.getOrPut(abi) { mutableSetOf() }.add(soName)
+                    }
+                }
                 // Find highest existing classesN.dex and inspect available native ABIs
                 for (e in entries) {
                     val m = Regex("""^classes(\d*)\.dex$""").matchEntire(e.name)
@@ -260,21 +255,29 @@ object ApkClonerEngine {
                         val n = m.groupValues[1].toIntOrNull() ?: 1
                         if (n > highestDexIndex) highestDexIndex = n
                     }
-                    extractAbiFromLibEntry(e.name)?.let { availableAbis.add(it) }
+                    recordLibEntry(e.name)
                 }
                 for (splitFile in extraSplitApks) {
                     if (!splitFile.exists()) continue
                     runCatching {
                         ZipFile(splitFile).use { sz ->
                             for (se in sz.entries()) {
-                                extractAbiFromLibEntry(se.name)?.let { availableAbis.add(it) }
+                                recordLibEntry(se.name)
                             }
                         }
                     }
                 }
-                // Keep only the primary matching device ABI (e.g. arm64-v8a on Seaphone) when multiple ABIs exist
+                // Keep only the primary matching device ABI (e.g. arm64-v8a on Seaphone) when multiple ABIs exist,
+                // ONLY if the kept ABI contains all native libraries present in other ABIs (never strips Delta libs!).
                 val keepAbi: String? = if (req.stripUnusedAbis && availableAbis.size > 1) {
-                    Build.SUPPORTED_ABIS.firstOrNull { it in availableAbis }
+                    val candidate = Build.SUPPORTED_ABIS.firstOrNull { it in availableAbis }
+                    if (candidate != null) {
+                        val candidateLibs = abiLibNames[candidate].orEmpty()
+                        val allOtherLibsCovered = abiLibNames.entries
+                            .filter { it.key != candidate }
+                            .all { (_, libs) -> libs.all { it in candidateLibs } }
+                        if (allOtherLibsCovered) candidate else null
+                    } else null
                 } else {
                     null
                 }

@@ -1168,12 +1168,18 @@ object RejoinerEngine {
                     return@forEachIndexed
                 }
 
-                if (cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
+                val nowCheck = System.currentTimeMillis()
+                if (cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(nowCheck, cfg)) {
                     relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Closed / Crashed")
                     launchedThisTick = true
                 } else {
                     st.state = "STOPPED"
-                    st.detail = if (cfg.autoRelaunchCrashed) "Queued (anti-lag stagger)" else "Stopped (auto-relaunch off)"
+                    val cooldownSec = remainingLaunchCooldownSec(System.currentTimeMillis(), cfg)
+                    st.detail = when {
+                        !cfg.autoRelaunchCrashed -> "Stopped (auto-relaunch off)"
+                        cooldownSec > 0L -> "Startup cooldown (${cooldownSec}s)"
+                        else -> "Queued (anti-lag stagger)"
+                    }
                 }
             }
         }
@@ -1348,9 +1354,15 @@ object RejoinerEngine {
         lastGlobalLaunchMs = 0L
     }
 
+    private fun remainingLaunchCooldownSec(nowMs: Long, cfg: Config): Long {
+        if (lastGlobalLaunchMs == 0L) return 0L
+        val cooldownMs = cfg.staggerDelaySec.coerceIn(10, 60) * 1000L
+        val remMs = cooldownMs - (nowMs - lastGlobalLaunchMs)
+        return if (remMs > 0L) (remMs + 999L) / 1000L else 0L
+    }
+
     private fun canLaunchNow(nowMs: Long, cfg: Config): Boolean {
-        val elapsed = nowMs - lastGlobalLaunchMs
-        return lastGlobalLaunchMs == 0L || elapsed >= (cfg.staggerDelaySec.coerceIn(5, 60) * 1000L)
+        return remainingLaunchCooldownSec(nowMs, cfg) == 0L
     }
 
     private fun detectVirtualDisplayBlankKind(ctx: Context, pkg: String): String? {
@@ -1402,9 +1414,8 @@ object RejoinerEngine {
         st: SlotRuntime,
         reason: String
     ) {
-        val now = System.currentTimeMillis()
-        // Pre-launch optimization: clear stale cache/logs and inject per-clone Potato FFlags
-        // right before starting the clone so memory & disk cache stay tiny (never touches login/Delta data).
+        // Pre-launch optimization: clear stale Roblox HTTP cache/logs and inject per-clone Potato FFlags
+        // right before starting the clone (never touches Delta runtime, login cookies, or Delta keys).
         if (RobloxInspector.isRootAvailable()) {
             runCatching {
                 if (cfg.wipeCacheBeforeLaunch) {
@@ -1430,8 +1441,9 @@ object RejoinerEngine {
             }
             false
         }
-        st.lastLaunchMs = now
-        lastGlobalLaunchMs = now
+        val launchDoneAt = System.currentTimeMillis()
+        st.lastLaunchMs = launchDoneAt
+        lastGlobalLaunchMs = launchDoneAt
         if (ok) {
             DeltaCloneStorage.checkAfterLaunch(ctx)
             st.relaunchCount++

@@ -356,7 +356,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
               ),
             _switchTile(
               title: 'Wipe Cache & Logs Before Launch',
-              subtitle: 'Clears clone /cache & Roblox .log files before starting (keeps accounts & Delta keys)',
+              subtitle: 'Clears Roblox HTTP cache & .log files before starting (preserves Delta, accounts & keys)',
               value: _cfg.wipeCacheBeforeLaunch,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(wipeCacheBeforeLaunch: v)),
             ),

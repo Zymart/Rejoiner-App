@@ -223,14 +223,16 @@ object DeviceOptimizer {
     }
 
     /**
-     * Safely wipes a clone's cache and Roblox log directories right before launching/rejoining.
-     * NEVER touches app_webview (login cookies), LocalStorage/appStorage.json, shared_prefs,
-     * ClientSettings, or Delta Autoexecute / license files!
+     * Safely wipes ONLY Roblox HTTP cache and log directories right before launching/rejoining.
+     * NEVER touches /code_cache, root /cache/* (where Delta Executor can store unpacked runtime/dex),
+     * app_webview (login cookies), LocalStorage/appStorage.json, shared_prefs, ClientSettings,
+     * or Delta Autoexecute / license files!
      */
     fun wipeCacheAndLogsBeforeLaunch(pkg: String): Boolean {
         if (!RobloxInspector.isRootAvailable() || !SAFE_PKG_REGEX.matches(pkg)) return false
-        val cmd = "rm -rf '/data/data/$pkg/cache/'* '/data/data/$pkg/code_cache/'* 2>/dev/null; " +
-            "for d in '/data/data/$pkg/files/appData/logs' " +
+        val cmd = "if [ -d '/data/data/$pkg/cache/http' ]; then rm -rf '/data/data/$pkg/cache/http/'* 2>/dev/null; fi; " +
+            "for d in '/data/data/$pkg/cache/logs' " +
+            "'/data/data/$pkg/files/appData/logs' " +
             "'/data/media/0/Android/data/$pkg/files/logs' " +
             "'/storage/emulated/0/Android/data/$pkg/files/logs'; do " +
             "if [ -d \"\$d\" ]; then rm -f \"\$d\"/*.log \"\$d\"/*.txt 2>/dev/null; fi; " +
