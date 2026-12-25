@@ -755,6 +755,7 @@ object RejoinerEngine {
                     val stopCmd = toStop.joinToString("; ") { "am force-stop '$it' >/dev/null 2>&1" }
                     RobloxInspector.execRoot(stopCmd, timeoutSec = 15L)
                 }
+                RobloxAccountChecker.invalidateAll()
                 slotStates.values.forEach {
                     it.lastLaunchMs = 0L
                     it.lastPid = 0
@@ -907,9 +908,20 @@ object RejoinerEngine {
             if (acct != null && acct.state == RobloxAccountChecker.LoginState.LOGGED_OUT) {
                 st.state = "LOGGED OUT"
                 st.detail = acct.reason.ifBlank { "Signed out — please log in again" }
+                if (acct.username.isBlank() && acct.userId <= 0L) {
+                    st.username = ""
+                    st.userId = 0L
+                }
                 st.freezeStrikes = 0
                 st.disconnectStrikes = 0
                 st.lastCpuTicks = -1L
+                // If the Rejoiner itself launched this clone and it is confirmed LOGGED_OUT
+                // (and the user is NOT actively expanded/focused on it to sign in), close it cleanly
+                // so a logged-out login screen never stays open eating RAM.
+                if (hosted && st.lastLaunchMs > 0L && LiveDashboard.focusedPkg != pkg) {
+                    st.lastLaunchMs = 0L
+                    LiveDashboard.stopSessionIfUnfocused(pkg)
+                }
                 if (!st.logoutAlertSent) {
                     st.logoutAlertSent = true
                     sendWebhookAsync(cfg, "🚪 **$label** (`$pkg`) is **LOGGED OUT** — skipping auto-rejoin until signed in.")
@@ -1214,6 +1226,21 @@ object RejoinerEngine {
                 if (inGrace && !(hadLivePidBefore && elapsedSinceLaunchSec >= 15L)) {
                     st.state = "STARTING"
                     st.detail = "Starting (${cfg.startupGraceSec - elapsedSinceLaunchSec}s grace)"
+                    return@forEachIndexed
+                }
+
+                // Never auto-launch a clone that has NO verified session, NO cookie candidate,
+                // and NO username/UID on disk (e.g., user opened it to try logging in and cancelled).
+                val hasKnownAccount = acct == null ||
+                    acct.state == RobloxAccountChecker.LoginState.LOGGED_IN ||
+                    acct.hasCookieCandidate ||
+                    acct.username.isNotBlank() ||
+                    acct.userId > 0L ||
+                    st.username.isNotBlank() ||
+                    st.userId > 0L
+                if (!hasKnownAccount) {
+                    st.state = "LOGGED OUT"
+                    st.detail = acct?.reason?.ifBlank { "No active Roblox session" } ?: "No active Roblox session"
                     return@forEachIndexed
                 }
 

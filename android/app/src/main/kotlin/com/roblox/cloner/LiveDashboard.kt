@@ -84,11 +84,24 @@ object LiveDashboard {
 
     fun restartActiveSessions(): Set<String> {
         if (!enabled()) return emptySet()
-        val pkgs = active.toSet()
+        val pkgs = active.filter { pkg ->
+            RobloxAccountChecker.getCached(pkg)?.state != RobloxAccountChecker.LoginState.LOGGED_OUT
+        }.toSet()
+        if (pkgs.isEmpty()) return emptySet()
         main.post {
-            if (enabled()) restartMany(emptyList())
+            if (enabled()) restartMany(pkgs.toList())
         }
         return pkgs
+    }
+
+    fun stopSessionIfUnfocused(pkg: String) {
+        if (!enabled()) return
+        main.post {
+            if (focusedPkg == pkg) return@post
+            if (sessions.containsKey(pkg) || active.contains(pkg) || notices.containsKey(pkg)) {
+                stopOne(pkg)
+            }
+        }
     }
 
     fun attach(ctx: Context, flutter: FlutterEngine) {

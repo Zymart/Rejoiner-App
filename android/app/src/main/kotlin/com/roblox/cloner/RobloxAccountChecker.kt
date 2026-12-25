@@ -17,7 +17,8 @@ object RobloxAccountChecker {
         val username: String = "",
         val userId: Long = 0L,
         val reason: String = "",
-        val checkedAtMs: Long = 0L
+        val checkedAtMs: Long = 0L,
+        val hasCookieCandidate: Boolean = false
     )
 
     private const val CACHE_TTL_MS = 5 * 60_000L
@@ -32,7 +33,7 @@ object RobloxAccountChecker {
         val now = System.currentTimeMillis()
         val cached = cache[pkg]
         if (!forceRefresh && cached != null) {
-            val ttl = if (cached.state == LoginState.LOGGED_OUT) LOGGED_OUT_CACHE_TTL_MS else CACHE_TTL_MS
+            val ttl = if (cached.state == LoginState.LOGGED_IN) CACHE_TTL_MS else LOGGED_OUT_CACHE_TTL_MS
             if ((now - cached.checkedAtMs) < ttl) return cached
         }
 
@@ -86,11 +87,16 @@ object RobloxAccountChecker {
         }
 
         if (candidates.isEmpty()) {
-            // If a warning header was seen without the payload (e.g. encrypted/binary DB split),
-            // or the clone was already verified LOGGED_IN with a disk username/uid, never falsely mark LOGGED OUT!
-            if (extraction.sawTruncatedBanner ||
-                (extraction.cookiesDbExists && extraction.cookieRowPresent) ||
-                (cached != null && cached.state == LoginState.LOGGED_IN && (diskUser.isNotBlank() || diskUid > 0L))
+            // Only keep UNKNOWN when we ALSO have corroborating account identity (username/UID on disk
+            // or a previously verified LOGGED_IN session). If a user merely opened a clone and cancelled
+            // login, WebView may leave an empty/deleted .ROBLOSECURITY entry in Cookies/WAL with NO disk
+            // account — that must be treated as LOGGED_OUT, never auto-launched!
+            val hasDiskIdentity = diskUser.isNotBlank() || diskUid > 0L || cached?.state == LoginState.LOGGED_IN
+            if (hasDiskIdentity && (
+                    extraction.sawTruncatedBanner ||
+                        (extraction.cookiesDbExists && extraction.cookieRowPresent) ||
+                        (cached != null && cached.state == LoginState.LOGGED_IN && (diskUser.isNotBlank() || diskUid > 0L))
+                )
             ) {
                 val status = if (cached != null && cached.state == LoginState.LOGGED_IN) {
                     cached.copy(checkedAtMs = now)
@@ -109,8 +115,8 @@ object RobloxAccountChecker {
             val status = if (!hasDataDir || (diskUser.isBlank() && diskUid <= 0L) || extraction.cookiesDbExists) {
                 AccountStatus(
                     state = LoginState.LOGGED_OUT,
-                    username = diskUser,
-                    userId = diskUid,
+                    username = "",
+                    userId = 0L,
                     reason = "No active Roblox session",
                     checkedAtMs = now
                 )
@@ -151,18 +157,19 @@ object RobloxAccountChecker {
         val status = when {
             sawRevoked && !sawNetErr -> AccountStatus(
                 state = LoginState.LOGGED_OUT,
-                username = diskUser,
-                userId = diskUid,
+                username = "",
+                userId = 0L,
                 reason = "Session expired (401)",
                 checkedAtMs = now
             )
-            cached != null && cached.state == LoginState.LOGGED_IN -> cached.copy(checkedAtMs = now)
+            cached != null && cached.state == LoginState.LOGGED_IN -> cached.copy(checkedAtMs = now, hasCookieCandidate = true)
             else -> AccountStatus(
                 state = LoginState.UNKNOWN,
                 username = diskUser,
                 userId = diskUid,
                 reason = "Session verify pending",
-                checkedAtMs = now
+                checkedAtMs = now,
+                hasCookieCandidate = true
             )
         }
         cache[pkg] = status
@@ -172,6 +179,9 @@ object RobloxAccountChecker {
     fun getCached(pkg: String): AccountStatus? = cache[pkg]
     fun invalidate(pkg: String) {
         cache.remove(pkg)
+    }
+    fun invalidateAll() {
+        cache.clear()
     }
 
     private data class CookieExtraction(
@@ -199,16 +209,21 @@ object RobloxAccountChecker {
                   case "${'$'}f" in
                     *-wal) ;;
                     *)
-                      val=${'$'}(sqlite3 "${'$'}f" "SELECT value FROM cookies WHERE name='.ROBLOSECURITY' ORDER BY last_update_utc DESC LIMIT 3;" 2>/dev/null)
+                      val=${'$'}(sqlite3 "${'$'}f" "SELECT value FROM cookies WHERE name='.ROBLOSECURITY' AND length(value) > 0 ORDER BY last_update_utc DESC LIMIT 3;" 2>/dev/null)
                       if [ -n "${'$'}val" ]; then
                         row_found=1
                         printf 'SQL:%s\n' "${'$'}val"
                       fi
+                      enc=${'$'}(sqlite3 "${'$'}f" "SELECT length(encrypted_value) FROM cookies WHERE name='.ROBLOSECURITY' AND length(encrypted_value) > 0 LIMIT 1;" 2>/dev/null)
+                      if [ -n "${'$'}enc" ] && [ "${'$'}enc" != "0" ]; then
+                        row_found=1
+                      fi
                       ;;
                   esac
-                fi
-                if grep -aq '\.ROBLOSECURITY' "${'$'}f" 2>/dev/null; then
-                  row_found=1
+                else
+                  if grep -aq '\.ROBLOSECURITY' "${'$'}f" 2>/dev/null; then
+                    row_found=1
+                  fi
                 fi
                 # IMPORTANT: include literal '|' in character class so we do NOT truncate at the second '|_' separator!
                 grep -aoE '_\|WARNING:-DO-NOT-SHARE-THIS\.?--[A-Za-z0-9_.%-]+\|_[A-Za-z0-9_.%+/=\-]+' "${'$'}f" 2>/dev/null | tail -n 5 | sed 's/^/FULL:/'
@@ -293,16 +308,31 @@ object RobloxAccountChecker {
         val shellOk = raw.contains("__DIR_OK__") || raw.contains("__DIR_NO__")
         val hasDir = raw.contains("__DIR_OK__")
         val hasAppStorage = raw.contains("__APPSTORAGE_OK__")
-        val badUsers = setOf("null", "none", "true", "false", "unknown", "empty")
-        val user = Regex("""(?:UserName|Username)["'>:\s]+([a-zA-Z0-9_]{3,20})""")
+        val badUsers = setOf("null", "none", "true", "false", "unknown", "empty", "value", "string", "name", "key")
+        val jsonUser = Regex("\"(?:UserName|Username)\"\\s*:\\s*\"([a-zA-Z0-9_]{3,20})\"")
             .findAll(raw)
             .map { it.groupValues[1] }
             .firstOrNull { it.lowercase() !in badUsers }
             .orEmpty()
-        val uid = Regex("""(?:UserId|userId)["'>:\s]+(-?\d+)""")
+        val xmlUser = if (jsonUser.isBlank()) {
+            Regex("name=\"[^\"]*(?:UserName|Username)[^\"]*\">([a-zA-Z0-9_]{3,20})<")
+                .findAll(raw)
+                .map { it.groupValues[1] }
+                .firstOrNull { it.lowercase() !in badUsers }
+                .orEmpty()
+        } else ""
+        val user = jsonUser.ifBlank { xmlUser }
+        val jsonUid = Regex("\"(?:UserId|userId)\"\\s*:\\s*\"?(-?\\d+)\"?")
             .findAll(raw)
             .mapNotNull { it.groupValues[1].toLongOrNull() }
             .firstOrNull { it > 0L } ?: 0L
+        val xmlUid = if (jsonUid <= 0L) {
+            Regex("(?:UserId|userId)[^0-9\\-]{1,16}(-?\\d+)")
+                .findAll(raw)
+                .mapNotNull { it.groupValues[1].toLongOrNull() }
+                .firstOrNull { it > 0L } ?: 0L
+        } else 0L
+        val uid = if (jsonUid > 0L) jsonUid else xmlUid
 
         val explicitEmptyUid = hasAppStorage &&
             Regex("\"UserId\"\\s*:\\s*(\"\"|\"-1\"|\"0\"|-1|0)").containsMatchIn(raw)
