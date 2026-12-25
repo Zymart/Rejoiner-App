@@ -569,6 +569,7 @@ class RejoinerConfig {
   final String targetGameName;
   final String privateServerUrl;
   final Map<String, CloneTargetConfig> perCloneTargets;
+  final bool joinLowPopServers;
   final String scriptMode; // "same" | "different"
   final Map<String, bool> scripts;
   final String customScript;
@@ -594,6 +595,7 @@ class RejoinerConfig {
     this.targetGameName = '',
     this.privateServerUrl = '',
     this.perCloneTargets = const {},
+    this.joinLowPopServers = true,
     this.scriptMode = 'same',
     this.scripts = const {},
     this.customScript = '',
@@ -619,6 +621,7 @@ class RejoinerConfig {
     String? targetGameName,
     String? privateServerUrl,
     Map<String, CloneTargetConfig>? perCloneTargets,
+    bool? joinLowPopServers,
     String? scriptMode,
     Map<String, bool>? scripts,
     String? customScript,
@@ -642,6 +645,7 @@ class RejoinerConfig {
       targetGameName: targetGameName ?? this.targetGameName,
       privateServerUrl: privateServerUrl ?? this.privateServerUrl,
       perCloneTargets: perCloneTargets ?? this.perCloneTargets,
+      joinLowPopServers: joinLowPopServers ?? this.joinLowPopServers,
       scriptMode: scriptMode ?? this.scriptMode,
       scripts: scripts ?? this.scripts,
       customScript: customScript ?? this.customScript,
@@ -668,6 +672,7 @@ class RejoinerConfig {
         'targetGameName': targetGameName,
         'privateServerUrl': privateServerUrl,
         'perCloneTargets': perCloneTargets.map((k, v) => MapEntry(k, v.toMap())),
+        'joinLowPopServers': joinLowPopServers,
         'scriptMode': scriptMode,
         'scripts': scripts,
         'customScript': customScript,
@@ -713,6 +718,7 @@ class RejoinerConfig {
       targetGameName: m['targetGameName']?.toString() ?? '',
       privateServerUrl: m['privateServerUrl']?.toString() ?? '',
       perCloneTargets: targets,
+      joinLowPopServers: m['joinLowPopServers'] != false,
       scriptMode: m['scriptMode']?.toString() == 'different' ? 'different' : 'same',
       scripts: CloneScriptConfig.read(m, shared: true),
       customScript: m['customScript']?.toString() ?? '',

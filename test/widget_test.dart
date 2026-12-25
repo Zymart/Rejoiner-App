@@ -314,7 +314,95 @@ void main() {
     expect(cfg.startupGraceSec, 45);
     expect(cfg.checkIntervalSec, 30);
     expect(cfg.webhookEnabled, true);
+    expect(cfg.joinLowPopServers, true);
     expect(cfg.toMap()['gameMode'], 'different');
+    expect(cfg.toMap()['joinLowPopServers'], true);
+    final disabledLowPop = RejoinerConfig.fromMap(cfg.copyWith(joinLowPopServers: false).toMap());
+    expect(disabledLowPop.joinLowPopServers, false);
+  });
+
+  testWidgets('Setup Rejoiner Step 2 supports custom links for same and per-clone plus low-pop toggle', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(640, 1100));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    RejoinerConfig? saved;
+    await tester.pumpWidget(MaterialApp(
+      theme: buildCyberTheme(),
+      home: Scaffold(body: Builder(builder: (context) => TextButton(
+        onPressed: () async {
+          final result = await showModalBottomSheet<SetupResult>(
+            context: context,
+            isScrollControlled: true,
+            builder: (_) => SetupRejoinerSheet(
+              initialConfig: saved ?? const RejoinerConfig(),
+              clones: [
+                InstalledClone.fromMap({'pkg': 'com.roblox.clienv', 'slotNumber': 1}),
+                InstalledClone.fromMap({'pkg': 'com.roblox.clienw', 'slotNumber': 2}),
+              ],
+            ),
+          );
+          saved = result?.config;
+        },
+        child: const Text('Open'),
+      ))),
+    ));
+
+    // Same game mode: enter custom link & toggle low-pop off
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('NEXT'));
+    await tester.pumpAndSettle();
+
+    final sameLinkField = find.byKey(const ValueKey('custom-link-same'));
+    await tester.ensureVisible(sameLinkField);
+    await tester.enterText(sameLinkField, 'https://www.roblox.com/games/2753915549/Blox-Fruits');
+    await tester.pumpAndSettle();
+
+    final lowPopSwitch = find.byKey(const ValueKey('low-pop-servers-switch'));
+    await tester.ensureVisible(lowPopSwitch);
+    await tester.tap(lowPopSwitch);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('NEXT'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('SAVE SETUP'));
+    await tester.pumpAndSettle();
+
+    expect(saved!.gameMode, 'same');
+    expect(saved!.targetPlaceId, '2753915549');
+    expect(saved!.targetGameName, 'Blox Fruits');
+    expect(saved!.privateServerUrl, 'https://www.roblox.com/games/2753915549/Blox-Fruits');
+    expect(saved!.joinLowPopServers, isFalse);
+
+    // Per-clone mode: enter distinct custom links per clone & toggle low-pop back on
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Different Place / Game for each clone'));
+    await tester.pumpAndSettle();
+
+    final lowPopPerClone = find.byKey(const ValueKey('low-pop-servers-switch'));
+    await tester.ensureVisible(lowPopPerClone);
+    await tester.tap(lowPopPerClone);
+    await tester.pumpAndSettle();
+
+    final link1 = find.byKey(const ValueKey('custom-link-com.roblox.clienv'));
+    await tester.ensureVisible(link1);
+    await tester.enterText(link1, 'https://www.roblox.com/share?code=abc123&type=Server');
+    await tester.pumpAndSettle();
+
+    final link2 = find.byKey(const ValueKey('custom-link-com.roblox.clienw'));
+    await tester.ensureVisible(link2);
+    await tester.enterText(link2, 'roblox://experiences/start?placeId=8304191830');
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('NEXT'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('SAVE SETUP'));
+    await tester.pumpAndSettle();
+
+    expect(saved!.gameMode, 'different');
+    expect(saved!.joinLowPopServers, isTrue);
+    expect(saved!.perCloneTargets['com.roblox.clienv']!.privateServerUrl, 'https://www.roblox.com/share?code=abc123&type=Server');
+    expect(saved!.perCloneTargets['com.roblox.clienw']!.privateServerUrl, 'roblox://experiences/start?placeId=8304191830');
   });
 
   testWidgets('RejoinerTab renders console controls and Live Dashboard cards', (WidgetTester tester) async {

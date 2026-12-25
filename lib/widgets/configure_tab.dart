@@ -60,6 +60,9 @@ class _ConfigureTabState extends State<ConfigureTab> {
     }
     if (oldWidget.initialConfig.savedScriptKeys != widget.initialConfig.savedScriptKeys ||
         oldWidget.initialConfig.targetPlaceId != widget.initialConfig.targetPlaceId ||
+        oldWidget.initialConfig.privateServerUrl != widget.initialConfig.privateServerUrl ||
+        oldWidget.initialConfig.perCloneTargets != widget.initialConfig.perCloneTargets ||
+        oldWidget.initialConfig.joinLowPopServers != widget.initialConfig.joinLowPopServers ||
         oldWidget.initialConfig.gameMode != widget.initialConfig.gameMode ||
         oldWidget.initialConfig.scriptMode != widget.initialConfig.scriptMode ||
         oldWidget.initialConfig.perCloneScripts != widget.initialConfig.perCloneScripts ||
@@ -112,13 +115,16 @@ class _ConfigureTabState extends State<ConfigureTab> {
         ? 'Per-clone games (${widget.clones.length})'
         : (_cfg.targetGameName.isNotEmpty
             ? _cfg.targetGameName
-            : (_cfg.targetPlaceId.isNotEmpty ? 'Place ${_cfg.targetPlaceId}' : 'Pick game'));
+            : (_cfg.targetPlaceId.isNotEmpty
+                ? 'Place ${_cfg.targetPlaceId}'
+                : (_cfg.privateServerUrl.isNotEmpty ? 'Custom link' : 'Pick game')));
+    final lowPopPart = _cfg.joinLowPopServers ? ' • Low-pop' : '';
     final scriptPart = _cfg.scriptMode == 'different'
         ? ' • Per-clone scripts (${widget.clones.length})'
         : (_cfg.scripts.isEmpty
             ? ''
             : ' • ${_cfg.scripts.keys.map((id) => id.toUpperCase()).join(" + ")}');
-    return '$gamePart$scriptPart';
+    return '$gamePart$lowPopPart$scriptPart';
   }
 
   @override
@@ -268,6 +274,12 @@ class _ConfigureTabState extends State<ConfigureTab> {
               subtitle: 'Kills & relaunches a clone if its CPU stalls 3 checks in a row',
               value: _cfg.antiFreezeEnabled,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(antiFreezeEnabled: v)),
+            ),
+            _switchTile(
+              title: 'Join Low-Population Servers',
+              subtitle: 'Auto-joins the least crowded public server for lower lag (keeps private/VIP links)',
+              value: _cfg.joinLowPopServers,
+              onChanged: (v) => setState(() => _cfg = _cfg.copyWith(joinLowPopServers: v)),
             ),
             _switchTile(
               title: 'Auto-Start on Device Boot',

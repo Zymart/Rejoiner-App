@@ -121,6 +121,7 @@ object RejoinerEngine {
         val targetGameName: String = "",
         val privateServerUrl: String = "",
         val perCloneTargets: Map<String, CloneTarget> = emptyMap(),
+        val joinLowPopServers: Boolean = true,
         val scriptMode: String = "same", // "same" | "different"
         val sharedScripts: CloneScript = CloneScript(),
         val perCloneScripts: Map<String, CloneScript> = emptyMap(),
@@ -145,6 +146,7 @@ object RejoinerEngine {
             val targetsObj = JSONObject()
             perCloneTargets.forEach { (k, v) -> targetsObj.put(k, v.toJson()) }
             put("perCloneTargets", targetsObj)
+            put("joinLowPopServers", joinLowPopServers)
             put("scriptMode", if (scriptMode == "different") "different" else "same")
             put("scripts", JSONObject(sharedScripts.scripts))
             put("customScript", sharedScripts.customScript)
@@ -171,6 +173,7 @@ object RejoinerEngine {
             "targetGameName" to targetGameName,
             "privateServerUrl" to privateServerUrl,
             "perCloneTargets" to perCloneTargets.mapValues { it.value.toMap() },
+            "joinLowPopServers" to joinLowPopServers,
             "scriptMode" to (if (scriptMode == "different") "different" else "same"),
             "scripts" to sharedScripts.scripts,
             "customScript" to sharedScripts.customScript,
@@ -217,6 +220,7 @@ object RejoinerEngine {
                     targetGameName = obj.optString("targetGameName", "").trim(),
                     privateServerUrl = obj.optString("privateServerUrl", "").trim(),
                     perCloneTargets = targetsMap,
+                    joinLowPopServers = obj.optBoolean("joinLowPopServers", true),
                     scriptMode = if (obj.optString("scriptMode", "same") == "different") "different" else "same",
                     sharedScripts = CloneScript.fromJson(obj, shared = true),
                     perCloneScripts = scriptsMap,
@@ -256,8 +260,12 @@ object RejoinerEngine {
         @Volatile var noGameForceStopNext: Boolean = false,
         @Volatile var disconnectStrikes: Int = 0,
         @Volatile var blackScreenStrikes: Int = 0,
-        @Volatile var lastRelaunchAtMs: Long = 0L
+        @Volatile var lastRelaunchAtMs: Long = 0L,
+        @Volatile var lastLogCleanMs: Long = 0L
     )
+
+    private const val LOW_POP_CACHE_TTL_MS = 45_000L
+    private const val LOG_CLEAN_INTERVAL_MS = 15L * 60_000L
 
     private val running = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
@@ -265,10 +273,12 @@ object RejoinerEngine {
     private val pendingHeartbeatSetup = AtomicBoolean(false)
     private val pendingDisplaySetup = AtomicBoolean(false)
     private val purgingNow = AtomicBoolean(false)
+    private val logCleanupInFlight = AtomicBoolean(false)
     private val displayGeneration = AtomicLong()
     private val slotStates = ConcurrentHashMap<String, SlotRuntime>()
     private val avatarUrlCache = ConcurrentHashMap<Long, String>()
     private val avatarFetchInFlight = ConcurrentHashMap.newKeySet<Long>()
+    private val lowPopServerCache = ConcurrentHashMap<String, Pair<Long, List<String>>>()
     private var scheduler: ScheduledExecutorService? = null
     @Volatile
     private var startedAtMs: Long = 0L
@@ -278,6 +288,8 @@ object RejoinerEngine {
     private var lastGlobalLaunchMs: Long = 0L
     @Volatile
     private var lastTickAtMs: Long = 0L
+    @Volatile
+    private var lastCrashLogCleanMs: Long = 0L
 
     fun isRunning(): Boolean = running.get()
 
@@ -346,6 +358,7 @@ object RejoinerEngine {
             targetGameName = map["targetGameName"]?.toString()?.trim() ?: cur.targetGameName,
             privateServerUrl = map["privateServerUrl"]?.toString()?.trim() ?: cur.privateServerUrl,
             perCloneTargets = nextTargets,
+            joinLowPopServers = (map["joinLowPopServers"] as? Boolean) ?: cur.joinLowPopServers,
             scriptMode = if (rawScriptMode == "different") "different" else if (rawScriptMode == "same") "same" else cur.scriptMode,
             sharedScripts = if (map["scripts"] is Map<*, *> || map.containsKey("selectedScript") || map.containsKey("customScript"))
                 CloneScript.fromMap(map, shared = true) else cur.sharedScripts,
@@ -722,6 +735,7 @@ object RejoinerEngine {
         slotStates.keys.retainAll(activePkgs)
 
         var launchedThisTick = false
+        val pkgsToCleanLogs = mutableListOf<String>()
 
         clones.forEachIndexed { idx, clone ->
             if (!running.get() || generation != displayGeneration.get()) return
@@ -769,6 +783,24 @@ object RejoinerEngine {
                 return@forEachIndexed
             } else if (acct?.state == RobloxAccountChecker.LoginState.LOGGED_IN) {
                 st.logoutAlertSent = false
+            }
+
+            // Queue periodic cleanup of old Roblox log files once the clone/session is already detected
+            // (always preserves the 2 newest log files so active writes & log parsing stay fast and safe).
+            if (root) {
+                val alreadyDetected = st.sawHeartbeatForLaunch ||
+                    st.userId > 0L ||
+                    acct?.state == RobloxAccountChecker.LoginState.LOGGED_IN ||
+                    (isRunning && !inGrace)
+                val dueForLogClean = if (st.lastLogCleanMs == 0L) {
+                    alreadyDetected
+                } else {
+                    (now - st.lastLogCleanMs) >= LOG_CLEAN_INTERVAL_MS
+                }
+                if (dueForLogClean) {
+                    st.lastLogCleanMs = now
+                    pkgsToCleanLogs.add(pkg)
+                }
             }
 
             if (!running.get() || generation != displayGeneration.get()) return
@@ -1044,6 +1076,71 @@ object RejoinerEngine {
                 }
             }
         }
+
+        if (root) {
+            val cleanCrashes = (now - lastCrashLogCleanMs) >= LOG_CLEAN_INTERVAL_MS
+            if (pkgsToCleanLogs.isNotEmpty() || cleanCrashes) {
+                if (cleanCrashes) lastCrashLogCleanMs = now
+                scheduleOldRobloxLogCleanupAsync(pkgsToCleanLogs.toList(), cleanCrashes)
+            }
+        }
+    }
+
+    /**
+     * Periodically removes old Roblox log files (keeping the newest 2 files in each log folder)
+     * and old already-processed Delta crash logs (keeping the newest 5) on a background thread
+     * so disk log parsing stays fast and doesn't add lag during long AFK sessions.
+     */
+    private fun scheduleOldRobloxLogCleanupAsync(pkgs: List<String>, cleanCrashes: Boolean) {
+        if (!logCleanupInFlight.compareAndSet(false, true)) return
+        Thread {
+            try {
+                val safePkgs = pkgs.filter { it.matches(Regex("[a-zA-Z0-9._]+")) }
+                val sb = StringBuilder()
+                for (pkg in safePkgs) {
+                    sb.append(
+                        "for d in '/data/data/$pkg/cache/logs' '/data/data/$pkg/files/appData/logs' " +
+                            "'/data/media/0/Android/data/$pkg/files/logs' '/storage/emulated/0/Android/data/$pkg/files/logs'; do " +
+                            "[ -d \"\$d\" ] || continue; " +
+                            "i=0; " +
+                            "ls -1t \"\$d\" 2>/dev/null | while IFS= read -r f; do " +
+                            "case \"\$f\" in *.log|*.txt) " +
+                            "[ -f \"\$d/\$f\" ] || continue; " +
+                            "i=\$((i+1)); " +
+                            "if [ \"\$i\" -gt 2 ]; then rm -f \"\$d/\$f\" 2>/dev/null; fi;; " +
+                            "esac; " +
+                            "done; " +
+                            "done; "
+                    )
+                }
+                if (cleanCrashes) {
+                    sb.append(
+                        "cd_dir='/storage/emulated/0/Delta/Crashes'; " +
+                            "if [ -d \"\$cd_dir\" ]; then " +
+                            "i=0; " +
+                            "ls -1t \"\$cd_dir\" 2>/dev/null | while IFS= read -r f; do " +
+                            "case \"\$f\" in Crash-*.txt) " +
+                            "[ -f \"\$cd_dir/\$f\" ] || continue; " +
+                            "i=\$((i+1)); " +
+                            "if [ \"\$i\" -gt 5 ]; then rm -f \"\$cd_dir/\$f\" 2>/dev/null; fi;; " +
+                            "esac; " +
+                            "done; " +
+                            "fi; "
+                    )
+                }
+                val cmd = sb.toString().trim()
+                if (cmd.isNotEmpty()) {
+                    RobloxInspector.execRoot(cmd, timeoutSec = 15L)
+                }
+            } catch (_: Throwable) {
+            } finally {
+                logCleanupInFlight.set(false)
+            }
+        }.apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+            start()
+        }
     }
 
     private fun purgeBackgroundAppsExceptSelf(ctx: Context, generation: Long) {
@@ -1205,7 +1302,7 @@ object RejoinerEngine {
         reason: String
     ) {
         val now = System.currentTimeMillis()
-        val deepLink = resolveLaunchUri(targetForClone(cfg, pkg))
+        val deepLink = resolveLaunchUri(targetForClone(cfg, pkg), cfg, idx)
         // Only null delegates to floating mode. If Live Mode is persisted, NEVER launch floating clones!
         // If already hosted (e.g. crashed/black VirtualDisplay), tear down & recreate the display cleanly.
         val liveOk = if (LiveDashboard.hosting(pkg)) {
@@ -1289,29 +1386,119 @@ object RejoinerEngine {
         return RobloxInspector.launchPackage(ctx, pkg, preferLive = false)
     }
 
-    private fun resolveLaunchUri(target: CloneTarget): String {
-        val vip = target.privateServerUrl.trim()
-        if (vip.isNotBlank()) {
-            if (vip.startsWith("roblox://", ignoreCase = true) || vip.startsWith("robloxmobile://", ignoreCase = true)) {
-                return vip
+    private fun resolveLaunchUri(target: CloneTarget, cfg: Config, slotIndex: Int): String {
+        val rawLink = target.privateServerUrl.trim()
+        if (rawLink.isNotBlank()) {
+            if (rawLink.startsWith("roblox://", ignoreCase = true) || rawLink.startsWith("robloxmobile://", ignoreCase = true)) {
+                val hasExplicitServer = Regex(
+                    "[?&](?:privateServerLinkCode|linkCode|gameInstanceId|accessCode|shareCode)=|[?&]type=Server",
+                    RegexOption.IGNORE_CASE
+                ).containsMatchIn(rawLink)
+                if (!hasExplicitServer && cfg.joinLowPopServers) {
+                    val pid = Regex("[?&]placeId=(\\d+)", RegexOption.IGNORE_CASE).find(rawLink)?.groupValues?.get(1)
+                    if (!pid.isNullOrEmpty()) {
+                        val jobId = fetchLowPopServerJobId(pid, slotIndex)
+                        if (!jobId.isNullOrBlank()) {
+                            val sep = if (rawLink.contains("?")) "&" else "?"
+                            return "$rawLink${sep}gameInstanceId=$jobId"
+                        }
+                    }
+                }
+                return rawLink
             }
-            if (vip.startsWith("http://", ignoreCase = true) || vip.startsWith("https://", ignoreCase = true)) {
-                val pidMatch = Regex("/games/(\\d+)").find(vip)?.groupValues?.get(1)
-                val codeMatch = Regex("[?&](?:privateServerLinkCode|linkCode)=([^&]+)").find(vip)?.groupValues?.get(1)
+            if (rawLink.startsWith("http://", ignoreCase = true) || rawLink.startsWith("https://", ignoreCase = true)) {
+                val pidMatch = Regex("/games/(\\d+)", RegexOption.IGNORE_CASE).find(rawLink)?.groupValues?.get(1)
+                    ?: Regex("[?&]placeId=(\\d+)", RegexOption.IGNORE_CASE).find(rawLink)?.groupValues?.get(1)
+                val codeMatch = Regex("[?&](?:privateServerLinkCode|linkCode)=([^&]+)", RegexOption.IGNORE_CASE)
+                    .find(rawLink)?.groupValues?.get(1)
+                val instanceMatch = Regex("[?&]gameInstanceId=([^&]+)", RegexOption.IGNORE_CASE)
+                    .find(rawLink)?.groupValues?.get(1)
                 if (!pidMatch.isNullOrEmpty() && !codeMatch.isNullOrEmpty()) {
                     return "roblox://experiences/start?placeId=$pidMatch&linkCode=$codeMatch"
                 }
-                if (!pidMatch.isNullOrEmpty() && !vip.contains("/share", ignoreCase = true)) {
-                    return "roblox://experiences/start?placeId=$pidMatch"
+                if (!pidMatch.isNullOrEmpty() && !instanceMatch.isNullOrEmpty()) {
+                    return "roblox://experiences/start?placeId=$pidMatch&gameInstanceId=$instanceMatch"
                 }
-                return vip
+                if (rawLink.contains("/share", ignoreCase = true) || rawLink.contains("ro.blox.com", ignoreCase = true)) {
+                    return rawLink
+                }
+                if (!pidMatch.isNullOrEmpty()) {
+                    return buildPublicLaunchUri(pidMatch, cfg, slotIndex)
+                }
+                return rawLink
             }
+            if (rawLink.all { it.isDigit() }) {
+                return buildPublicLaunchUri(rawLink, cfg, slotIndex)
+            }
+            return rawLink
         }
         val placeId = target.placeId.replace(Regex("[^0-9]"), "")
         if (placeId.isNotBlank()) {
-            return "roblox://experiences/start?placeId=$placeId"
+            return buildPublicLaunchUri(placeId, cfg, slotIndex)
         }
         return ""
+    }
+
+    private fun buildPublicLaunchUri(placeId: String, cfg: Config, slotIndex: Int): String {
+        if (cfg.joinLowPopServers) {
+            val jobId = fetchLowPopServerJobId(placeId, slotIndex)
+            if (!jobId.isNullOrBlank()) {
+                return "roblox://experiences/start?placeId=$placeId&gameInstanceId=$jobId"
+            }
+        }
+        return "roblox://experiences/start?placeId=$placeId"
+    }
+
+    /**
+     * Queries Roblox's public servers list sorted ascending by player count and caches results for 45s
+     * so multiple clones avoid rate limits while spreading across the lowest-population live servers.
+     * Always fails open (returns null -> normal Place ID join) on network errors or rate limits.
+     */
+    private fun fetchLowPopServerJobId(placeId: String, slotIndex: Int): String? {
+        if (placeId.isBlank()) return null
+        val now = System.currentTimeMillis()
+        val cached = lowPopServerCache[placeId]
+        if (cached != null && (now - cached.first) < LOW_POP_CACHE_TTL_MS && cached.second.isNotEmpty()) {
+            val pool = cached.second
+            return pool[slotIndex.coerceAtLeast(0) % minOf(5, pool.size)]
+        }
+        return runCatching {
+            val url = URL("https://games.roblox.com/v1/games/$placeId/servers/Public?sortOrder=Asc&excludeFullGames=true&limit=25")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4000
+                readTimeout = 4000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "Mozilla/5.0")
+            }
+            val code = conn.responseCode
+            val ids = if (code == 200) {
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val arr = JSONObject(body).optJSONArray("data")
+                val candidates = mutableListOf<Pair<Int, String>>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val id = item.optString("id", "").trim()
+                        val playing = item.optInt("playing", 0)
+                        val maxPlayers = item.optInt("maxPlayers", 0)
+                        if (id.isNotBlank() && playing >= 1 && (maxPlayers <= 0 || playing < maxPlayers)) {
+                            candidates.add(playing to id)
+                        }
+                    }
+                }
+                candidates.sortedBy { it.first }.map { it.second }.take(10)
+            } else {
+                emptyList()
+            }
+            conn.disconnect()
+            if (ids.isNotEmpty()) {
+                lowPopServerCache[placeId] = now to ids
+                ids[slotIndex.coerceAtLeast(0) % minOf(5, ids.size)]
+            } else {
+                null
+            }
+        }.getOrNull()
     }
 
     private fun ensureAvatarFetchedAsync(userId: Long) {
@@ -1370,7 +1557,11 @@ object RejoinerEngine {
             val targetLabel = when {
                 t.gameName.isNotBlank() -> t.gameName
                 t.placeId.isNotBlank() -> "Place ${t.placeId}"
-                t.privateServerUrl.isNotBlank() -> "Private Server"
+                t.privateServerUrl.isNotBlank() -> {
+                    if (t.privateServerUrl.contains("linkCode", ignoreCase = true) ||
+                        t.privateServerUrl.contains("/share", ignoreCase = true)
+                    ) "Private Server" else "Custom Link"
+                }
                 else -> "Auto"
             }
 

@@ -147,6 +147,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
   late TextEditingController _samePlaceCtrl;
   late TextEditingController _sameVipCtrl;
   String _sameGameName = '';
+  late bool _joinLowPopServers;
 
   // Per-clone mode state
   late Map<String, TextEditingController> _clonePlaceCtrls;
@@ -243,6 +244,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
     _samePlaceCtrl = TextEditingController(text: cfg.targetPlaceId);
     _sameVipCtrl = TextEditingController(text: cfg.privateServerUrl);
     _sameGameName = cfg.targetGameName;
+    _joinLowPopServers = cfg.joinLowPopServers;
 
     _scriptMode = cfg.scriptMode == 'different' ? 'different' : 'same';
     _hasIndividualChoices = _scriptMode == 'different';
@@ -283,6 +285,42 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
       ctrl.dispose();
     }
     super.dispose();
+  }
+
+  static String _extractPlaceIdFromLink(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    final gamesMatch = RegExp(r'/games/(\d+)', caseSensitive: false).firstMatch(trimmed);
+    if (gamesMatch != null) return gamesMatch.group(1) ?? '';
+    final paramMatch = RegExp(r'[?&]placeId=(\d+)', caseSensitive: false).firstMatch(trimmed);
+    if (paramMatch != null) return paramMatch.group(1) ?? '';
+    return '';
+  }
+
+  void _applyCustomLinkChange(
+    String raw,
+    TextEditingController placeCtrl,
+    void Function(String name) onGameName,
+  ) {
+    final extracted = _extractPlaceIdFromLink(raw);
+    if (extracted.isNotEmpty && placeCtrl.text.trim().isEmpty) {
+      placeCtrl.text = extracted;
+      final match = kFamousGames.where((g) => g.placeId == extracted).firstOrNull;
+      onGameName(match?.name ?? '');
+    }
+    setState(() {});
+  }
+
+  Future<void> _pasteCustomLink(
+    TextEditingController linkCtrl,
+    TextEditingController placeCtrl,
+    void Function(String name) onGameName,
+  ) async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text?.trim() ?? '';
+    if (text.isEmpty || !mounted) return;
+    linkCtrl.text = text;
+    _applyCustomLinkChange(text, placeCtrl, onGameName);
   }
 
   Future<void> _copyToClipboard(String text, String label) async {
@@ -329,6 +367,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
       targetGameName: samePreset?.name ?? (samePid.isEmpty && sameVip.isEmpty ? '' : _sameGameName),
       privateServerUrl: sameVip,
       perCloneTargets: nextTargets,
+      joinLowPopServers: _joinLowPopServers,
       scriptMode: _scriptMode,
       scripts: Map.of(_scripts),
       customScript: _customScriptCtrl.text.trim(),
@@ -351,8 +390,8 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
         ? '> Choose whether all clones join the same game or separate games.'
         : (_step == 1
             ? (_gameMode == 'same'
-                ? '> Select a built-in game or paste a custom Place ID / VIP link.'
-                : '> Assign a game / Place ID for each of your ${widget.clones.length} clone(s).')
+                ? '> Select a built-in game, enter a Place ID, or paste a custom / VIP link.'
+                : '> Assign a game, Place ID, or custom / VIP link for each of your ${widget.clones.length} clone(s).')
             : 'Select one or more scripts. Tap again to remove one. Save to sync existing Autoexecute folders.');
 
     return Container(
@@ -568,6 +607,42 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
     );
   }
 
+  Widget _buildLowPopToggleCard() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: CyberColors.bg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: _joinLowPopServers
+              ? CyberColors.emerald.withValues(alpha: 0.5)
+              : CyberColors.border,
+        ),
+      ),
+      child: SwitchListTile(
+        key: const ValueKey('low-pop-servers-switch'),
+        contentPadding: EdgeInsets.zero,
+        dense: true,
+        activeColor: CyberColors.emerald,
+        secondary: Icon(
+          Icons.groups_2_rounded,
+          color: _joinLowPopServers ? CyberColors.emerald : CyberColors.textMuted,
+          size: 20,
+        ),
+        title: const Text(
+          'Join Low-Population Servers',
+          style: TextStyle(color: CyberColors.textPrimary, fontSize: 12.5, fontWeight: FontWeight.w800),
+        ),
+        subtitle: const Text(
+          'Auto-joins the least crowded public server for lower lag (private/VIP links stay unchanged)',
+          style: TextStyle(color: CyberColors.textSecondary, fontSize: 11, height: 1.3),
+        ),
+        value: _joinLowPopServers,
+        onChanged: (v) => setState(() => _joinLowPopServers = v),
+      ),
+    );
+  }
+
   Widget _buildSameGameStep() {
     final currentPid = _samePlaceCtrl.text.trim();
     return Column(
@@ -601,6 +676,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
         ),
         const SizedBox(height: 16),
         TextField(
+          key: const ValueKey('same-place-id'),
           controller: _samePlaceCtrl,
           keyboardType: TextInputType.number,
           style: const TextStyle(color: CyberColors.textPrimary, fontFamily: 'monospace', fontSize: 13),
@@ -616,14 +692,44 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
         ),
         const SizedBox(height: 12),
         TextField(
+          key: const ValueKey('custom-link-same'),
           controller: _sameVipCtrl,
           style: const TextStyle(color: CyberColors.textPrimary, fontFamily: 'monospace', fontSize: 12),
-          decoration: const InputDecoration(
-            labelText: 'Private Server / VIP Link (Optional)',
-            hintText: 'https://www.roblox.com/share?code=...',
-            prefixIcon: Icon(Icons.link_rounded, color: CyberColors.cyan, size: 18),
+          decoration: InputDecoration(
+            labelText: 'Custom Link / Private Server (Optional)',
+            hintText: 'https://www.roblox.com/share?code=... or roblox://...',
+            helperText: 'Supports share links, private/VIP URLs, game URLs, or roblox:// deep links.',
+            helperMaxLines: 2,
+            prefixIcon: const Icon(Icons.link_rounded, color: CyberColors.cyan, size: 18),
+            suffixIcon: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_sameVipCtrl.text.isNotEmpty)
+                  IconButton(
+                    tooltip: 'Clear link',
+                    icon: const Icon(Icons.clear_rounded, size: 17, color: CyberColors.textMuted),
+                    onPressed: () => setState(() => _sameVipCtrl.clear()),
+                  ),
+                IconButton(
+                  tooltip: 'Paste link',
+                  icon: const Icon(Icons.content_paste_rounded, size: 17, color: CyberColors.cyan),
+                  onPressed: () => _pasteCustomLink(
+                    _sameVipCtrl,
+                    _samePlaceCtrl,
+                    (name) => _sameGameName = name,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          onChanged: (v) => _applyCustomLinkChange(
+            v,
+            _samePlaceCtrl,
+            (name) => _sameGameName = name,
           ),
         ),
+        const SizedBox(height: 12),
+        _buildLowPopToggleCard(),
       ],
     );
   }
@@ -647,7 +753,10 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
     }
 
     return Column(
-      children: widget.clones.map((c) {
+      children: [
+        _buildLowPopToggleCard(),
+        const SizedBox(height: 12),
+        ...widget.clones.map((c) {
         final palette = CyberColors.slotPalette[(c.slotNumber - 1).clamp(0, CyberColors.slotPalette.length - 1)];
         final user = widget.knownUsernames[c.pkg] ?? '';
         final placeCtrl = _clonePlaceCtrls[c.pkg]!;
@@ -730,42 +839,64 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                 },
               ),
               const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: placeCtrl,
-                      keyboardType: TextInputType.number,
-                      style: const TextStyle(color: CyberColors.textPrimary, fontFamily: 'monospace', fontSize: 12),
-                      decoration: const InputDecoration(
-                        labelText: 'Place ID',
-                        isDense: true,
-                        hintText: 'e.g. 2753915549',
+              TextField(
+                key: ValueKey('place-id-${c.pkg}'),
+                controller: placeCtrl,
+                keyboardType: TextInputType.number,
+                style: const TextStyle(color: CyberColors.textPrimary, fontFamily: 'monospace', fontSize: 12),
+                decoration: const InputDecoration(
+                  labelText: 'Place ID',
+                  isDense: true,
+                  hintText: 'e.g. 2753915549',
+                  prefixIcon: Icon(Icons.tag_rounded, color: CyberColors.emerald, size: 16),
+                ),
+                onChanged: (v) {
+                  final match = kFamousGames.where((g) => g.placeId == v.trim()).firstOrNull;
+                  setState(() => _cloneGameNames[c.pkg] = match?.name ?? '');
+                },
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                key: ValueKey('custom-link-${c.pkg}'),
+                controller: vipCtrl,
+                style: const TextStyle(color: CyberColors.textPrimary, fontFamily: 'monospace', fontSize: 11.5),
+                decoration: InputDecoration(
+                  labelText: 'Custom Link / Private Server (Opt)',
+                  isDense: true,
+                  hintText: 'https://www.roblox.com/share?code=... or roblox://...',
+                  prefixIcon: const Icon(Icons.link_rounded, color: CyberColors.cyan, size: 16),
+                  suffixIcon: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (vipCtrl.text.isNotEmpty)
+                        IconButton(
+                          tooltip: 'Clear link',
+                          icon: const Icon(Icons.clear_rounded, size: 16, color: CyberColors.textMuted),
+                          onPressed: () => setState(() => vipCtrl.clear()),
+                        ),
+                      IconButton(
+                        tooltip: 'Paste link',
+                        icon: const Icon(Icons.content_paste_rounded, size: 16, color: CyberColors.cyan),
+                        onPressed: () => _pasteCustomLink(
+                          vipCtrl,
+                          placeCtrl,
+                          (name) => _cloneGameNames[c.pkg] = name,
+                        ),
                       ),
-                      onChanged: (v) {
-                        final match = kFamousGames.where((g) => g.placeId == v.trim()).firstOrNull;
-                        setState(() => _cloneGameNames[c.pkg] = match?.name ?? '');
-                      },
-                    ),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: vipCtrl,
-                      style: const TextStyle(color: CyberColors.textPrimary, fontFamily: 'monospace', fontSize: 11.5),
-                      decoration: const InputDecoration(
-                        labelText: 'VIP Link (Opt)',
-                        isDense: true,
-                        hintText: 'https://...',
-                      ),
-                    ),
-                  ),
-                ],
+                ),
+                onChanged: (v) => _applyCustomLinkChange(
+                  v,
+                  placeCtrl,
+                  (name) => _cloneGameNames[c.pkg] = name,
+                ),
               ),
             ],
           ),
         );
-      }).toList(),
+      }),
+      ],
     );
   }
 
