@@ -286,6 +286,7 @@ object RejoinerEngine {
     private val running = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
     private val pendingInitialPurge = AtomicBoolean(false)
+    private val pendingFreshReset = AtomicBoolean(false)
     private val pendingHeartbeatSetup = AtomicBoolean(false)
     private val pendingDisplaySetup = AtomicBoolean(false)
     private val purgingNow = AtomicBoolean(false)
@@ -513,6 +514,7 @@ object RejoinerEngine {
         val restoredPaused = saved?.optBoolean("paused", false) ?: false
 
         paused.set(restoredPaused)
+        val freshStart = !skipPurge && !restoreFromSaved
         if (!running.getAndSet(true)) {
             startedAtMs = if (restoreFromSaved && saved != null) {
                 saved.optLong("startedAtMs", System.currentTimeMillis())
@@ -527,6 +529,25 @@ object RejoinerEngine {
             lastGlobalLaunchMs = 0L
             DeltaCrashWatcher.markBaseline()
             pendingInitialPurge.set(false)
+            pendingFreshReset.set(freshStart)
+            if (freshStart) {
+                slotStates.values.forEach {
+                    it.lastLaunchMs = 0L
+                    it.lastPid = 0
+                    it.lastCpuTicks = -1L
+                    it.freezeStrikes = 0
+                    it.disconnectStrikes = 0
+                    it.hiddenWindowStrikes = 0
+                    it.noGameStrikes = 0
+                    it.blackScreenStrikes = 0
+                    it.noGameForceStopNext = false
+                    it.pendingCrashSummary = ""
+                    it.pingMs = 0
+                    it.sawHeartbeatForLaunch = false
+                    it.state = "STOPPED"
+                    it.detail = "Closing old instances for fresh start..."
+                }
+            }
         }
         persistRuntimeState(appCtx)
         pendingHeartbeatSetup.set(true)
@@ -667,6 +688,7 @@ object RejoinerEngine {
         running.set(false)
         paused.set(false)
         pendingInitialPurge.set(false)
+        pendingFreshReset.set(false)
         pendingDisplaySetup.set(false)
         scheduler?.shutdownNow()
         scheduler = null
@@ -714,6 +736,44 @@ object RejoinerEngine {
         }
         if (pendingHeartbeatSetup.getAndSet(false)) {
             runCatching { DeltaHeartbeatManager.ensureScriptInstalled(ctx) }
+        }
+
+        if (pendingFreshReset.getAndSet(false)) {
+            purgingNow.set(true)
+            try {
+                val closedLive = runCatching { LiveDashboard.stopAllSessionsForFreshStart() }.getOrDefault(emptyList())
+                val installedPkgs = runCatching {
+                    RobloxInspector.listInstalledClones(ctx).map { it["pkg"].toString() }
+                }.getOrDefault(emptyList())
+                val toStop = (installedPkgs + closedLive)
+                    .distinct()
+                    .filter { it.matches(Regex("^[a-zA-Z0-9._]+$")) }
+                if (root && toStop.isNotEmpty()) {
+                    val stopCmd = toStop.joinToString("; ") { "am force-stop '$it' >/dev/null 2>&1" }
+                    RobloxInspector.execRoot(stopCmd, timeoutSec = 15L)
+                }
+                slotStates.values.forEach {
+                    it.lastLaunchMs = 0L
+                    it.lastPid = 0
+                    it.lastCpuTicks = -1L
+                    it.freezeStrikes = 0
+                    it.disconnectStrikes = 0
+                    it.hiddenWindowStrikes = 0
+                    it.noGameStrikes = 0
+                    it.blackScreenStrikes = 0
+                    it.noGameForceStopNext = false
+                    it.pendingCrashSummary = ""
+                    it.pingMs = 0
+                    it.sawHeartbeatForLaunch = false
+                    it.state = "STOPPED"
+                    it.detail = "Queued for fresh launch"
+                }
+                lastGlobalLaunchMs = 0L
+                Thread.sleep(700L)
+            } finally {
+                purgingNow.set(false)
+            }
+            if (!running.get() || paused.get()) return
         }
 
         if (pendingInitialPurge.getAndSet(false) && root && !LiveDashboard.enabled() && !LiveDashboard.isPersistedEnabled(ctx)) {
@@ -1631,7 +1691,7 @@ object RejoinerEngine {
                 else -> "STOPPED"
             }
             val effectiveDetail = when {
-                isPurging -> "Clearing background apps..."
+                isPurging -> "Closing instances for fresh start..."
                 loggedOut -> acct?.reason?.ifBlank { "Signed out — please log in again" } ?: "Signed out — please log in again"
                 isPaused -> if (ramMb > 0) "Paused • ${ramMb}MB" else "Paused"
                 running.get() && st != null -> st.detail

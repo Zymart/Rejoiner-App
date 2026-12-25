@@ -569,6 +569,36 @@ object LiveDashboard {
         }
     }
 
+    /**
+     * Synchronously closes all active Live Dashboard VirtualDisplay sessions so a manual
+     * Rejoiner Start can close every running clone instance and rejoin all slots fresh.
+     */
+    fun stopAllSessionsForFreshStart(): List<String> {
+        if (!enabled()) return emptyList()
+        val closed = mutableListOf<String>()
+        val latch = java.util.concurrent.CountDownLatch(1)
+        main.post {
+            try {
+                focusedPkg = null
+                typingBarOpen = false
+                val targets = (sessions.keys + notices.keys + active).distinct()
+                closed.addAll(targets)
+                for (pkg in targets) {
+                    val prev = sessions.remove(pkg)
+                    landscapeChoices.remove(pkg)
+                    active.remove(pkg)
+                    notices.remove(pkg)
+                    prev?.close(false)
+                }
+                publish()
+            } finally {
+                latch.countDown()
+            }
+        }
+        runCatching { latch.await(2L, java.util.concurrent.TimeUnit.SECONDS) }
+        return closed
+    }
+
     private fun restartOne(pkg: String) {
         val version = generation
         val prev = sessions.remove(pkg)
