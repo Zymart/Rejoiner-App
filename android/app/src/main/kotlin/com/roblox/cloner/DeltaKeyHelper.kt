@@ -30,7 +30,9 @@ private data class DeltaPanelCoords(
     val enterKeyY: Int,
     val continueY: Int,
     val receiveKeyY: Int,
-    val blueScore: Int
+    val blueScore: Int,
+    val isNewUi: Boolean = false,
+    val continueHeight: Int = 0
 )
 
 /**
@@ -149,8 +151,12 @@ object DeltaKeyHelper {
             ensureClipboardAccess(ctx)
             clearClipboardEverywhere(ctx)
 
-            // 3-point vertical sweep around exact detected Receive Key center (dead-center, -stepY, +stepY)
-            val stepY = max(8, (vision.cardRect.height() * 0.045f).roundToInt())
+            // 3-point vertical sweep around exact detected Receive Key / Get key center (dead-center, -stepY, +stepY)
+            val stepY = if (vision.isNewUi && vision.continueHeight > 0) {
+                max(5, (vision.continueHeight * 0.28f).roundToInt())
+            } else {
+                max(8, (vision.cardRect.height() * 0.045f).roundToInt())
+            }
             val maxSafeY = (vision.cardRect.bottom - (vision.cardRect.height() * 0.16f).roundToInt())
                 .coerceAtLeast(vision.receiveKeyY)
             val tapPoints = listOf(
@@ -299,6 +305,181 @@ object DeltaKeyHelper {
     }
 
     private fun detectDeltaWelcomePanelOnBitmap(bmp: android.graphics.Bitmap, box: Rect): DeltaPanelCoords? {
+        // 1) Try New Delta UI sidebar ("Welcome back!" + Enter text... + solid blue "Continue" + "Get key") first.
+        detectNewDeltaSidebarOnBitmap(bmp, box)?.let { return it }
+        // 2) Keep full Old Delta UI detector intact for users still on classic Delta UI.
+        return detectOldDeltaPanelOnBitmap(bmp, box)
+    }
+
+    /**
+     * Detects the New Delta Executor UI right sidebar:
+     * - Dark slate full-height sidebar RGB ~(15, 22, 32) on the right side (or portrait overlay)
+     * - Solid bright-blue filled "-> Continue" pill RGB ~(0, 112, 246)
+     * - "Enter text..." field directly above Continue (-13.5% cardH)
+     * - "Get key" dark pill directly below Continue (+10.0% cardH)
+     */
+    private fun detectNewDeltaSidebarOnBitmap(bmp: android.graphics.Bitmap, box: Rect): DeltaPanelCoords? {
+        val bL = box.left.coerceIn(0, bmp.width - 2)
+        val bT = box.top.coerceIn(0, bmp.height - 2)
+        val bR = box.right.coerceIn(bL + 2, bmp.width)
+        val bB = box.bottom.coerceIn(bT + 2, bmp.height)
+        val bW = bR - bL
+        val bH = bB - bT
+        if (bW < 180 || bH < 120) return null
+
+        fun isDarkSlate(r: Int, g: Int, b: Int) = r < 48 && g < 58 && b < 74 && b >= r - 4
+        fun isSolidBlue(r: Int, g: Int, b: Int) = b > 170 && r < 55 && g > 70 && b > r + 110
+
+        val step = if (bW >= 900 || bH >= 500) 3 else 2
+        val xStart = bL + (bW * 0.15f).toInt()
+        val yScanTop = bT + 6
+        val yScanBot = (bB - 6).coerceAtLeast(yScanTop + 2)
+
+        var bestRunL = -1
+        var bestRunR = -1
+        var curL = -1
+        var x = xStart
+        while (x < bR) {
+            var panelPx = 0
+            var total = 0
+            var y = yScanTop
+            while (y < yScanBot) {
+                val px = bmp.getPixel(x, y)
+                val r = Color.red(px)
+                val g = Color.green(px)
+                val b = Color.blue(px)
+                total++
+                if (isDarkSlate(r, g, b) || isSolidBlue(r, g, b)) panelPx++
+                y += step
+            }
+            val ratio = if (total > 0) panelPx.toFloat() / total.toFloat() else 0f
+            if (ratio >= 0.62f) {
+                if (curL < 0) curL = x
+                if ((x - curL) > (bestRunR - bestRunL)) {
+                    bestRunL = curL
+                    bestRunR = x
+                }
+            } else {
+                curL = -1
+            }
+            x += step
+        }
+
+        val cardW = bestRunR - bestRunL
+        if (bestRunL < 0 || cardW < (bW * 0.22f).toInt().coerceAtLeast(80)) return null
+
+        var bestT = -1
+        var bestB = -1
+        var curT = -1
+        var curB = -1
+        var vGap = 0
+        val maxVGapSteps = max(6, (bH * 0.06f / step).roundToInt())
+        var y = bT
+        while (y < bB) {
+            var panelPx = 0
+            var total = 0
+            var xx = bestRunL
+            while (xx <= bestRunR) {
+                val px = bmp.getPixel(xx, y)
+                val r = Color.red(px)
+                val g = Color.green(px)
+                val b = Color.blue(px)
+                total++
+                if (isDarkSlate(r, g, b) || isSolidBlue(r, g, b)) panelPx++
+                xx += step
+            }
+            val ratio = if (total > 0) panelPx.toFloat() / total.toFloat() else 0f
+            if (ratio >= 0.58f) {
+                if (curT < 0) curT = y
+                curB = y
+                vGap = 0
+                if ((curB - curT) > (bestB - bestT)) {
+                    bestT = curT
+                    bestB = curB
+                }
+            } else {
+                vGap++
+                if (vGap > maxVGapSteps) curT = -1
+            }
+            y += step
+        }
+
+        val cardH = bestB - bestT
+        if (bestT < 0 || cardH < (bH * 0.45f).toInt().coerceAtLeast(110)) return null
+
+        val cardCx = ((bestRunL + bestRunR) / 2).coerceIn(bL + 8, bR - 8)
+        val blueTopLimit = bestT + (cardH * 0.28f).toInt()
+        val blueBotLimit = bestT + (cardH * 0.68f).toInt()
+        val blueXStart = (bestRunL + (cardW * 0.08f).toInt()).coerceAtMost(bestRunR)
+        val blueXEnd = (bestRunR - (cardW * 0.08f).toInt()).coerceAtLeast(blueXStart)
+
+        var bestSolidScore = 0
+        var contT = -1
+        var contB = -1
+        var runStart = -1
+        var runEnd = -1
+        var runScore = 0
+        var gap = 0
+        val maxBlueGap = max(3, (cardH * 0.02f).roundToInt())
+
+        var by = blueTopLimit
+        while (by <= blueBotLimit) {
+            var solidBlue = 0
+            var totalBx = 0
+            var bx = blueXStart
+            while (bx <= blueXEnd) {
+                val px = bmp.getPixel(bx, by)
+                val r = Color.red(px)
+                val g = Color.green(px)
+                val b = Color.blue(px)
+                totalBx++
+                if (isSolidBlue(r, g, b)) solidBlue++
+                bx += 2
+            }
+            val rowRatio = if (totalBx > 0) solidBlue.toFloat() / totalBx.toFloat() else 0f
+            if (rowRatio >= 0.45f) {
+                if (runStart < 0) {
+                    runStart = by
+                    runScore = 0
+                }
+                runEnd = by
+                runScore += solidBlue
+                gap = 0
+                if (runScore > bestSolidScore) {
+                    bestSolidScore = runScore
+                    contT = runStart
+                    contB = runEnd
+                }
+            } else {
+                gap++
+                if (gap > maxBlueGap) {
+                    runStart = -1
+                    runScore = 0
+                }
+            }
+            by += 1
+        }
+
+        val contH = if (contT > 0 && contB >= contT) (contB - contT + 1) else 0
+        if (bestSolidScore < 40 || contH < max(6, (cardH * 0.03f).roundToInt())) return null
+
+        val cY = ((contT + contB) / 2).coerceIn(bT + 8, bB - 8)
+        val eY = (cY - (cardH * 0.135f).roundToInt()).coerceIn(bT + 8, bB - 8)
+        val rY = (cY + (cardH * 0.100f).roundToInt()).coerceIn(bT + 8, bB - 8)
+
+        return DeltaPanelCoords(
+            cardRect = Rect(bestRunL, bestT, bestRunR, bestB),
+            cx = cardCx,
+            enterKeyY = eY,
+            continueY = cY,
+            receiveKeyY = rY,
+            blueScore = bestSolidScore,
+            isNewUi = true,
+            continueHeight = contH
+        )
+    }
+
+    private fun detectOldDeltaPanelOnBitmap(bmp: android.graphics.Bitmap, box: Rect): DeltaPanelCoords? {
         val bL = box.left.coerceIn(0, bmp.width - 2)
                 val bT = box.top.coerceIn(0, bmp.height - 2)
                 val bR = box.right.coerceIn(bL + 2, bmp.width)
