@@ -224,7 +224,7 @@ object DeviceOptimizer {
 
     /**
      * Safely wipes ONLY Roblox HTTP cache and log directories right before launching/rejoining.
-     * NEVER touches /code_cache, root /cache/* (where Delta Executor can store unpacked runtime/dex),
+     * NEVER touches code_cache or root cache contents (where Delta Executor can store unpacked runtime/dex),
      * app_webview (login cookies), LocalStorage/appStorage.json, shared_prefs, ClientSettings,
      * or Delta Autoexecute / license files!
      */
