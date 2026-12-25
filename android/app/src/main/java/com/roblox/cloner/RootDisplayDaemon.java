@@ -46,6 +46,8 @@ public final class RootDisplayDaemon {
     static final int CMD_TEXT = 7;
     static final int CMD_KEY = 8;
     static final int CMD_SNAPSHOT = 9;
+    static final int CMD_READ_CLIPBOARD = 10;
+    static final int CMD_CLEAR_CLIPBOARD = 11;
 
     static final int EV_READY = 10;
     static final int EV_ERROR = 11;
@@ -53,6 +55,7 @@ public final class RootDisplayDaemon {
     static final int EV_ROTATION = 13;
     static final int EV_SNAPSHOT = 14;
     static final int EV_TEXT_RESULT = 15;
+    static final int EV_CLIPBOARD_RESULT = 16;
 
     private static final int FLAG_PUBLIC = 1;
     private static final int FLAG_OWN_CONTENT_ONLY = 1 << 3;
@@ -404,6 +407,12 @@ public final class RootDisplayDaemon {
                 break;
             case CMD_SNAPSHOT:
                 handleSnapshot(pkg, b, msg.replyTo);
+                break;
+            case CMD_READ_CLIPBOARD:
+                sendEvent(msg.replyTo, EV_CLIPBOARD_RESULT, pkg, b.getInt("requestId", 0), readSystemClipboard());
+                break;
+            case CMD_CLEAR_CLIPBOARD:
+                clearSystemClipboard();
                 break;
             case CMD_CLOSE:
                 closeDisplay(pkg, b.getBoolean("killApp", true));
@@ -1096,6 +1105,112 @@ public final class RootDisplayDaemon {
             try {
                 Runtime.getRuntime().exec(new String[]{"sh", "-c", "am force-stop '" + pkg.replace("'", "") + "' >/dev/null 2>&1"});
             } catch (Throwable ignored) {}
+        }
+    }
+
+    private Object clipboardService;
+
+    private Object getClipboardService() {
+        if (clipboardService != null) return clipboardService;
+        try {
+            Class<?> smClass = Class.forName("android.os.ServiceManager");
+            IBinder binder = (IBinder) smClass.getMethod("getService", String.class).invoke(null, "clipboard");
+            if (binder != null) {
+                Class<?> stubClass = Class.forName("android.content.IClipboard$Stub");
+                clipboardService = stubClass.getMethod("asInterface", IBinder.class).invoke(null, binder);
+            }
+        } catch (Throwable t) {
+            System.err.println(TAG + " IClipboard lookup failed: " + t);
+        }
+        return clipboardService;
+    }
+
+    private String readSystemClipboard() {
+        Object svc = getClipboardService();
+        if (svc == null) return "";
+        int myUid = android.os.Process.myUid();
+        String[] pkgs = (myUid == 2000)
+                ? new String[]{"com.android.shell", "android"}
+                : new String[]{"android", "com.android.shell"};
+        for (Method m : svc.getClass().getMethods()) {
+            if (!"getPrimaryClip".equals(m.getName())) continue;
+            Class<?>[] pt = m.getParameterTypes();
+            for (String callingPkg : pkgs) {
+                try {
+                    Object res = null;
+                    if (pt.length == 1 && pt[0] == String.class) {
+                        res = m.invoke(svc, callingPkg);
+                    } else if (pt.length == 2 && pt[0] == String.class && pt[1] == int.class) {
+                        res = m.invoke(svc, callingPkg, 0);
+                    } else if (pt.length == 3 && pt[0] == String.class && pt[1] == String.class && pt[2] == int.class) {
+                        res = m.invoke(svc, callingPkg, null, 0);
+                    } else if (pt.length == 4 && pt[0] == String.class && pt[1] == String.class && pt[2] == int.class && pt[3] == int.class) {
+                        res = m.invoke(svc, callingPkg, null, 0, 0);
+                    } else if (pt.length == 5 && pt[0] == String.class && pt[1] == String.class && pt[2] == int.class && pt[3] == int.class) {
+                        Object[] args = new Object[5];
+                        args[0] = callingPkg;
+                        args[1] = null;
+                        args[2] = 0;
+                        args[3] = 0;
+                        args[4] = pt[4] == boolean.class ? Boolean.FALSE : (pt[4] == int.class ? 0 : null);
+                        res = m.invoke(svc, args);
+                    } else {
+                        continue;
+                    }
+                    String text = extractClipText(res);
+                    if (!text.isEmpty()) return text;
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return "";
+    }
+
+    private String extractClipText(Object clipObj) {
+        if (!(clipObj instanceof android.content.ClipData)) return "";
+        android.content.ClipData clip = (android.content.ClipData) clipObj;
+        int count = clip.getItemCount();
+        for (int i = 0; i < count; i++) {
+            android.content.ClipData.Item item = clip.getItemAt(i);
+            if (item == null) continue;
+            CharSequence cs = item.getText();
+            if (cs != null && cs.length() > 0) return cs.toString().trim();
+            android.net.Uri uri = item.getUri();
+            if (uri != null && !uri.toString().isEmpty()) return uri.toString().trim();
+            String html = item.getHtmlText();
+            if (html != null && !html.isEmpty()) return html.trim();
+        }
+        return "";
+    }
+
+    private void clearSystemClipboard() {
+        Object svc = getClipboardService();
+        if (svc == null) return;
+        int myUid = android.os.Process.myUid();
+        String[] pkgs = (myUid == 2000)
+                ? new String[]{"com.android.shell", "android"}
+                : new String[]{"android", "com.android.shell"};
+        for (Method m : svc.getClass().getMethods()) {
+            if (!"clearPrimaryClip".equals(m.getName())) continue;
+            Class<?>[] pt = m.getParameterTypes();
+            for (String callingPkg : pkgs) {
+                try {
+                    if (pt.length == 1 && pt[0] == String.class) {
+                        m.invoke(svc, callingPkg);
+                        return;
+                    } else if (pt.length == 2 && pt[0] == String.class && pt[1] == int.class) {
+                        m.invoke(svc, callingPkg, 0);
+                        return;
+                    } else if (pt.length == 3 && pt[0] == String.class && pt[1] == String.class && pt[2] == int.class) {
+                        m.invoke(svc, callingPkg, null, 0);
+                        return;
+                    } else if (pt.length == 4 && pt[0] == String.class && pt[1] == String.class && pt[2] == int.class && pt[3] == int.class) {
+                        m.invoke(svc, callingPkg, null, 0, 0);
+                        return;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
         }
     }
 

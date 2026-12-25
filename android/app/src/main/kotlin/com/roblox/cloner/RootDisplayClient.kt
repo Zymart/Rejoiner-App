@@ -268,6 +268,51 @@ object RootDisplayClient {
         return runCatching { target.send(msg); true }.getOrDefault(false)
     }
 
+    private val clipboardReqSeq = java.util.concurrent.atomic.AtomicInteger(1)
+
+    /**
+     * Reads the system clipboard through the UID-1000 RootDisplayDaemon via reflected
+     * `IClipboard.getPrimaryClip` (version-safe across Android 9–15, never calls `clearPrimaryClip`).
+     */
+    fun readClipboard(ctx: Context? = null): String {
+        if (Looper.myLooper() == Looper.getMainLooper()) return ""
+        val target = daemon ?: if (ctx != null && ensureStarted(ctx)) daemon else null
+        target ?: return ""
+        val reqId = clipboardReqSeq.incrementAndGet()
+        val latch = CountDownLatch(1)
+        var out = ""
+        val response = Messenger(Handler(Looper.getMainLooper()) { reply ->
+            if (reply.what == RootDisplayDaemon.EV_CLIPBOARD_RESULT &&
+                reply.data.getInt("displayId", -1) == reqId
+            ) {
+                out = reply.data.getString("message").orEmpty().trim()
+                latch.countDown()
+            }
+            true
+        })
+        return try {
+            val msg = Message.obtain(null, RootDisplayDaemon.CMD_READ_CLIPBOARD).apply {
+                replyTo = response
+                data = Bundle().apply {
+                    putInt("requestId", reqId)
+                }
+            }
+            target.send(msg)
+            latch.await(1500L, TimeUnit.MILLISECONDS)
+            out
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            ""
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    fun clearClipboard() {
+        val target = daemon ?: return
+        runCatching { target.send(Message.obtain(null, RootDisplayDaemon.CMD_CLEAR_CLIPBOARD)) }
+    }
+
     fun captureSnapshot(ctx: Context, pkg: String): Bitmap? {
         // Results are delivered on the main looper. Never wait for one from that looper.
         if (Looper.myLooper() == Looper.getMainLooper()) return null

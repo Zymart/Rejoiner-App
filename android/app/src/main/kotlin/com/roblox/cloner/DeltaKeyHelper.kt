@@ -32,7 +32,9 @@ private data class DeltaPanelCoords(
     val receiveKeyY: Int,
     val blueScore: Int,
     val isNewUi: Boolean = false,
-    val continueHeight: Int = 0
+    val continueHeight: Int = 0,
+    val continueTop: Int = 0,
+    val continueBottom: Int = 0
 )
 
 /**
@@ -45,11 +47,15 @@ private data class DeltaPanelCoords(
  */
 object DeltaKeyHelper {
     private const val COOLDOWN_MS = 5 * 60 * 1000L
+    private const val EMPTY_RETRY_MS = 45 * 1000L
+    private const val MAX_SILENT_EMPTY_RETRIES = 2
 
     private val DELTA_PORTAL_HOSTS = listOf(
-        "platorelay.com", "platorelay.net", "platorelay.app",
-        "platoboost.com", "platoboost.app", "platoboost.net", "plato.gg",
-        "deltaexploits.gg", "deltaexploits.net", "delta-executor.com", "delta.gg",
+        "platorelay.com", "platorelay.net", "platorelay.app", "platorelay.gg",
+        "platoboost.com", "platoboost.app", "platoboost.net", "platoboost.gg", "plato.gg",
+        "deltaexploits.gg", "deltaexploits.net", "deltaexploits.com",
+        "delta-executor.com", "deltaexecuter.com", "delta.gg",
+        "luarmor.net", "spdmteam.com",
         "lootlabs.gg", "loot-link.com", "loot-links.com",
         "lootdest.org", "lootdest.com", "linkvertise.com", "link-target.net",
         "link-to.net", "direct-link.net", "work.ink", "bstlar.com",
@@ -58,6 +64,7 @@ object DeltaKeyHelper {
 
     private val inFlight = AtomicBoolean(false)
     private val lastNotifyByPkg = ConcurrentHashMap<String, Long>()
+    private val emptyCaptureCountByPkg = ConcurrentHashMap<String, Int>()
     private val lastAutoEnteredKeyByPkg = ConcurrentHashMap<String, String>()
     private val lastGlobalLinkSentMs = AtomicLong(0L)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -67,6 +74,7 @@ object DeltaKeyHelper {
     fun clearAutoEnterHistory() {
         lastAutoEnteredKeyByPkg.clear()
         lastNotifyByPkg.clear()
+        emptyCaptureCountByPkg.clear()
         lastGlobalLinkSentMs.set(0L)
     }
 
@@ -112,8 +120,8 @@ object DeltaKeyHelper {
 
             var liveW = 0
             var liveH = 0
-            val box: Rect
-            val vision: DeltaPanelCoords?
+            var box: Rect
+            var vision: DeltaPanelCoords?
             if (liveHosted) {
                 val bmp = RootDisplayClient.captureSnapshot(ctx, pkg) ?: return false
                 try {
@@ -145,71 +153,88 @@ object DeltaKeyHelper {
                 if (unlocked) {
                     return false
                 }
+                // Re-snapshot after failed auto-enter so Get key coordinates are fresh
+                // (IME dismissal or error toast can shift or close the panel).
+                if (liveHosted) {
+                    val refreshedBmp = RootDisplayClient.captureSnapshot(ctx, pkg)
+                    if (refreshedBmp != null) {
+                        try {
+                            liveW = refreshedBmp.width
+                            liveH = refreshedBmp.height
+                            box = Rect(0, 0, liveW, liveH)
+                            vision = detectDeltaWelcomePanelOnBitmap(refreshedBmp, box)
+                        } finally {
+                            refreshedBmp.recycle()
+                        }
+                    }
+                } else {
+                    vision = detectDeltaWelcomePanel(ctx, box)
+                }
+                if (vision == null || vision.blueScore < 14) {
+                    return false
+                }
             }
 
-            lastNotifyByPkg[pkg] = now
+            val activeVision = vision
             ensureClipboardAccess(ctx)
             clearClipboardEverywhere(ctx)
 
-            // 3-point vertical sweep around exact detected Receive Key / Get key center (dead-center, -stepY, +stepY)
-            val stepY = if (vision.isNewUi && vision.continueHeight > 0) {
-                max(5, (vision.continueHeight * 0.28f).roundToInt())
+            // Targeted sweep around exact detected Get key / Receive Key pill.
+            // On New Delta UI, strictly clamp below Continue bottom so NO tap ever hits Continue!
+            val stepY = if (activeVision.isNewUi && activeVision.continueHeight > 0) {
+                max(4, (activeVision.continueHeight * 0.25f).roundToInt())
             } else {
-                max(8, (vision.cardRect.height() * 0.045f).roundToInt())
+                max(8, (activeVision.cardRect.height() * 0.045f).roundToInt())
             }
-            val maxSafeY = (vision.cardRect.bottom - (vision.cardRect.height() * 0.16f).roundToInt())
-                .coerceAtLeast(vision.receiveKeyY)
-            val tapPoints = listOf(
-                vision.cx to vision.receiveKeyY.coerceAtMost(maxSafeY),
-                vision.cx to (vision.receiveKeyY - stepY).coerceIn(box.top + 8, maxSafeY),
-                vision.cx to (vision.receiveKeyY + stepY).coerceIn(box.top + 8, maxSafeY)
-            ).distinct()
+            val minSafeY = if (activeVision.isNewUi && activeVision.continueBottom > 0) {
+                (activeVision.continueBottom + max(3, (activeVision.continueHeight * 0.15f).roundToInt()))
+                    .coerceAtMost(box.bottom - 8)
+            } else {
+                box.top + 8
+            }
+            val maxSafeY = (activeVision.cardRect.bottom - (activeVision.cardRect.height() * 0.14f).roundToInt())
+                .coerceAtLeast(activeVision.receiveKeyY)
+                .coerceAtLeast(minSafeY)
+            val clampedCenterY = activeVision.receiveKeyY.coerceIn(minSafeY, maxSafeY)
+            val tapPoints = buildList {
+                add(activeVision.cx to clampedCenterY)
+                add(activeVision.cx to (clampedCenterY + stepY).coerceIn(minSafeY, maxSafeY))
+                add(activeVision.cx to (clampedCenterY - stepY).coerceIn(minSafeY, maxSafeY))
+                if (activeVision.isNewUi) {
+                    val leftBtnX = (activeVision.cardRect.left + (activeVision.cardRect.width() * 0.34f).roundToInt())
+                        .coerceIn(box.left + 8, box.right - 8)
+                    add(leftBtnX to clampedCenterY)
+                }
+            }.distinct()
 
             var finalUrl = ""
             for ((tx, ty) in tapPoints) {
-                // Stationary 150ms press — Roblox/Delta ImGui drops 0ms instant taps!
+                // Stationary 160ms press — Roblox/Delta ImGui drops 0ms instant taps!
                 if (liveHosted && liveW > 0 && liveH > 0) {
                     val nx = (tx.toFloat() / liveW.toFloat()).coerceIn(0f, 1f)
                     val ny = (ty.toFloat() / liveH.toFloat()).coerceIn(0f, 1f)
-                    pressVirtualDisplay(pkg, nx, ny, 150L)
+                    pressVirtualDisplay(pkg, nx, ny, 160L)
                 } else {
-                    pressScreen(tx, ty, 150)
+                    pressScreen(tx, ty, 160)
                 }
 
-                // Check for full untruncated URL right after press via Direct, Parcel hex, intent/logcat, and 1x1 Peek
-                for (attempt in 1..3) {
-                    Thread.sleep(if (attempt == 1) 450L else 550L)
-
-                    if (relifeWasForeground) {
-                        val direct = readClipboardDirect(ctx).trim()
-                        if (isDeltaPortalUrl(direct) || isLikelyCapturedDeltaLink(direct)) {
-                            finalUrl = direct
-                            break
-                        }
-                    }
-
-                    val viaParcel = readClipboardViaRoot().trim()
-                    if (isDeltaPortalUrl(viaParcel) || isLikelyCapturedDeltaLink(viaParcel)) {
-                        finalUrl = viaParcel
+                // Poll up to ~3.1s per tap (New Delta UI may fetch the PlatoBoost session link
+                // asynchronously before copying it to the clipboard). Breaks immediately on hit!
+                val pollDelays = longArrayOf(400L, 450L, 500L, 550L, 600L, 600L)
+                for (attemptIdx in pollDelays.indices) {
+                    Thread.sleep(pollDelays[attemptIdx])
+                    val captured = captureClipboardOrIntent(
+                        ctx = ctx,
+                        allowPeek = (attemptIdx == 1 || attemptIdx == 3 || attemptIdx == 5)
+                    )
+                    if (captured.isNotBlank()) {
+                        finalUrl = captured
                         break
                     }
-
-                    val fromIntent = readBrowserIntentUrl()
-                    if (isDeltaPortalUrl(fromIntent)) {
-                        finalUrl = fromIntent
-                        break
-                    }
-
-                    // If Delta just popped Chrome open, kill it immediately before Chromium renderers
-                    // spike RAM and OOM-kill ReLife on low-RAM cloud phones.
-                    if (attempt == 1 && isBrowserActive(browsers)) {
+                    // If Delta popped Chrome open, kill it right AFTER reading browser intents
+                    // so Chromium renderers never OOM-kill ReLife on low-RAM cloud phones.
+                    if (attemptIdx == 0 && isBrowserActive(browsers)) {
                         killBrowsers(ctx, browsers)
-                    }
-
-                    val viaPeek = readClipboardViaPeekActivity(ctx).trim()
-                    if (isDeltaPortalUrl(viaPeek) || isLikelyCapturedDeltaLink(viaPeek)) {
-                        finalUrl = viaPeek
-                        break
                     }
                 }
                 if (finalUrl.isNotBlank()) break
@@ -218,16 +243,10 @@ object DeltaKeyHelper {
             // Immediately stop Chrome / default browser that Delta popped up so it never lags or OOM-kills ReLife
             killBrowsers(ctx, browsers)
 
-            // One more invisible peek after killing browser in case browser was holding focus
+            // One more check right after killing browser in case browser was holding focus
             if (finalUrl.isBlank()) {
                 Thread.sleep(350L)
-                val lastPeek = readClipboardViaPeekActivity(ctx).trim()
-                if (isLikelyCapturedDeltaLink(lastPeek)) {
-                    finalUrl = lastPeek
-                } else {
-                    val lastParcel = readClipboardViaRoot().trim()
-                    if (isLikelyCapturedDeltaLink(lastParcel)) finalUrl = lastParcel
-                }
+                finalUrl = captureClipboardOrIntent(ctx = ctx, allowPeek = true)
             }
 
             // Bring ReLife Console back to foreground cleanly whenever ReLife was active before
@@ -239,16 +258,29 @@ object DeltaKeyHelper {
                 )
             }
 
-            // Final direct ClipboardManager check now that ReLife holds focus
+            // Final direct + daemon check now that ReLife holds focus
             if (finalUrl.isBlank()) {
                 Thread.sleep(450L)
-                val direct = readClipboardDirect(ctx).trim()
-                if (isLikelyCapturedDeltaLink(direct)) finalUrl = direct
+                finalUrl = captureClipboardOrIntent(ctx = ctx, allowPeek = false)
             }
 
             if (finalUrl.isNotBlank()) {
+                emptyCaptureCountByPkg.remove(pkg)
+                lastNotifyByPkg[pkg] = System.currentTimeMillis()
                 lastGlobalLinkSentMs.set(System.currentTimeMillis())
                 clearClipboardEverywhere(ctx)
+            } else {
+                // Do NOT spam link-less notifications on a transient capture miss!
+                // Retry automatically in 45s up to MAX_SILENT_EMPTY_RETRIES times before
+                // falling back to a link-less alert.
+                val misses = (emptyCaptureCountByPkg[pkg] ?: 0) + 1
+                if (misses <= MAX_SILENT_EMPTY_RETRIES) {
+                    emptyCaptureCountByPkg[pkg] = misses
+                    lastNotifyByPkg[pkg] = System.currentTimeMillis() - COOLDOWN_MS + EMPTY_RETRY_MS
+                    return false
+                }
+                emptyCaptureCountByPkg.remove(pkg)
+                lastNotifyByPkg[pkg] = System.currentTimeMillis()
             }
 
             // Notify Dashboard Notifications tab + Client Discord Webhook
@@ -260,7 +292,7 @@ object DeltaKeyHelper {
                 if (finalUrl.isNotBlank()) {
                     append("Key Link: $finalUrl\n")
                 } else {
-                    append("_(Key link not captured — tap Receive Key on the clone or check clipboard.)_\n")
+                    append("_(Could not auto-copy Delta key link after retries — open the clone in Live Dashboard and tap Get key.)_\n")
                 }
                 append("Complete verification manually, then paste your key in your **ReLife Dashboard → Notifications → Put Delta Key**.")
             }
@@ -464,8 +496,71 @@ object DeltaKeyHelper {
         if (bestSolidScore < 40 || contH < max(6, (cardH * 0.03f).roundToInt())) return null
 
         val cY = ((contT + contB) / 2).coerceIn(bT + 8, bB - 8)
-        val eY = (cY - (cardH * 0.135f).roundToInt()).coerceIn(bT + 8, bB - 8)
-        val rY = (cY + (cardH * 0.100f).roundToInt()).coerceIn(bT + 8, bB - 8)
+        // Anchor Enter text and Get key directly to contT / contB + contH so Eco (320x180),
+        // Fast (640x360), SD (960x540), and Portrait resolutions all hit dead-center.
+        val eY = (contT - (contH * 1.05f).roundToInt())
+            .coerceIn(bestT + 8, (contT - 4).coerceAtLeast(bestT + 8))
+
+        // Visually locate the dark rounded "Get key" pill directly below Continue
+        // (fill RGB ~28,40,54 vs sidebar background ~15,22,32), falling back to contB + 0.67*contH.
+        fun isGetKeyPill(r: Int, g: Int, b: Int): Boolean {
+            val sum = r + g + b
+            return r in 20..68 && g in 28..82 && b in 40..98 && sum >= 86 && b >= r + 6
+        }
+        val getKeyScanTop = (contB + 2).coerceAtMost(bestB - 4)
+        val getKeyScanBot = (contB + (contH * 1.9f).roundToInt()).coerceAtMost(bestB - 8)
+        var gkBestScore = 0
+        var gkT = -1
+        var gkB = -1
+        var gkRunStart = -1
+        var gkRunEnd = -1
+        var gkRunScore = 0
+        var gkGap = 0
+        var gy = getKeyScanTop
+        while (gy <= getKeyScanBot) {
+            var pillPx = 0
+            var totalGx = 0
+            var gx = blueXStart
+            while (gx <= blueXEnd) {
+                val px = bmp.getPixel(gx, gy)
+                val r = Color.red(px)
+                val g = Color.green(px)
+                val b = Color.blue(px)
+                totalGx++
+                if (isGetKeyPill(r, g, b)) pillPx++
+                gx += 2
+            }
+            val rowRatio = if (totalGx > 0) pillPx.toFloat() / totalGx.toFloat() else 0f
+            if (rowRatio >= 0.35f) {
+                if (gkRunStart < 0) {
+                    gkRunStart = gy
+                    gkRunScore = 0
+                }
+                gkRunEnd = gy
+                gkRunScore += pillPx
+                gkGap = 0
+                if (gkRunScore > gkBestScore) {
+                    gkBestScore = gkRunScore
+                    gkT = gkRunStart
+                    gkB = gkRunEnd
+                }
+            } else {
+                gkGap++
+                if (gkGap > 3) {
+                    gkRunStart = -1
+                    gkRunScore = 0
+                }
+            }
+            gy += 1
+        }
+        val detectedGetKeyH = if (gkT > 0 && gkB >= gkT) (gkB - gkT + 1) else 0
+        val minGetKeyY = (contB + max(3, (contH * 0.20f).roundToInt())).coerceAtMost(bB - 8)
+        val fallbackGetKeyY = (contB + (contH * 0.67f).roundToInt()).coerceIn(minGetKeyY, bB - 8)
+        val rY = if (detectedGetKeyH >= max(4, (contH * 0.45f).roundToInt())) {
+            ((gkT + gkB) / 2).coerceIn(minGetKeyY, bB - 8)
+        } else {
+            fallbackGetKeyY
+        }
 
         return DeltaPanelCoords(
             cardRect = Rect(bestRunL, bestT, bestRunR, bestB),
@@ -475,7 +570,9 @@ object DeltaKeyHelper {
             receiveKeyY = rY,
             blueScore = bestSolidScore,
             isNewUi = true,
-            continueHeight = contH
+            continueHeight = contH,
+            continueTop = contT,
+            continueBottom = contB
         )
     }
 
@@ -721,10 +818,10 @@ object DeltaKeyHelper {
             }
             Thread.sleep(380L)
 
-            // 2) Inject the saved Delta key directly
+            // 2) Inject the saved Delta key directly (enter=true commits the input box & closes IME)
             if (liveHosted) {
-                RootDisplayClient.sendText(pkg, savedKey, false)
-                Thread.sleep((450L + savedKey.length * 22L).coerceAtMost(2400L))
+                RootDisplayClient.sendText(pkg, savedKey, true)
+                Thread.sleep((500L + savedKey.length * 22L).coerceAtMost(2400L))
             } else {
                 val safeKey = savedKey.replace(Regex("""['"`$\\;<>|&()\s]"""), "")
                 if (safeKey.isNotEmpty()) {
@@ -784,16 +881,27 @@ object DeltaKeyHelper {
 
     private fun clearClipboardEverywhere(ctx: Context) {
         setClipboardDirect(ctx, "")
-        val sdk = Build.VERSION.SDK_INT
-        val clearCmd = when {
-            sdk >= 34 -> "su 2000 -c \"service call clipboard 2 s16 com.android.shell s16 '' i32 0 i32 0\" >/dev/null 2>&1"
-            sdk >= 31 -> "su 2000 -c \"service call clipboard 2 s16 com.android.shell s16 '' i32 0\" >/dev/null 2>&1"
-            sdk >= 29 -> "su 2000 -c \"service call clipboard 2 s16 com.android.shell i32 0\" >/dev/null 2>&1"
-            else -> ""
+        RootDisplayClient.clearClipboard()
+    }
+
+    private fun captureClipboardOrIntent(ctx: Context, allowPeek: Boolean): String {
+        val viaDaemon = RootDisplayClient.readClipboard(ctx).trim()
+        if (isDeltaPortalUrl(viaDaemon) || isLikelyCapturedDeltaLink(viaDaemon)) return viaDaemon
+
+        val direct = readClipboardDirect(ctx).trim()
+        if (isDeltaPortalUrl(direct) || isLikelyCapturedDeltaLink(direct)) return direct
+
+        val viaRoot = readClipboardViaRoot().trim()
+        if (isDeltaPortalUrl(viaRoot) || isLikelyCapturedDeltaLink(viaRoot)) return viaRoot
+
+        val fromIntent = readBrowserIntentUrl()
+        if (isDeltaPortalUrl(fromIntent)) return fromIntent
+
+        if (allowPeek) {
+            val viaPeek = readClipboardViaPeekActivity(ctx).trim()
+            if (isDeltaPortalUrl(viaPeek) || isLikelyCapturedDeltaLink(viaPeek)) return viaPeek
         }
-        if (clearCmd.isNotEmpty()) {
-            RobloxInspector.execRoot(clearCmd, timeoutSec = 4L)
-        }
+        return ""
     }
 
     private fun readClipboardDirect(ctx: Context): String {
@@ -828,73 +936,25 @@ object DeltaKeyHelper {
         return peekResult
     }
 
-    private fun parseParcelHexStrings(raw: String): List<String> {
-        if (raw.isBlank() || raw.contains("SecurityException", true) || raw.contains("Permission Denial", true)) {
-            return emptyList()
-        }
-        val bytes = mutableListOf<Byte>()
-        for (line in raw.lines()) {
-            val trimmed = line.trimStart()
-            val colon = trimmed.indexOf(':')
-            if (colon < 0) continue
-            val hexPart = trimmed.substring(colon + 1).substringBefore('\'')
-            for (word in Regex("""\b([0-9a-fA-F]{8})\b""").findAll(hexPart)) {
-                val v = word.groupValues[1].toLongOrNull(16) ?: continue
-                bytes.add((v and 0xFF).toByte())
-                bytes.add(((v shr 8) and 0xFF).toByte())
-                bytes.add(((v shr 16) and 0xFF).toByte())
-                bytes.add(((v shr 24) and 0xFF).toByte())
-            }
-        }
-        val hits = mutableListOf<String>()
-        val urlRx = Regex("""https?://[^\s\x00-\x1f\x7f"'<>\\{}\[\]|^`]+""")
-        if (bytes.size >= 16) {
-            val rawArr = bytes.toByteArray()
-            for (charset in listOf(Charsets.UTF_16LE, Charsets.UTF_8)) {
-                val decoded = runCatching { String(rawArr, charset) }.getOrDefault("")
-                for (m in urlRx.findAll(decoded)) {
-                    val u = m.value.trimEnd('.', ',', ';', ')', ']')
-                    if (u.length >= 16 && !u.contains("...")) hits.add(u)
-                }
-            }
-        }
-        return hits.distinct().sortedByDescending { it.length }
-    }
-
+    /**
+     * Strictly read-only shell fallback for clipboard URLs (Android 14+ `cmd clipboard` and `dumpsys clipboard`).
+     * Never invokes hardcoded `service call clipboard 3`, which maps to `clearPrimaryClip` on Android 13/14!
+     */
     private fun readClipboardViaRoot(): String {
-        val sdk = Build.VERSION.SDK_INT
-        val candidates = when {
-            sdk >= 34 -> listOf(
-                "su 2000 -c \"service call clipboard 3 s16 com.android.shell s16 '' i32 0 i32 0\" 2>/dev/null",
-                "su shell -c \"service call clipboard 3 s16 com.android.shell s16 '' i32 0 i32 0\" 2>/dev/null",
-                "cmd clipboard get-primary-clip 2>/dev/null",
-                "service call clipboard 3 s16 com.android.shell s16 '' i32 0 i32 0 2>/dev/null"
-            )
-            sdk >= 31 -> listOf(
-                "su 2000 -c \"service call clipboard 3 s16 com.android.shell s16 '' i32 0\" 2>/dev/null",
-                "su shell -c \"service call clipboard 3 s16 com.android.shell s16 '' i32 0\" 2>/dev/null",
-                "service call clipboard 3 s16 com.android.shell s16 '' i32 0 2>/dev/null",
-                "service call clipboard 3 s16 com.android.shell i32 0 2>/dev/null"
-            )
-            sdk >= 29 -> listOf(
-                "su 2000 -c \"service call clipboard 3 s16 com.android.shell i32 0\" 2>/dev/null",
-                "su shell -c \"service call clipboard 3 s16 com.android.shell i32 0\" 2>/dev/null",
-                "su 1000 -c \"service call clipboard 3 s16 android i32 0\" 2>/dev/null",
-                "service call clipboard 3 s16 com.android.shell i32 0 2>/dev/null",
-                "service call clipboard 3 s16 android i32 0 2>/dev/null"
-            )
-            else -> listOf(
-                "su 2000 -c \"service call clipboard 2 s16 com.android.shell\" 2>/dev/null",
-                "service call clipboard 2 s16 com.android.shell 2>/dev/null"
-            )
-        }
-        for (cmd in candidates) {
-            val raw = RobloxInspector.execRoot(cmd, timeoutSec = 4L)
-            val urls = parseParcelHexStrings(raw)
-            val best = urls.firstOrNull { isDeltaPortalUrl(it) } ?: urls.firstOrNull { isLikelyCapturedDeltaLink(it) }
-            if (!best.isNullOrBlank()) return best
-        }
-        return ""
+        val raw = RobloxInspector.execRoot(
+            "(cmd clipboard get-primary-clip 2>/dev/null || true); " +
+                "(dumpsys clipboard 2>/dev/null | head -n 80 || true)",
+            timeoutSec = 4L
+        )
+        if (raw.isBlank()) return ""
+        val urls = Regex("""https?://[^\s\x00-\x1f\x7f"'<>\\{}\[\]|^`]+""")
+            .findAll(raw)
+            .map { it.value.trim().trimEnd('.', ',', ';', ')', ']') }
+            .filter { it.length >= 16 && !it.contains("...") && !it.contains("…") }
+            .toList()
+        return urls.firstOrNull { isDeltaPortalUrl(it) }
+            ?: urls.firstOrNull { isLikelyCapturedDeltaLink(it) }
+            ?: ""
     }
 
     fun isDeltaPortalUrl(raw: String): Boolean {
@@ -933,7 +993,7 @@ object DeltaKeyHelper {
         val dump = RobloxInspector.execRoot(
             "dumpsys activity activities 2>/dev/null | grep -iE 'dat=https?://' | head -n 25; " +
                 "dumpsys activity intents 2>/dev/null | grep -iE 'dat=https?://' | head -n 25; " +
-                "logcat -d -t 600 2>/dev/null | grep -iE 'platoboost|platorelay|auth\\.plato|gateway\\.plato|luarmor|deltaexploits|work\\.ink|loot-link|lootdest|linkvertise' | tail -n 30",
+                "logcat -d -t 600 2>/dev/null | grep -iE 'platoboost|platorelay|auth\\.plato|gateway\\.plato|luarmor|deltaexploits|deltaexecuter|spdmteam|work\\.ink|loot-link|lootlabs|lootdest|linkvertise|keyrblx|pandadevelopment' | tail -n 30",
             timeoutSec = 6L
         )
         return extractKeyUrl(dump).orEmpty()
