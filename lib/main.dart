@@ -1134,6 +1134,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
             tileIndex: installedIndex >= 0 ? installedIndex : i,
             tileTotal: (_clones.length > 0 ? _clones.length : targetPkgs.length).clamp(1, 9),
             autoInstall: true,
+            stripUnusedAbis: _rejoinerConfig.slimCloneApk,
+            slimAssets: _rejoinerConfig.slimCloneApk,
           ),
         );
         if (res.ok) {
@@ -1239,6 +1241,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
             tileIndex: layoutSlots.indexOf(slotNum),
             tileTotal: layoutSlots.length.clamp(1, 9),
             autoInstall: true,
+            stripUnusedAbis: _rejoinerConfig.slimCloneApk,
+            slimAssets: _rejoinerConfig.slimCloneApk,
           ),
         );
 
@@ -1660,6 +1664,22 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
                       await ClonerBridge.grantRootPermissions();
                       _refresh(runAutoPipeline: false);
                       _snack('Updated Root / Overlay / Battery permissions.');
+                    },
+                    onOptimizeDevice: () async {
+                      final res = await ClonerBridge.optimizeDeviceForClones();
+                      if (!mounted) return;
+                      _snack(
+                        res['message']?.toString() ?? 'Cloud phone RAM boost applied!',
+                        error: res['ok'] != true,
+                      );
+                    },
+                    onRestoreDevice: () async {
+                      final res = await ClonerBridge.restoreDeviceDefaults();
+                      if (!mounted) return;
+                      _snack(
+                        res['message']?.toString() ?? 'Restored system services.',
+                        error: res['ok'] != true,
+                      );
                     },
                     onCheckUpdates: () async {
                       _snack('Checking Drive & server updates...');

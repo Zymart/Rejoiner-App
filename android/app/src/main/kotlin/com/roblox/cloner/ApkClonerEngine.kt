@@ -49,8 +49,81 @@ object ApkClonerEngine {
         val spoofedAndroidId: String,
         val autoInstall: Boolean,
         val grantOverlayAfterInstall: Boolean,
-        val headlessMode: Boolean = false
+        val headlessMode: Boolean = false,
+        val stripUnusedAbis: Boolean = true,
+        val slimAssets: Boolean = true
     )
+
+    // Genuine 1x1 transparent PNG (67 bytes) for safe skybox/terrain texture slimming.
+    private val DUMMY_PNG_1X1 = byteArrayOf(
+        0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4.toByte(),
+        0x89.toByte(), 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+        0x54, 0x78, 0x9C.toByte(), 0x63, 0x00, 0x01, 0x00, 0x00,
+        0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4.toByte(), 0x00,
+        0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE.toByte(),
+        0x42, 0x60, 0x82.toByte()
+    )
+
+    // Genuine minimal 1x1 black JPEG (160 bytes) for safe skybox/terrain .jpg slimming.
+    private val DUMMY_JPG_1X1 = byteArrayOf(
+        0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x00, 0x10, 0x4A, 0x46,
+        0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00, 0x48, 0x00, 0x48, 0x00, 0x00,
+        0xFF.toByte(), 0xDB.toByte(), 0x00, 0x43, 0x00,
+        0x03, 0x02, 0x02, 0x02, 0x02, 0x02, 0x03, 0x02, 0x02, 0x02, 0x03, 0x03, 0x03, 0x03, 0x04, 0x06,
+        0x04, 0x04, 0x04, 0x04, 0x04, 0x08, 0x06, 0x06, 0x05, 0x06, 0x09, 0x08, 0x0A, 0x0A, 0x09, 0x08,
+        0x09, 0x09, 0x0A, 0x0C, 0x0F, 0x0C, 0x0A, 0x0B, 0x0E, 0x0B, 0x09, 0x09, 0x0D, 0x11, 0x0D, 0x0E,
+        0x0F, 0x10, 0x10, 0x11, 0x10, 0x0A, 0x0C, 0x12, 0x13, 0x12, 0x10, 0x13, 0x0F, 0x10, 0x10, 0x10,
+        0xFF.toByte(), 0xC0.toByte(), 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00,
+        0xFF.toByte(), 0xC4.toByte(), 0x00, 0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09,
+        0xFF.toByte(), 0xC4.toByte(), 0x00, 0x14, 0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xFF.toByte(), 0xDA.toByte(), 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0xD2.toByte(), 0xCF.toByte(), 0x20,
+        0xFF.toByte(), 0xD9.toByte()
+    )
+
+    // Genuine 44-byte silent PCM WAV header (0 samples) for safe audio slimming.
+    private val DUMMY_WAV_SILENT = byteArrayOf(
+        0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00,
+        0x57, 0x41, 0x56, 0x45, 0x66, 0x6D, 0x74, 0x20,
+        0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
+        0x40, 0x1F, 0x00, 0x00, 0x80.toByte(), 0x3E, 0x00, 0x00,
+        0x02, 0x00, 0x10, 0x00, 0x64, 0x61, 0x74, 0x61,
+        0x00, 0x00, 0x00, 0x00
+    )
+
+    private fun extractAbiFromLibEntry(name: String): String? {
+        if (!name.startsWith("lib/")) return null
+        val rest = name.substring(4)
+        val slash = rest.indexOf('/')
+        if (slash <= 0) return null
+        return rest.substring(0, slash)
+    }
+
+    /**
+     * Returns a tiny valid dummy replacement for heavy non-UI Roblox content textures & WAV sounds
+     * (skyboxes, terrain materials, bundled sounds). Intentionally preserves UI sprites, fonts,
+     * shaders, scripts, avatar rigs, and Delta assets so nothing ever breaks or crashes.
+     */
+    private fun slimDummyForAsset(name: String): ByteArray? {
+        val lower = name.lowercase()
+        val isHeavyTextureDir = lower.startsWith("assets/content/sky/") ||
+            lower.startsWith("assets/content/textures/terrain/")
+        if (isHeavyTextureDir) {
+            return when {
+                lower.endsWith(".png") -> DUMMY_PNG_1X1
+                lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> DUMMY_JPG_1X1
+                else -> null
+            }
+        }
+        if (lower.startsWith("assets/content/sounds/") && lower.endsWith(".wav")) {
+            return DUMMY_WAV_SILENT
+        }
+        return null
+    }
 
     data class CloneResult(
         val ok: Boolean,
@@ -174,16 +247,36 @@ object ApkClonerEngine {
 
             val seenEntryNames = HashSet<String>()
             var highestDexIndex = 1
+            var strippedAbiCount = 0
+            var slimmedAssetCount = 0
 
             ZipFile(baseApk).use { zip ->
                 val entries = zip.entries().toList()
-                // Find highest existing classesN.dex
+                val availableAbis = LinkedHashSet<String>()
+                // Find highest existing classesN.dex and inspect available native ABIs
                 for (e in entries) {
                     val m = Regex("""^classes(\d*)\.dex$""").matchEntire(e.name)
                     if (m != null) {
                         val n = m.groupValues[1].toIntOrNull() ?: 1
                         if (n > highestDexIndex) highestDexIndex = n
                     }
+                    extractAbiFromLibEntry(e.name)?.let { availableAbis.add(it) }
+                }
+                for (splitFile in extraSplitApks) {
+                    if (!splitFile.exists()) continue
+                    runCatching {
+                        ZipFile(splitFile).use { sz ->
+                            for (se in sz.entries()) {
+                                extractAbiFromLibEntry(se.name)?.let { availableAbis.add(it) }
+                            }
+                        }
+                    }
+                }
+                // Keep only the primary matching device ABI (e.g. arm64-v8a on Seaphone) when multiple ABIs exist
+                val keepAbi: String? = if (req.stripUnusedAbis && availableAbis.size > 1) {
+                    Build.SUPPORTED_ABIS.firstOrNull { it in availableAbis }
+                } else {
+                    null
                 }
 
                 val countingOut = CountingOutputStream(BufferedOutputStream(FileOutputStream(unsignedFile), 65536))
@@ -198,6 +291,13 @@ object ApkClonerEngine {
                         val name = entry.name
                         if (entry.isDirectory) continue
                         if (name.startsWith("META-INF/")) continue // Strip old signatures cleanly
+                        if (keepAbi != null) {
+                            val entryAbi = extractAbiFromLibEntry(name)
+                            if (entryAbi != null && entryAbi != keepAbi) {
+                                strippedAbiCount++
+                                continue
+                            }
+                        }
                         if (!seenEntryNames.add(name)) continue
 
                         if (processed % 60 == 0 || name == "AndroidManifest.xml" || name == "resources.arsc") {
@@ -205,6 +305,7 @@ object ApkClonerEngine {
                             onProgress("patch", pct, "Patching $name")
                         }
 
+                        val slimDummy = if (req.slimAssets) slimDummyForAsset(name) else null
                         when {
                             name == "AndroidManifest.xml" -> {
                                 val origAxml = zip.getInputStream(entry).use { it.readBytes() }
@@ -229,6 +330,14 @@ object ApkClonerEngine {
                                     writeDeflatedEntry(zos, name, badgedIcon)
                                 }
                             }
+                            slimDummy != null -> {
+                                slimmedAssetCount++
+                                if (entry.method == ZipEntry.STORED) {
+                                    writeAlignedStoredEntry(zos, countingOut, name, slimDummy, align = 4)
+                                } else {
+                                    writeDeflatedEntry(zos, name, slimDummy)
+                                }
+                            }
                             name.startsWith("lib/") && name.endsWith(".so") -> {
                                 // Native libs MUST be STORED & 4096-byte page aligned for Android 11+ (streamed in 64KB chunks, zero 112MB RAM alloc!)
                                 streamAlignedStoredEntry(zip, entry, zos, countingOut, name, align = 4096, buf = copyBuf)
@@ -250,8 +359,23 @@ object ApkClonerEngine {
                                 val sName = se.name
                                 if (se.isDirectory || sName.startsWith("META-INF/")) continue
                                 if (sName == "AndroidManifest.xml" || sName == "resources.arsc") continue
+                                if (keepAbi != null) {
+                                    val entryAbi = extractAbiFromLibEntry(sName)
+                                    if (entryAbi != null && entryAbi != keepAbi) {
+                                        strippedAbiCount++
+                                        continue
+                                    }
+                                }
                                 if (!seenEntryNames.add(sName)) continue
-                                if (sName.startsWith("lib/") && sName.endsWith(".so")) {
+                                val slimDummy = if (req.slimAssets) slimDummyForAsset(sName) else null
+                                if (slimDummy != null) {
+                                    slimmedAssetCount++
+                                    if (se.method == ZipEntry.STORED) {
+                                        writeAlignedStoredEntry(zos, countingOut, sName, slimDummy, align = 4)
+                                    } else {
+                                        writeDeflatedEntry(zos, sName, slimDummy)
+                                    }
+                                } else if (sName.startsWith("lib/") && sName.endsWith(".so")) {
                                     streamAlignedStoredEntry(sz, se, zos, countingOut, sName, align = 4096, buf = copyBuf)
                                 } else if (sName.startsWith("assets/") || sName.startsWith("res/")) {
                                     if (se.method == ZipEntry.STORED) {
@@ -323,6 +447,13 @@ object ApkClonerEngine {
                             )
                         }
                         // Floating mode permanently removed — never write floating window bounds into new clones.
+                        // Apply Potato FFlags right away if enabled in Rejoiner settings.
+                        runCatching {
+                            val rCfg = RejoinerEngine.loadConfig(ctx)
+                            if (rCfg.potatoFFlagsEnabled) {
+                                DeviceOptimizer.applyFFlagsForPackages(ctx, listOf(req.targetPkg), true, rCfg.targetFpsCap)
+                            }
+                        }
                         // Give PackageManager a brief moment to settle before a back-to-back clone install
                         outApkFile.delete()
                         Thread.sleep(1500L)
@@ -347,7 +478,11 @@ object ApkClonerEngine {
                 )
             }
 
-            onProgress("done", 100, if (installedViaRoot) "Clone installed silently!" else "Signed APK ready!")
+            val slimNote = buildString {
+                if (strippedAbiCount > 0) append(" • Stripped $strippedAbiCount extra ABI lib(s)")
+                if (slimmedAssetCount > 0) append(" • Slimmed $slimmedAssetCount heavy asset(s)")
+            }
+            onProgress("done", 100, if (installedViaRoot) "Clone installed silently!$slimNote" else "Signed APK ready!$slimNote")
             CloneResult(
                 ok = true,
                 outputApkPath = outApkFile.absolutePath,
@@ -356,9 +491,9 @@ object ApkClonerEngine {
                 installedViaRoot = installedViaRoot,
                 launchedSystemInstaller = launchedInstaller,
                 message = when {
-                    installedViaRoot -> "Cloned, signed & installed ${req.cloneLabel} (${req.targetPkg}) silently!"
-                    launchedInstaller -> "Cloned & signed! Confirm Android's install prompt for ${req.cloneLabel}."
-                    else -> "Built & signed APK at ${outApkFile.absolutePath}"
+                    installedViaRoot -> "Cloned, signed & installed ${req.cloneLabel} (${req.targetPkg}) silently!$slimNote"
+                    launchedInstaller -> "Cloned & signed! Confirm Android's install prompt for ${req.cloneLabel}.$slimNote"
+                    else -> "Built & signed APK at ${outApkFile.absolutePath}$slimNote"
                 }
             )
         } catch (t: Throwable) {

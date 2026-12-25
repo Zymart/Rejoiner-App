@@ -336,6 +336,7 @@ class MainActivity : FlutterActivity() {
 
             "cloneApk" -> {
                 val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
+                val defaultSlim = RejoinerEngine.loadConfig(this).slimCloneApk
                 val req = ApkClonerEngine.CloneRequest(
                     sourceType = args["sourceType"]?.toString() ?: "installed",
                     sourceValue = args["sourceValue"]?.toString() ?: "com.roblox.client",
@@ -352,7 +353,9 @@ class MainActivity : FlutterActivity() {
                     spoofedAndroidId = args["spoofedAndroidId"]?.toString() ?: "",
                     autoInstall = args["autoInstall"] as? Boolean ?: true,
                     grantOverlayAfterInstall = args["grantOverlayAfterInstall"] as? Boolean ?: true,
-                    headlessMode = args["headlessMode"] as? Boolean ?: false
+                    headlessMode = args["headlessMode"] as? Boolean ?: false,
+                    stripUnusedAbis = args["stripUnusedAbis"] as? Boolean ?: defaultSlim,
+                    slimAssets = args["slimAssets"] as? Boolean ?: defaultSlim
                 )
                 if (!LicenseManager.isLicensedInSession()) {
                     result.success(
@@ -414,9 +417,40 @@ class MainActivity : FlutterActivity() {
             "launchClone" -> {
                 val pkg = call.argument<String>("pkg").orEmpty()
                 ioExec.execute {
+                    if (RobloxInspector.isRootAvailable() && pkg.isNotBlank()) {
+                        runCatching {
+                            val rCfg = RejoinerEngine.loadConfig(this)
+                            if (rCfg.wipeCacheBeforeLaunch && !LiveDashboard.hosting(pkg)) {
+                                DeviceOptimizer.wipeCacheAndLogsBeforeLaunch(pkg)
+                            }
+                            if (rCfg.potatoFFlagsEnabled) {
+                                DeviceOptimizer.applyFFlagsForPackages(this, listOf(pkg), true, rCfg.targetFpsCap)
+                            }
+                        }
+                    }
                     val ok = LiveDashboard.launch(this, pkg, "") ?: RobloxInspector.launchPackage(this, pkg)
                     if (ok) DeltaCloneStorage.checkAfterLaunch(this)
                     mainHandler.post { result.success(ok) }
+                }
+            }
+
+            "optimizeDeviceForClones" -> ioExec.execute {
+                val res = DeviceOptimizer.optimizeDeviceForClones()
+                mainHandler.post { result.success(res) }
+            }
+
+            "restoreDeviceDefaults" -> ioExec.execute {
+                val res = DeviceOptimizer.restoreDeviceDefaults()
+                mainHandler.post { result.success(res) }
+            }
+
+            "applyPotatoFFlagsNow" -> {
+                val enabled = call.argument<Boolean>("enabled") ?: true
+                val fpsCap = (call.argument<Number>("fpsCap")?.toInt() ?: 15).coerceIn(5, 60)
+                ioExec.execute {
+                    val pkgs = RobloxInspector.listInstalledClones(this).map { it["pkg"].toString() }
+                    val count = DeviceOptimizer.applyFFlagsForPackages(this, pkgs, enabled, fpsCap)
+                    mainHandler.post { result.success(mapOf("ok" to true, "appliedCount" to count)) }
                 }
             }
 

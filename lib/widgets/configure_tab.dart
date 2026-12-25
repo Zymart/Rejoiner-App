@@ -16,6 +16,8 @@ class ConfigureTab extends StatefulWidget {
   final Future<void> Function(String preset) onApplyGrid;
   final Future<void> Function() onGrantPermissions;
   final Future<void> Function() onCheckUpdates;
+  final Future<void> Function()? onOptimizeDevice;
+  final Future<void> Function()? onRestoreDevice;
   final VoidCallback? onOpenFileManager;
 
   const ConfigureTab({
@@ -30,6 +32,8 @@ class ConfigureTab extends StatefulWidget {
     required this.onApplyGrid,
     required this.onGrantPermissions,
     required this.onCheckUpdates,
+    this.onOptimizeDevice,
+    this.onRestoreDevice,
     this.onOpenFileManager,
   });
 
@@ -43,6 +47,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
   late TextEditingController _driveCtrl;
   bool _saving = false;
   bool _testingWebhook = false;
+  bool _optimizingDevice = false;
 
   @override
   void initState() {
@@ -63,6 +68,10 @@ class _ConfigureTabState extends State<ConfigureTab> {
         oldWidget.initialConfig.privateServerUrl != widget.initialConfig.privateServerUrl ||
         oldWidget.initialConfig.perCloneTargets != widget.initialConfig.perCloneTargets ||
         oldWidget.initialConfig.joinLowPopServers != widget.initialConfig.joinLowPopServers ||
+        oldWidget.initialConfig.potatoFFlagsEnabled != widget.initialConfig.potatoFFlagsEnabled ||
+        oldWidget.initialConfig.targetFpsCap != widget.initialConfig.targetFpsCap ||
+        oldWidget.initialConfig.wipeCacheBeforeLaunch != widget.initialConfig.wipeCacheBeforeLaunch ||
+        oldWidget.initialConfig.slimCloneApk != widget.initialConfig.slimCloneApk ||
         oldWidget.initialConfig.gameMode != widget.initialConfig.gameMode ||
         oldWidget.initialConfig.scriptMode != widget.initialConfig.scriptMode ||
         oldWidget.initialConfig.perCloneScripts != widget.initialConfig.perCloneScripts ||
@@ -325,9 +334,37 @@ class _ConfigureTabState extends State<ConfigureTab> {
           children: [
             _switchTile(
               title: 'Low-Lag FPS Optimization',
-              subtitle: 'Starts games at 640×360 to reduce load. Change quality in Live view.',
+              subtitle: 'Starts games at 640×360 & disables Android animations to reduce load.',
               value: _cfg.fpsOptimization,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(fpsOptimization: v)),
+            ),
+            _switchTile(
+              title: 'Potato FFlags (ClientAppSettings.json)',
+              subtitle: 'Per-clone FPS cap, zero shadows, no PostFX & lowest textures (safe root inject)',
+              value: _cfg.potatoFFlagsEnabled,
+              onChanged: (v) => setState(() => _cfg = _cfg.copyWith(potatoFFlagsEnabled: v)),
+            ),
+            if (_cfg.potatoFFlagsEnabled)
+              _sliderTile(
+                label: 'Target FPS Cap (FFlags)',
+                valueLabel: '${_cfg.targetFpsCap} FPS',
+                value: _cfg.targetFpsCap.toDouble(),
+                min: 5,
+                max: 60,
+                divisions: 11,
+                onChanged: (v) => setState(() => _cfg = _cfg.copyWith(targetFpsCap: v.round())),
+              ),
+            _switchTile(
+              title: 'Wipe Cache & Logs Before Launch',
+              subtitle: 'Clears clone /cache & Roblox .log files before starting (keeps accounts & Delta keys)',
+              value: _cfg.wipeCacheBeforeLaunch,
+              onChanged: (v) => setState(() => _cfg = _cfg.copyWith(wipeCacheBeforeLaunch: v)),
+            ),
+            _switchTile(
+              title: 'Slim Clone APKs (1 ABI + Lite Assets)',
+              subtitle: 'Strips unused CPU ABIs & slims skybox/terrain textures & WAV sounds when cloning',
+              value: _cfg.slimCloneApk,
+              onChanged: (v) => setState(() => _cfg = _cfg.copyWith(slimCloneApk: v)),
             ),
             _switchTile(
               title: 'Keep Service Awake',
@@ -335,6 +372,74 @@ class _ConfigureTabState extends State<ConfigureTab> {
               value: _cfg.keepAwake,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(keepAwake: v)),
             ),
+            if (widget.onOptimizeDevice != null) ...[
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    flex: 3,
+                    child: OutlinedButton.icon(
+                      onPressed: _optimizingDevice
+                          ? null
+                          : () async {
+                              setState(() => _optimizingDevice = true);
+                              try {
+                                await widget.onOptimizeDevice!();
+                              } finally {
+                                if (mounted) setState(() => _optimizingDevice = false);
+                              }
+                            },
+                      style: OutlinedButton.styleFrom(
+                        side: BorderSide(color: CyberColors.cyan.withValues(alpha: 0.65)),
+                        foregroundColor: CyberColors.cyan,
+                        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 10),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      icon: _optimizingDevice
+                          ? const SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: CyberColors.cyan),
+                            )
+                          : const Icon(Icons.rocket_launch_rounded, size: 17),
+                      label: Text(
+                        _optimizingDevice ? 'Optimizing...' : 'Boost RAM (Disable Play Bloat)',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5),
+                      ),
+                    ),
+                  ),
+                  if (widget.onRestoreDevice != null) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: _optimizingDevice
+                            ? null
+                            : () async {
+                                setState(() => _optimizingDevice = true);
+                                try {
+                                  await widget.onRestoreDevice!();
+                                } finally {
+                                  if (mounted) setState(() => _optimizingDevice = false);
+                                }
+                              },
+                        style: OutlinedButton.styleFrom(
+                          side: BorderSide(color: CyberColors.border),
+                          foregroundColor: CyberColors.textSecondary,
+                          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        child: const Text(
+                          'Restore',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
             const SizedBox(height: 10),
             SizedBox(
               width: double.infinity,

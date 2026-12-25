@@ -132,6 +132,10 @@ object RejoinerEngine {
         val autoUpdateClones: Boolean = false,
         val keepAwake: Boolean = true,
         val fpsOptimization: Boolean = true,
+        val potatoFFlagsEnabled: Boolean = true,
+        val targetFpsCap: Int = 15,
+        val wipeCacheBeforeLaunch: Boolean = true,
+        val slimCloneApk: Boolean = true,
         val webhookEnabled: Boolean = false,
         val webhookUrl: String = "",
         val staggerDelaySec: Int = 15,
@@ -160,6 +164,10 @@ object RejoinerEngine {
             put("autoUpdateClones", autoUpdateClones)
             put("keepAwake", keepAwake)
             put("fpsOptimization", fpsOptimization)
+            put("potatoFFlagsEnabled", potatoFFlagsEnabled)
+            put("targetFpsCap", targetFpsCap.coerceIn(5, 60))
+            put("wipeCacheBeforeLaunch", wipeCacheBeforeLaunch)
+            put("slimCloneApk", slimCloneApk)
             put("webhookEnabled", webhookEnabled)
             put("webhookUrl", webhookUrl)
             put("staggerDelaySec", staggerDelaySec.coerceIn(5, 60))
@@ -185,6 +193,10 @@ object RejoinerEngine {
             "autoUpdateClones" to autoUpdateClones,
             "keepAwake" to keepAwake,
             "fpsOptimization" to fpsOptimization,
+            "potatoFFlagsEnabled" to potatoFFlagsEnabled,
+            "targetFpsCap" to targetFpsCap,
+            "wipeCacheBeforeLaunch" to wipeCacheBeforeLaunch,
+            "slimCloneApk" to slimCloneApk,
             "webhookEnabled" to webhookEnabled,
             "webhookUrl" to webhookUrl,
             "staggerDelaySec" to staggerDelaySec,
@@ -231,6 +243,10 @@ object RejoinerEngine {
                     autoUpdateClones = obj.optBoolean("autoUpdateClones", false),
                     keepAwake = obj.optBoolean("keepAwake", true),
                     fpsOptimization = obj.optBoolean("fpsOptimization", true),
+                    potatoFFlagsEnabled = obj.optBoolean("potatoFFlagsEnabled", true),
+                    targetFpsCap = obj.optInt("targetFpsCap", 15).coerceIn(5, 60),
+                    wipeCacheBeforeLaunch = obj.optBoolean("wipeCacheBeforeLaunch", true),
+                    slimCloneApk = obj.optBoolean("slimCloneApk", true),
                     webhookEnabled = obj.optBoolean("webhookEnabled", false),
                     webhookUrl = obj.optString("webhookUrl", "").trim(),
                     staggerDelaySec = obj.optInt("staggerDelaySec", 15).coerceIn(5, 60),
@@ -370,6 +386,10 @@ object RejoinerEngine {
             autoUpdateClones = (map["autoUpdateClones"] as? Boolean) ?: cur.autoUpdateClones,
             keepAwake = (map["keepAwake"] as? Boolean) ?: cur.keepAwake,
             fpsOptimization = (map["fpsOptimization"] as? Boolean) ?: cur.fpsOptimization,
+            potatoFFlagsEnabled = (map["potatoFFlagsEnabled"] as? Boolean) ?: cur.potatoFFlagsEnabled,
+            targetFpsCap = ((map["targetFpsCap"] as? Number)?.toInt() ?: cur.targetFpsCap).coerceIn(5, 60),
+            wipeCacheBeforeLaunch = (map["wipeCacheBeforeLaunch"] as? Boolean) ?: cur.wipeCacheBeforeLaunch,
+            slimCloneApk = (map["slimCloneApk"] as? Boolean) ?: cur.slimCloneApk,
             webhookEnabled = (map["webhookEnabled"] as? Boolean) ?: cur.webhookEnabled,
             webhookUrl = map["webhookUrl"]?.toString()?.trim() ?: cur.webhookUrl,
             staggerDelaySec = ((map["staggerDelaySec"] as? Number)?.toInt() ?: cur.staggerDelaySec).coerceIn(5, 60),
@@ -383,6 +403,18 @@ object RejoinerEngine {
         val warning = runCatching {
             DeltaCloneStorage.sync(ctx.applicationContext, scanLegacy = true).warning
         }.getOrDefault("AutoExecute sync failed.")
+
+        // Sync Potato FFlags (ClientAppSettings.json) across installed clones in the background
+        if (RobloxInspector.isRootAvailable()) {
+            val appCtx = ctx.applicationContext
+            Thread {
+                runCatching {
+                    val pkgs = RobloxInspector.listInstalledClones(appCtx).map { it["pkg"].toString() }
+                    DeviceOptimizer.applyFFlagsForPackages(appCtx, pkgs, cfg.potatoFFlagsEnabled, cfg.targetFpsCap)
+                    if (cfg.fpsOptimization) DeviceOptimizer.disableSystemAnimations()
+                }
+            }.apply { isDaemon = true; start() }
+        }
 
         // Apply running interval changes cleanly without interrupting clones
         if (running.get()) {
@@ -508,6 +540,15 @@ object RejoinerEngine {
         }
         // Live Dashboard manages all clones on virtual displays — no floating display changes needed.
         pendingDisplaySetup.set(false)
+        if (RobloxInspector.isRootAvailable()) {
+            Thread {
+                runCatching {
+                    if (cfg.fpsOptimization) DeviceOptimizer.disableSystemAnimations()
+                    val pkgs = RobloxInspector.listInstalledClones(appCtx).map { it["pkg"].toString() }
+                    DeviceOptimizer.applyFFlagsForPackages(appCtx, pkgs, cfg.potatoFFlagsEnabled, cfg.targetFpsCap)
+                }
+            }.apply { isDaemon = true; start() }
+        }
         restartSchedulerLoop(appCtx, cfg)
         if (!restoreFromSaved) {
             sendWebhookAsync(cfg, "🟢 **ReLife Auto-Rejoiner Started** — Monitoring clones every ${cfg.checkIntervalSec}s (stagger ${cfg.staggerDelaySec}s).")
@@ -1302,6 +1343,19 @@ object RejoinerEngine {
         reason: String
     ) {
         val now = System.currentTimeMillis()
+        // Pre-launch optimization: clear stale cache/logs and inject per-clone Potato FFlags
+        // right before starting the clone so memory & disk cache stay tiny (never touches login/Delta data).
+        if (RobloxInspector.isRootAvailable()) {
+            runCatching {
+                if (cfg.wipeCacheBeforeLaunch) {
+                    if (LiveDashboard.hosting(pkg)) RobloxInspector.stopPackage(pkg)
+                    DeviceOptimizer.wipeCacheAndLogsBeforeLaunch(pkg)
+                }
+                if (cfg.potatoFFlagsEnabled) {
+                    DeviceOptimizer.applyFFlagsForPackages(ctx, listOf(pkg), true, cfg.targetFpsCap)
+                }
+            }
+        }
         val deepLink = resolveLaunchUri(targetForClone(cfg, pkg), cfg, idx)
         // Only null delegates to floating mode. If Live Mode is persisted, NEVER launch floating clones!
         // If already hosted (e.g. crashed/black VirtualDisplay), tear down & recreate the display cleanly.

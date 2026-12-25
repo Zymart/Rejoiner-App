@@ -238,6 +238,8 @@ class CloneBuildRequest {
   final bool autoInstall;
   final bool grantOverlayAfterInstall;
   final bool headlessMode;
+  final bool stripUnusedAbis;
+  final bool slimAssets;
 
   const CloneBuildRequest({
     required this.sourceType,
@@ -256,6 +258,8 @@ class CloneBuildRequest {
     this.autoInstall = true,
     this.grantOverlayAfterInstall = true,
     this.headlessMode = false,
+    this.stripUnusedAbis = true,
+    this.slimAssets = true,
   });
 
   Map<String, dynamic> toMap() => {
@@ -275,6 +279,8 @@ class CloneBuildRequest {
         'autoInstall': autoInstall,
         'grantOverlayAfterInstall': grantOverlayAfterInstall,
         'headlessMode': headlessMode,
+        'stripUnusedAbis': stripUnusedAbis,
+        'slimAssets': slimAssets,
       };
 }
 
@@ -583,6 +589,10 @@ class RejoinerConfig {
   final bool autoUpdateClones;
   final bool keepAwake;
   final bool fpsOptimization;
+  final bool potatoFFlagsEnabled;
+  final int targetFpsCap;
+  final bool wipeCacheBeforeLaunch;
+  final bool slimCloneApk;
   final bool webhookEnabled;
   final String webhookUrl;
   final int staggerDelaySec;
@@ -608,6 +618,10 @@ class RejoinerConfig {
     this.autoUpdateClones = false,
     this.keepAwake = true,
     this.fpsOptimization = true,
+    this.potatoFFlagsEnabled = true,
+    this.targetFpsCap = 15,
+    this.wipeCacheBeforeLaunch = true,
+    this.slimCloneApk = true,
     this.webhookEnabled = false,
     this.webhookUrl = '',
     this.staggerDelaySec = 15,
@@ -633,6 +647,10 @@ class RejoinerConfig {
     bool? autoUpdateClones,
     bool? keepAwake,
     bool? fpsOptimization,
+    bool? potatoFFlagsEnabled,
+    int? targetFpsCap,
+    bool? wipeCacheBeforeLaunch,
+    bool? slimCloneApk,
     bool? webhookEnabled,
     String? webhookUrl,
     int? staggerDelaySec,
@@ -658,6 +676,10 @@ class RejoinerConfig {
       autoUpdateClones: autoUpdateClones ?? this.autoUpdateClones,
       keepAwake: keepAwake ?? this.keepAwake,
       fpsOptimization: fpsOptimization ?? this.fpsOptimization,
+      potatoFFlagsEnabled: potatoFFlagsEnabled ?? this.potatoFFlagsEnabled,
+      targetFpsCap: targetFpsCap ?? this.targetFpsCap,
+      wipeCacheBeforeLaunch: wipeCacheBeforeLaunch ?? this.wipeCacheBeforeLaunch,
+      slimCloneApk: slimCloneApk ?? this.slimCloneApk,
       webhookEnabled: webhookEnabled ?? this.webhookEnabled,
       webhookUrl: webhookUrl ?? this.webhookUrl,
       staggerDelaySec: staggerDelaySec ?? this.staggerDelaySec,
@@ -684,6 +706,10 @@ class RejoinerConfig {
         'autoUpdateClones': autoUpdateClones,
         'keepAwake': keepAwake,
         'fpsOptimization': fpsOptimization,
+        'potatoFFlagsEnabled': potatoFFlagsEnabled,
+        'targetFpsCap': targetFpsCap,
+        'wipeCacheBeforeLaunch': wipeCacheBeforeLaunch,
+        'slimCloneApk': slimCloneApk,
         'webhookEnabled': webhookEnabled,
         'webhookUrl': webhookUrl,
         'staggerDelaySec': staggerDelaySec,
@@ -731,6 +757,10 @@ class RejoinerConfig {
       autoUpdateClones: m['autoUpdateClones'] == true,
       keepAwake: m['keepAwake'] != false,
       fpsOptimization: m['fpsOptimization'] != false,
+      potatoFFlagsEnabled: m['potatoFFlagsEnabled'] != false,
+      targetFpsCap: ((m['targetFpsCap'] as num?)?.toInt() ?? 15).clamp(5, 60),
+      wipeCacheBeforeLaunch: m['wipeCacheBeforeLaunch'] != false,
+      slimCloneApk: m['slimCloneApk'] != false,
       webhookEnabled: m['webhookEnabled'] == true,
       webhookUrl: m['webhookUrl']?.toString() ?? '',
       staggerDelaySec: ((m['staggerDelaySec'] as num?)?.toInt() ?? 15).clamp(5, 60),

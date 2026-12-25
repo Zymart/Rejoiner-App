@@ -315,10 +315,32 @@ void main() {
     expect(cfg.checkIntervalSec, 30);
     expect(cfg.webhookEnabled, true);
     expect(cfg.joinLowPopServers, true);
+    expect(cfg.potatoFFlagsEnabled, true);
+    expect(cfg.targetFpsCap, 15);
+    expect(cfg.wipeCacheBeforeLaunch, true);
+    expect(cfg.slimCloneApk, true);
     expect(cfg.toMap()['gameMode'], 'different');
     expect(cfg.toMap()['joinLowPopServers'], true);
-    final disabledLowPop = RejoinerConfig.fromMap(cfg.copyWith(joinLowPopServers: false).toMap());
+    expect(cfg.toMap()['potatoFFlagsEnabled'], true);
+    expect(cfg.toMap()['targetFpsCap'], 15);
+    expect(cfg.toMap()['wipeCacheBeforeLaunch'], true);
+    expect(cfg.toMap()['slimCloneApk'], true);
+    final disabledLowPop = RejoinerConfig.fromMap(
+      cfg.copyWith(
+        joinLowPopServers: false,
+        potatoFFlagsEnabled: false,
+        targetFpsCap: 10,
+        wipeCacheBeforeLaunch: false,
+        slimCloneApk: false,
+      ).toMap(),
+    );
     expect(disabledLowPop.joinLowPopServers, false);
+    expect(disabledLowPop.potatoFFlagsEnabled, false);
+    expect(disabledLowPop.targetFpsCap, 10);
+    expect(disabledLowPop.wipeCacheBeforeLaunch, false);
+    expect(disabledLowPop.slimCloneApk, false);
+    expect(RejoinerConfig.fromMap({'targetFpsCap': 999}).targetFpsCap, 60);
+    expect(RejoinerConfig.fromMap({'targetFpsCap': 1}).targetFpsCap, 5);
   });
 
   testWidgets('Setup Rejoiner Step 2 supports custom links for same and per-clone plus low-pop toggle', (tester) async {

@@ -97,6 +97,34 @@ class ClonerBridge {
   static Future<bool> grantRootPermissions() async =>
       (await _method.invokeMethod<bool>('grantRootPermissions')) == true;
 
+  static Future<Map<String, dynamic>> optimizeDeviceForClones() async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('optimizeDeviceForClones');
+    return {
+      'ok': res?['ok'] == true,
+      'disabledCount': (res?['disabledCount'] as num?)?.toInt() ?? 0,
+      'freedMb': (res?['freedMb'] as num?)?.toInt() ?? 0,
+      'memAfterMb': (res?['memAfterMb'] as num?)?.toInt() ?? 0,
+      'message': res?['message']?.toString() ?? 'Optimization finished.',
+    };
+  }
+
+  static Future<Map<String, dynamic>> restoreDeviceDefaults() async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>('restoreDeviceDefaults');
+    return {
+      'ok': res?['ok'] == true,
+      'restoredCount': (res?['restoredCount'] as num?)?.toInt() ?? 0,
+      'message': res?['message']?.toString() ?? 'Restored system services.',
+    };
+  }
+
+  static Future<int> applyPotatoFFlagsNow({bool enabled = true, int fpsCap = 15}) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'applyPotatoFFlagsNow',
+      {'enabled': enabled, 'fpsCap': fpsCap},
+    );
+    return (res?['appliedCount'] as num?)?.toInt() ?? 0;
+  }
+
   static Future<UpdateStatusInfo> checkUpdates({bool checkRemote = true}) async {
     final res = await _method.invokeMethod<Map<dynamic, dynamic>>('checkUpdates', {'checkRemote': checkRemote});
     return UpdateStatusInfo.fromMap(res ?? const {});
