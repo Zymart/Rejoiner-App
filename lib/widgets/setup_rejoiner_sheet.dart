@@ -64,6 +64,16 @@ class _ScriptChoice {
 
 const List<_ScriptChoice> kScriptChoices = [
   _ScriptChoice(
+    id: 'antilag',
+    name: 'ReLife Anti-Lag',
+    badge: '1ST PRIO · 00_ · VFX REMOVER',
+    accent: Color(0xFF22D3EE),
+    description:
+        'Runs 1st (00_relife_antilag.lua) — strips VFX, particles, shadows & heavy map textures visually without breaking other scripts.',
+    supportsAutoExecute: true,
+    loader: '',
+  ),
+  _ScriptChoice(
     id: 'nousigi',
     name: 'Nousigi',
     badge: 'AUTOEXECUTE READY',

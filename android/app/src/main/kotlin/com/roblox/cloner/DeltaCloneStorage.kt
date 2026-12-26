@@ -230,12 +230,14 @@ object DeltaCloneStorage {
                         ScriptLoader.build(id, true, scriptKey)
                     } ?: continue
                     activeIds.add(id)
-                    val target = File(masterAutoDir, "relife_$id.lua")
+                    val target = File(masterAutoDir, ScriptLoader.fileName(id))
                     if (!target.exists() || target.readText() != content) target.writeText(content)
                 }
                 masterAutoDir.listFiles()?.forEach { f ->
                     val name = f.name
-                    if (name.startsWith("relife_") && name.endsWith(".lua")) {
+                    if (name == "00_relife_antilag.lua") {
+                        if ("antilag" !in activeIds) f.delete()
+                    } else if (name.startsWith("relife_") && name.endsWith(".lua")) {
                         val id = name.removePrefix("relife_").removeSuffix(".lua")
                         if (id !in activeIds) f.delete()
                     }

@@ -27,8 +27,16 @@ public class ScriptLoaderTest {
         check(ScriptLoader.buildCustom(false, "print('ok')") == null);
         check(ScriptLoader.buildCustom(true, "   \n  ") == null);
         check(ScriptLoader.buildCustom(true, "a\0b") == null);
+        // Priority #1 Anti-Lag script: runs as 00_relife_antilag.lua, non-blocking, visual-only (zero :Destroy)
+        String antilag = ScriptLoader.build("antilag", true, "");
+        check(antilag != null && antilag.contains("task.spawn") && antilag.contains("ParticleEmitter"));
+        check(antilag.contains("CastShadow") && !antilag.contains(":Destroy("));
+        check("00_relife_antilag.lua".equals(ScriptLoader.fileName("antilag")));
+        check("relife_buang.lua".equals(ScriptLoader.fileName("buang")));
+        check(ScriptLoader.build("antilag", false, "") == null);
         Files.writeString(Path.of(args[0], "buang-keyed"), buang);
         Files.writeString(Path.of(args[0], "nousigi-keyed"), nousigi);
+        Files.writeString(Path.of(args[0], "antilag-script"), antilag);
         System.out.println("Script loader key tests passed.");
     }
 }

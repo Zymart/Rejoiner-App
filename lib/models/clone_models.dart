@@ -554,7 +554,7 @@ class CloneScriptConfig {
   static Map<String, bool> read(Map<dynamic, dynamic> data, {bool shared = false}) {
     final raw = data['scripts'];
     if (raw is Map) {
-      return {for (final id in const ['nousigi', 'buang', 'bigfroot', 'hinahub', 'custom'])
+      return {for (final id in const ['antilag', 'nousigi', 'buang', 'bigfroot', 'hinahub', 'custom'])
         if (raw[id] is bool) id: raw[id] as bool};
     }
     // Before v1.0.74 each selection was a single ID and switch.

@@ -1,11 +1,11 @@
-## 🚀 ReLife Update — v1.0.158
+## 🚀 ReLife Update — v1.0.159
 
-### 📡 Private Live Device Preview (Website & ReLife Mobile App — Zero UGPhone Needed)
-- **Watch Your Cloud Phone Live from My Device**:
-  - Open **My Device** on the ReLife Website or **ReLife Mobile App** and tap **Watch Live Preview** on your linked key card to view a real moving live preview of your active Roblox clones — no need to open UGPhone or Seaphone!
-  - Tap any clone card to focus it in sharper, higher-FPS live view, or switch back to see all active clones in a grid.
-- **Strictly Private to Your Dedicated Key**:
-  - Each cloud phone streams ONLY to its own cryptographically signed key room — nobody else (not even other accounts or staff) can view your device.
-- **Zero-Lag Auto-Sleep**:
-  - Streams **0 FPS / 0 CPU** whenever nobody is watching, and automatically pauses when you close the preview so your 6–9 clones stay smooth.
-- **Includes**: In-App Free HWID Reset Picker & Resend Login Code (`v1.0.157`), New Delta UI key-link capture fix (`v1.0.156`), logged-out clone skip fix (`v1.0.155`), Eco Mode `320×180` translucent preview (`v1.0.154`), auto-rejoin, Cloud Phone RAM Booster, Custom Links, and Custom Lua Scripts.
+### ⚡ Priority #1 ReLife Anti-Lag & VFX Remover (`00_relife_antilag.lua`)
+- **Executes First in Delta Autoexecute (`00_` Priority)**:
+  - Enable **ReLife Anti-Lag** in **Setup Rejoiner → Step 3 (Scripts)** alongside Nousigi, Buang, BigFroot, Hina Hub, or your Custom Script.
+  - Saved as `00_relife_antilag.lua` so Delta runs it **first** before other scripts, wrapped in non-blocking `task.spawn` + `pcall` so it **never slows down, delays, or breaks** any other Autoexecute script.
+- **Visual-Only Lag Reduction (Safe for Auto-Farm)**:
+  - Disables all existing and newly spawned combat/skill VFX (`ParticleEmitter`, `Trail`, `Beam`, `Fire`, `Smoke`, `Sparkles`, `Explosion`, `Highlight`, dynamic lights) in real time.
+  - Forces lowest rendering quality (`Level01`), disables `GlobalShadows`, post-processing effects (`Bloom`, `Blur`, `SunRays`, `Atmosphere`, `Clouds`), Terrain water waves & grass decoration.
+  - Strips heavy map textures/decals/shadows and visually hides non-collidable background map props **without destroying map geometry or colliders**, so raycasts, waypoints, and tower/unit placement keep working 100% normally!
+- **Includes**: Private on-demand **My Device** Live Preview (`v1.0.158`), In-App Free HWID Reset Picker & Resend Code (`v1.0.157`), New Delta UI key-link fix (`v1.0.156`), logged-out clone skip fix (`v1.0.155`), and Eco Mode `320×180` translucent preview (`v1.0.154`).

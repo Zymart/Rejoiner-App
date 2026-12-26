@@ -51,8 +51,15 @@ replace_if_changed() {
     return 1
 }
 
+loader_filename() {
+    case "$1" in
+        antilag) printf '%s' '00_relife_antilag.lua' ;;
+        *) printf '%s' "relife_$1.lua" ;;
+    esac
+}
+
 sync_loader() {
-    local dir="$1" old id src ids="$script_id" sources="$loader"
+    local dir="$1" old id src fname ids="$script_id" sources="$loader"
     [ -d "$dir" ] && [ ! -L "$dir" ] || return 0
     # The host sends matching comma-separated lists of IDs and staged paths.
     # Finish all requested writes before retiring anything from the previous setup.
@@ -60,10 +67,11 @@ sync_loader() {
         id=${ids%%,*}
         src=${sources%%,*}
         case "$id" in
-            buang|nousigi|bigfroot|hinahub|custom) ;;
+            antilag|buang|nousigi|bigfroot|hinahub|custom) ;;
             *) echo "script_error:$pkg"; return 0 ;;
         esac
-        if ! replace_if_changed "$src" "$dir/relife_$id.lua"; then
+        fname=$(loader_filename "$id")
+        if ! replace_if_changed "$src" "$dir/$fname"; then
             echo "script_error:$pkg"
             return 0
         fi
@@ -72,9 +80,9 @@ sync_loader() {
     done
     if [ -n "$loader" ]; then echo "script_ok:$pkg"; fi
     # Only remove ReLife's other selections, never the heartbeat or personal scripts.
-    for id in selected_script buang nousigi bigfroot hinahub custom; do
+    for id in selected_script antilag buang nousigi bigfroot hinahub custom; do
         case ",$script_id," in *,"$id",*) continue ;; esac
-        old="$dir/relife_$id.lua"
+        old="$dir/$(loader_filename "$id")"
         if [ -f "$old" ] && [ ! -L "$old" ]; then
             rm -f "$old" || echo "script_error:$pkg"
         fi

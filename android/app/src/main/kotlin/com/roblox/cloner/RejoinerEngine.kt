@@ -76,7 +76,7 @@ object RejoinerEngine {
         )
 
         companion object {
-            private val ids = listOf("nousigi", "buang", "bigfroot", "hinahub", "custom")
+            private val ids = listOf("antilag", "nousigi", "buang", "bigfroot", "hinahub", "custom")
 
             private fun cleanCustom(raw: Any?): String {
                 val s = raw?.toString()?.replace("\r\n", "\n")?.replace("\r", "\n") ?: return ""

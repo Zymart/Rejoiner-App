@@ -306,7 +306,15 @@ for dir in "$v" "$w" "$ww"; do
 done
 sync_clone "$one" "$bk,$nk,$buang,$nousigi" '' buang,nousigi,hinahub,bigfroot >> "$fixture/keylog"
 for id in buang nousigi hinahub bigfroot; do test -s "$v/Autoexecute/relife_$id.lua"; done
+# 00_ Priority Anti-Lag runs alongside other scripts without affecting personal scripts
+al="$fixture/antilag-script"
+sync_clone "$one" "$al,$bk" '' antilag,buang >> "$fixture/keylog"
+cmp "$al" "$v/Autoexecute/00_relife_antilag.lua"
+cmp "$bk" "$v/Autoexecute/$buang_name"
+grep -Fxq personal "$v/Autoexecute/personal.lua"
+grep -Fxq monitor "$v/Autoexecute/relife_heartbeat.lua"
 sync_clone "$one" '' '' >> "$fixture/keylog"
+test ! -e "$v/Autoexecute/00_relife_antilag.lua"
 for id in buang nousigi hinahub bigfroot; do test ! -e "$v/Autoexecute/relife_$id.lua"; done
 echo 'Multi-script selection, partial failure, targeted removal and clearing passed.'
 if grep -Eq 'sample-buang|sample-nousigi|test-delta' "$fixture/keylog"; then exit 1; fi
