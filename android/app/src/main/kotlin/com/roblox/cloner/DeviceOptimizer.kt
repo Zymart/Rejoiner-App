@@ -51,7 +51,7 @@ object DeviceOptimizer {
 
     /**
      * Disables non-essential Play Services / Play Store bloat, forces 0x system animations,
-     * and trims system caches to maximize free RAM for 4-9 Roblox clones. Fully reversible.
+     * while retaining game assets cached on disk for the next launch.
      */
     fun optimizeDeviceForClones(): Map<String, Any?> {
         if (!RobloxInspector.isRootAvailable()) {
@@ -80,7 +80,6 @@ object DeviceOptimizer {
                     "fi; "
             )
         }
-        sb.append("pm trim-caches 128G >/dev/null 2>&1 || true; ")
         sb.append("echo \"RES:\${disabled}:\${already}\"")
 
         val out = RobloxInspector.execRoot(sb.toString(), timeoutSec = 25L)

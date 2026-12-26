@@ -29,6 +29,20 @@ class MainActivity : FlutterActivity() {
     private val ioExec = Executors.newFixedThreadPool(4)
     private val fastExec = Executors.newFixedThreadPool(2)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingOperations = 0
+
+    // A launch or install may still be preparing when Back is pressed. Its
+    // result and any queued Live.open() run on the UI thread before this decrement.
+    private fun launchWork(executor: java.util.concurrent.Executor, work: () -> Unit) {
+        pendingOperations++
+        executor.execute {
+            try {
+                work()
+            } finally {
+                mainHandler.post { pendingOperations-- }
+            }
+        }
+    }
     @Volatile
     private var progressSink: EventChannel.EventSink? = null
     private var pendingUpdate: Pair<java.io.File, MethodChannel.Result>? = null
@@ -39,7 +53,7 @@ class MainActivity : FlutterActivity() {
         super.onCreate(savedInstanceState)
         FullscreenLite.recover(applicationContext)
         // Automatically restore Rejoiner state after self-update or process restart
-        ioExec.execute {
+        launchWork(ioExec) {
             RejoinerEngine.restoreIfPersisted(this)
         }
     }
@@ -77,32 +91,35 @@ class MainActivity : FlutterActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         LiveDashboard.detach(flutterEngine)
+        if (isFinishing && !RejoinerEngine.isRunning()) {
+            LiveRelayStreamer.stop()
+            DeltaCloneStorage.cancelLaunchChecks()
+        }
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        // Old activities must not accumulate two worker pools after each exit.
+        ioExec.shutdown()
+        fastExec.shutdown()
+        progressSink = null
+    }
+
     override fun popSystemNavigator(): Boolean {
-        if (LiveDashboard.enabled() || RejoinerEngine.isRunning()) {
-            // Keep ReLife + Live VirtualDisplay sessions + RejoinerService alive when backing out.
-            // Sessions only end when the app is actually killed / force-stopped.
+        // Flutter calls this only after routes and dialogs handle Back.
+        if (RejoinerEngine.isRunning() || RejoinerService.startPending() || LiveDashboard.hasWork() ||
+            pendingOperations > 0 || pendingUpdate != null) {
             moveTaskToBack(true)
-            return true
+        } else {
+            finish()
         }
-        return super.popSystemNavigator()
+        return true
     }
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (LiveDashboard.dispatchHardwareKey(event)) return true
         return super.dispatchKeyEvent(event)
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        if (LiveDashboard.enabled() || RejoinerEngine.isRunning()) {
-            moveTaskToBack(true)
-            return
-        }
-        @Suppress("DEPRECATION")
-        super.onBackPressed()
     }
 
     private fun handleMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -223,7 +240,7 @@ class MainActivity : FlutterActivity() {
 
             "installSelfUpdate" -> {
                 val url = call.argument<String>("url")
-                ioExec.execute {
+                launchWork(ioExec) {
                     val res = LicenseManager.installSelfUpdate(this, url) { pct, detail ->
                         mainHandler.post {
                             progressSink?.success(
@@ -296,7 +313,7 @@ class MainActivity : FlutterActivity() {
                     DeltaDriveDownloader.setSavedSourceUrl(this, argUrl)
                 }
                 val targetUrl = argUrl.ifBlank { DeltaDriveDownloader.getSavedSourceUrl(this) }
-                ioExec.execute {
+                launchWork(ioExec) {
                     val res = DeltaDriveDownloader.downloadLatestApk(this, targetUrl) { pct, detail ->
                         mainHandler.post {
                             progressSink?.success(
@@ -426,7 +443,7 @@ class MainActivity : FlutterActivity() {
                     )
                     return
                 }
-                ioExec.execute {
+                launchWork(ioExec) {
                     val res = ApkClonerEngine.cloneApk(this, req) { stage, pct, detail ->
                         mainHandler.post {
                             progressSink?.success(
@@ -456,7 +473,7 @@ class MainActivity : FlutterActivity() {
 
             "launchClone" -> {
                 val pkg = call.argument<String>("pkg").orEmpty()
-                ioExec.execute {
+                launchWork(ioExec) {
                     val delta = pkg in RobloxInspector.deltaPackages(this)
                     if (delta && RobloxInspector.isRootAvailable()) {
                         runCatching {
@@ -641,7 +658,7 @@ class MainActivity : FlutterActivity() {
                     result.success(mapOf("ok" to false, "message" to "License verification required."))
                     return
                 }
-                fastExec.execute {
+                launchWork(fastExec) {
                     val resp = runCatching {
                         RejoinerService.startService(applicationContext)
                         mapOf("ok" to true, "running" to true)
@@ -874,7 +891,7 @@ class MainActivity : FlutterActivity() {
                 result.success(mapOf("ok" to false, "message" to "Install permission denied. Allow ReLife to install unknown apps, then retry."))
                 return
             }
-            ioExec.execute {
+            launchWork(ioExec) {
                 val response = ReLifeInstallReceiver.requestInstall(this, apk)
                 mainHandler.post { result.success(response) }
             }

@@ -25,21 +25,24 @@ class RejoinerService : Service() {
         private const val CHANNEL_ID = "relife_rejoiner_fg"
         private const val NOTIF_ID = 7101
 
-        fun startService(ctx: Context) {
-            val intent = Intent(ctx, RejoinerService::class.java).apply { action = ACTION_START }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ctx.startForegroundService(intent)
-            } else {
-                ctx.startService(intent)
-            }
-        }
+        @Volatile private var pendingUntil = 0L
+        fun startPending(): Boolean = android.os.SystemClock.elapsedRealtime() < pendingUntil
+        fun startService(ctx: Context) = requestStart(ctx, ACTION_START)
+        fun restoreService(ctx: Context) = requestStart(ctx, ACTION_RESTORE)
 
-        fun restoreService(ctx: Context) {
-            val intent = Intent(ctx, RejoinerService::class.java).apply { action = ACTION_RESTORE }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ctx.startForegroundService(intent)
-            } else {
-                ctx.startService(intent)
+        private fun requestStart(ctx: Context, request: String) {
+            val intent = Intent(ctx, RejoinerService::class.java).apply { action = request }
+            // Android delivers onStartCommand asynchronously after startForegroundService.
+            pendingUntil = android.os.SystemClock.elapsedRealtime() + 10_000L
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    ctx.startForegroundService(intent)
+                } else {
+                    ctx.startService(intent)
+                }
+            } catch (failure: Exception) {
+                pendingUntil = 0L
+                throw failure
             }
         }
 
@@ -54,6 +57,7 @@ class RejoinerService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        pendingUntil = 0L
         when (intent?.action) {
             ACTION_STOP -> {
                 RejoinerOverlayController.hide()

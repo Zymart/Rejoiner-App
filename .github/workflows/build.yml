@@ -30,6 +30,11 @@ jobs:
           javac -d build/grid-test android/shared/src/main/java/com/robloxcloner/runtime/CloneGrid.java test/CloneGridTest.java
           java -cp build/grid-test CloneGridTest
 
+      - name: Test delayed game starts and grace settings
+        run: |
+          javac -d build/grace-test android/app/src/main/java/com/roblox/cloner/StartupGrace.java test/StartupGraceTest.java
+          java -cp build/grace-test StartupGraceTest
+
       - name: Test fullscreen display sizing, restore and foreground detection
         run: |
           javac -d build/fullscreen-test android/app/src/main/java/com/roblox/cloner/FullscreenProfile.java android/app/src/main/java/com/roblox/cloner/FullscreenGame.java test/FullscreenTest.java

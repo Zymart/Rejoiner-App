@@ -71,6 +71,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
         oldWidget.initialConfig.joinLowPopServers != widget.initialConfig.joinLowPopServers ||
         oldWidget.initialConfig.potatoFFlagsEnabled != widget.initialConfig.potatoFFlagsEnabled ||
         oldWidget.initialConfig.targetFpsCap != widget.initialConfig.targetFpsCap ||
+        oldWidget.initialConfig.startupGraceSec != widget.initialConfig.startupGraceSec ||
         oldWidget.initialConfig.wipeCacheBeforeLaunch != widget.initialConfig.wipeCacheBeforeLaunch ||
         oldWidget.initialConfig.slimCloneApk != widget.initialConfig.slimCloneApk ||
         oldWidget.initialConfig.gameMode != widget.initialConfig.gameMode ||
@@ -311,12 +312,18 @@ class _ConfigureTabState extends State<ConfigureTab> {
             ),
             _sliderTile(
               label: 'Startup Load Grace Period',
-              valueLabel: '${_cfg.startupGraceSec}s',
+              valueLabel: _cfg.startupGraceSec % 60 == 0
+                  ? '${_cfg.startupGraceSec ~/ 60} min'
+                  : '${_cfg.startupGraceSec ~/ 60}m ${_cfg.startupGraceSec % 60}s',
               value: _cfg.startupGraceSec.toDouble(),
               min: 45,
-              max: 360,
-              divisions: 21,
+              max: 900,
+              divisions: 57,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(startupGraceSec: v.round())),
+            ),
+            const Text(
+              'Allows time for the first ping on slow launches. Confirmed crashes and disconnects can still retry sooner.',
+              style: TextStyle(color: CyberColors.textSecondary, fontSize: 12, height: 1.4),
             ),
             _sliderTile(
               label: 'Monitor Check Interval',

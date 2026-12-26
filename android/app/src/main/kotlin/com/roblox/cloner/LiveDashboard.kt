@@ -43,7 +43,7 @@ object LiveDashboard {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var app: Context
-    private var engine: FlutterEngine? = null
+    @Volatile private var engine: FlutterEngine? = null
     private var channel: MethodChannel? = null
     private var lowRam = false
     private val sessions = mutableMapOf<String, Session>()
@@ -58,6 +58,7 @@ object LiveDashboard {
     private var updating = false
     private val notices = mutableMapOf<String, String>()
     private val active = ConcurrentHashMap.newKeySet<String>()
+    private val launchTimes = ConcurrentHashMap<String, Long>()
     private val muted = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var selected = false
     @Volatile private var ecoMode = false
@@ -86,6 +87,12 @@ object LiveDashboard {
 
     fun enabled() = selected && LicenseManager.isLicensedInSession()
     fun hosting(pkg: String) = enabled() && active.contains(pkg)
+    fun attached() = engine != null
+    fun launchTime(pkg: String): Long = launchTimes[pkg] ?: 0L
+
+    // Called from the main thread. Merely having the dashboard enabled is idle.
+    fun hasWork(): Boolean = sessions.isNotEmpty() || pendingRestarts.isNotEmpty() || updating ||
+        notices.values.any { it == "Restarting…" || it == "Relaunching…" }
 
     fun restartActiveSessions(): Set<String> {
         if (!enabled()) return emptySet()
@@ -432,6 +439,7 @@ object LiveDashboard {
             app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE).edit().putBoolean(KEY_LIVE_ENABLED, false).apply()
         }
         active.clear()
+        launchTimes.clear()
         pendingRestarts.clear()
         blocked.clear()
         legacy.clear()
@@ -779,6 +787,7 @@ object LiveDashboard {
             isEco = ecoMode && focusedPkg != pkg
         )
         sessions[pkg] = session
+        launchTimes[pkg] = System.currentTimeMillis()
         active.add(pkg)
         blocked.remove(pkg)
         legacy.remove(pkg)
@@ -866,6 +875,7 @@ object LiveDashboard {
                     when (event.what) {
                         READY -> {
                             main.removeCallbacks(timeout)
+                            if (!ready && shouldLaunch) launchTimes[pkg] = System.currentTimeMillis()
                             ready = true
                             detail = ""
                             publish()
@@ -943,6 +953,12 @@ object LiveDashboard {
                     val mutePrefix = if (muted.contains(pkg)) {
                         "appops set '$safePkg' PLAY_AUDIO ignore >/dev/null 2>&1; "
                     } else ""
+                    // A launch can wait behind display setup or other slots. Start the
+                    // loading window when this session actually asks Android to open.
+                    val dispatched = System.currentTimeMillis()
+                    main.post {
+                        if (sessions[pkg] === this && !released) launchTimes[pkg] = dispatched
+                    }
                     var out = RobloxInspector.execRoot(mutePrefix + setup + cmd, timeoutSec = 15L)
                     // After a ReLife reinstall/update, the old VirtualDisplay was destroyed so Android may print
                     // "Warning: Activity not started..." leaving the new VirtualDisplay solid black.
@@ -1219,6 +1235,7 @@ object LiveDashboard {
         }
 
         fun close(restore: Boolean) {
+            if (sessions[pkg] == null || sessions[pkg] === this) launchTimes.remove(pkg)
             main.removeCallbacks(timeout)
             if (rootMode) {
                 RootDisplayClient.close(pkg, killApp = false)

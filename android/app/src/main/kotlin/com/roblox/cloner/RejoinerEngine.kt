@@ -138,7 +138,7 @@ object RejoinerEngine {
         val webhookEnabled: Boolean = false,
         val webhookUrl: String = "",
         val staggerDelaySec: Int = 15,
-        val startupGraceSec: Int = 180,
+        val startupGraceSec: Int = StartupGrace.DEFAULT_SECONDS,
         val checkIntervalSec: Int = 20
     ) {
         fun toJson(): JSONObject = JSONObject().apply {
@@ -170,7 +170,8 @@ object RejoinerEngine {
             put("webhookEnabled", webhookEnabled)
             put("webhookUrl", webhookUrl)
             put("staggerDelaySec", staggerDelaySec.coerceIn(5, 60))
-            put("startupGraceSec", startupGraceSec.coerceIn(45, 360))
+            put("startupGraceSec", startupGraceSec.coerceIn(45, StartupGrace.MAX_SECONDS))
+            put("startupGraceVersion", 2)
             put("checkIntervalSec", checkIntervalSec.coerceIn(10, 60))
         }
 
@@ -249,7 +250,10 @@ object RejoinerEngine {
                     webhookEnabled = obj.optBoolean("webhookEnabled", false),
                     webhookUrl = obj.optString("webhookUrl", "").trim(),
                     staggerDelaySec = obj.optInt("staggerDelaySec", 15).coerceIn(5, 60),
-                    startupGraceSec = obj.optInt("startupGraceSec", 180).coerceIn(45, 360),
+                    startupGraceSec = StartupGrace.fromSaved(
+                        obj.optInt("startupGraceSec", StartupGrace.DEFAULT_SECONDS),
+                        obj.optInt("startupGraceVersion", 1) >= 2
+                    ),
                     checkIntervalSec = obj.optInt("checkIntervalSec", 20).coerceIn(10, 60)
                 )
             }
@@ -268,6 +272,7 @@ object RejoinerEngine {
         @Volatile var freezeStrikes: Int = 0,
         @Volatile var hiddenWindowStrikes: Int = 0,
         @Volatile var lastPid: Int = 0,
+        @Volatile var missingProcessChecks: Int = 0,
         @Volatile var logoutAlertSent: Boolean = false,
         @Volatile var pendingCrashSummary: String = "",
         @Volatile var pingMs: Int = 0,
@@ -279,7 +284,21 @@ object RejoinerEngine {
         @Volatile var lastRelaunchAtMs: Long = 0L,
         @Volatile var lastLogCleanMs: Long = 0L,
         @Volatile var lastUsedLowPopJobId: String = ""
-    )
+    ) {
+        fun startLoading(atMs: Long) {
+            lastLaunchMs = atMs
+            lastPid = 0
+            lastCpuTicks = -1L
+            missingProcessChecks = 0
+            freezeStrikes = 0
+            hiddenWindowStrikes = 0
+            disconnectStrikes = 0
+            blackScreenStrikes = 0
+            noGameStrikes = 0
+            sawHeartbeatForLaunch = false
+            pingMs = 0
+        }
+    }
 
     private const val LOW_POP_CACHE_TTL_MS = 15_000L
     private const val LOG_CLEAN_INTERVAL_MS = 15L * 60_000L
@@ -397,7 +416,7 @@ object RejoinerEngine {
             webhookEnabled = (map["webhookEnabled"] as? Boolean) ?: cur.webhookEnabled,
             webhookUrl = map["webhookUrl"]?.toString()?.trim() ?: cur.webhookUrl,
             staggerDelaySec = ((map["staggerDelaySec"] as? Number)?.toInt() ?: cur.staggerDelaySec).coerceIn(5, 60),
-            startupGraceSec = ((map["startupGraceSec"] as? Number)?.toInt() ?: cur.startupGraceSec).coerceIn(45, 360),
+            startupGraceSec = ((map["startupGraceSec"] as? Number)?.toInt() ?: cur.startupGraceSec).coerceIn(45, StartupGrace.MAX_SECONDS),
             checkIntervalSec = ((map["checkIntervalSec"] as? Number)?.toInt() ?: cur.checkIntervalSec).coerceIn(10, 60)
         )
         val serialized = cfg.toJson().toString()
@@ -752,6 +771,15 @@ object RejoinerEngine {
         val clones = RobloxInspector.listInstalledClones(ctx)
         val deltaClones = clones.filter { it["isDelta"] == true }
         val deltaPkgs = deltaClones.map { it["pkg"].toString() }.toSet()
+        for (clone in clones) {
+            val pkg = clone["pkg"].toString()
+            val usesDelta = pkg in deltaPkgs
+            val st = slotStates.compute(pkg) { _, old ->
+                old?.takeIf { it.usesDelta == usesDelta } ?: SlotRuntime(usesDelta = usesDelta)
+            }!!
+            val started = LiveDashboard.launchTime(pkg)
+            if (started > st.lastLaunchMs) st.startLoading(started)
+        }
         val newCrashes = if (deltaPkgs.isEmpty()) emptyList() else
             runCatching { DeltaCrashWatcher.pollNewCrashes() }.getOrDefault(emptyList())
         for (crash in newCrashes) {
@@ -838,9 +866,7 @@ object RejoinerEngine {
             val cpuTicks = pStat?.third ?: -1L
             val hosted = LiveDashboard.hosting(pkg)
             val usesDelta = pkg in deltaPkgs
-            val st = slotStates.compute(pkg) { _, old ->
-                old?.takeIf { it.usesDelta == usesDelta } ?: SlotRuntime(usesDelta = usesDelta)
-            }!!
+            val st = slotStates[pkg] ?: return@forEachIndexed
             if (LiveDashboard.waiting(pkg)) {
                 st.state = "WAITING"
                 st.detail = "Live setup"
@@ -850,7 +876,7 @@ object RejoinerEngine {
                 st.lastLaunchMs = 0L
                 return@forEachIndexed
             }
-            val elapsedSinceLaunchSec = if (st.lastLaunchMs > 0L) (now - st.lastLaunchMs) / 1000L else Long.MAX_VALUE
+            val elapsedSinceLaunchSec = StartupGrace.elapsedSeconds(st.lastLaunchMs, now)
             val inGrace = elapsedSinceLaunchSec < cfg.startupGraceSec
             // If root confirms the clone's Linux process is dead (pid=0, ram=0) after startup/previous live PID,
             // NEVER let an empty black Live VirtualDisplay session mask the crash as "RUNNING"!
@@ -949,6 +975,7 @@ object RejoinerEngine {
             }
 
             if (isRunning) {
+                st.missingProcessChecks = 0
                 if (pid > 0 && pid != st.lastPid) {
                     st.lastPid = pid
                     st.lastCpuTicks = cpuTicks
@@ -994,7 +1021,7 @@ object RejoinerEngine {
                 }
 
                 // 3) Delta Executor key prompt helper (works in BOTH Floating Mode AND Live Dashboard Mode!)
-                // Respects full 3-min startupGraceSec (!inGrace); catches missing, unreadable, AND expired keys.
+                // Skip prompts throughout the configured loading window.
                 val shouldProbeKey = usesDelta && ((pkg in missingKeys) || !st.sawHeartbeatForLaunch)
                 if (root && !inGrace && (hosted || windowIsVisible) && shouldProbeKey) {
                     val triggered = DeltaKeyHelper.triggerReceiveKeyAndNotify(
@@ -1019,9 +1046,9 @@ object RejoinerEngine {
                 val nowSec = now / 1000L
                 val launchSec = if (st.lastLaunchMs > 0L) st.lastLaunchMs / 1000L else 0L
                 val hb = if (usesDelta) batchHeartbeats[pkg] else null
-                // Accept recent heartbeats written even before a service restart (3 min tolerance when launchSec == 0)
+                // A previous session's ping must not mark a new game ready.
                 val hbIsRelevant = hb != null && hb.placeId > 0L && (
-                    if (launchSec > 0L) hb.tsSec >= launchSec - 15L
+                    if (launchSec > 0L) hb.tsSec >= launchSec
                     else (nowSec - hb.tsSec) <= 300L
                 )
 
@@ -1040,7 +1067,7 @@ object RejoinerEngine {
                 val activeDisconnectLabel: String? = hbDisconnectLabel ?: logDisconnectLabel
 
                 // Explicit disconnect / Error 273 ("Same account launched"): allow after 20s post-launch
-                // (never wait 3 full minutes of startupGraceSec!) with 2 consecutive checks (~20-40s).
+                // Require two consecutive checks. A missing ping alone is not a disconnect.
                 if (activeDisconnectLabel != null && elapsedSinceLaunchSec >= 20L) {
                     st.disconnectStrikes++
                     st.state = "DISCONNECTED"
@@ -1160,7 +1187,8 @@ object RejoinerEngine {
                     return@forEachIndexed
                 }
 
-                st.state = if (inGrace) "STARTING" else "RUNNING"
+                val loading = inGrace && !(st.sawHeartbeatForLaunch && st.pingMs > 0)
+                st.state = if (loading) "STARTING" else "RUNNING"
                 st.detail = if (pkg in storage.keyConflicts) {
                     "Different Delta keys • use Put Delta Key"
                 } else if (pkg in storage.keyErrors) {
@@ -1169,14 +1197,19 @@ object RejoinerEngine {
                     "AutoExecute write failed • retrying"
                 } else if (pkg in missingKeys) {
                     "Delta key needed • use Put Delta Key"
-                } else if (inGrace) {
+                } else if (loading) {
                     "Loading (${cfg.startupGraceSec - elapsedSinceLaunchSec}s grace)"
                 } else {
                     val pingPart = if (st.pingMs > 0) "${st.pingMs}ms • " else hbStatusTag
                     if (ramMb > 0) "${pingPart}${ramMb}MB RAM" else "${pingPart}Active"
                 }
             } else {
-                val hadLivePidBefore = st.lastPid > 0
+                st.missingProcessChecks++
+                if (StartupGrace.waitForProcess(inGrace, st.lastPid > 0, st.missingProcessChecks, elapsedSinceLaunchSec)) {
+                    st.state = "STARTING"
+                    st.detail = "Starting (${cfg.startupGraceSec - elapsedSinceLaunchSec}s grace)"
+                    return@forEachIndexed
+                }
                 st.lastPid = 0
                 st.lastCpuTicks = -1L
                 st.freezeStrikes = 0
@@ -1187,14 +1220,6 @@ object RejoinerEngine {
                 st.noGameForceStopNext = false
                 st.pingMs = 0
                 st.sawHeartbeatForLaunch = false
-
-                // If the clone already had a live PID and then crashed/vanished, relaunch right away
-                // instead of sitting on a black screen for the rest of the 3-minute grace window!
-                if (inGrace && !(hadLivePidBefore && elapsedSinceLaunchSec >= 15L)) {
-                    st.state = "STARTING"
-                    st.detail = "Starting (${cfg.startupGraceSec - elapsedSinceLaunchSec}s grace)"
-                    return@forEachIndexed
-                }
 
                 // Never auto-launch a clone that has NO verified session, NO cookie candidate,
                 // and NO username/UID on disk (e.g., user opened it to try logging in and cancelled).
@@ -1396,7 +1421,7 @@ object RejoinerEngine {
             false
         }
         val launchDoneAt = System.currentTimeMillis()
-        st.lastLaunchMs = launchDoneAt
+        if (ok) st.startLoading(launchDoneAt) else st.lastLaunchMs = 0L
         lastGlobalLaunchMs = launchDoneAt
         if (ok) {
             if (st.usesDelta) DeltaCloneStorage.checkAfterLaunch(ctx)

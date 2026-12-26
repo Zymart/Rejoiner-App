@@ -64,6 +64,11 @@ object LiveRelayStreamer {
 
     @Synchronized
     fun configure(ctx: Context, url: String, token: String, label: String) {
+        // A verification request can finish after an idle dashboard has exited.
+        if (!LiveDashboard.attached() && !RejoinerEngine.isRunning()) {
+            stop()
+            return
+        }
         val cleanUrl = url.trim().trimEnd('/')
         val cleanToken = token.trim()
         if (!cleanUrl.startsWith("wss://") || cleanToken.isBlank()) {

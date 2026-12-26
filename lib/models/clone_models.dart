@@ -642,7 +642,7 @@ class RejoinerConfig {
     this.webhookEnabled = false,
     this.webhookUrl = '',
     this.staggerDelaySec = 15,
-    this.startupGraceSec = 180,
+    this.startupGraceSec = 360,
     this.checkIntervalSec = 20,
   });
 
@@ -781,7 +781,7 @@ class RejoinerConfig {
       webhookEnabled: m['webhookEnabled'] == true,
       webhookUrl: m['webhookUrl']?.toString() ?? '',
       staggerDelaySec: ((m['staggerDelaySec'] as num?)?.toInt() ?? 15).clamp(5, 60),
-      startupGraceSec: ((m['startupGraceSec'] as num?)?.toInt() ?? 180).clamp(45, 360),
+      startupGraceSec: ((m['startupGraceSec'] as num?)?.toInt() ?? 360).clamp(45, 900),
       checkIntervalSec: ((m['checkIntervalSec'] as num?)?.toInt() ?? 20).clamp(10, 60),
     );
   }

@@ -355,6 +355,11 @@ void main() {
     expect(cfg.autoStartOnBoot, false);
     expect(cfg.staggerDelaySec, 60);
     expect(cfg.startupGraceSec, 45);
+    expect(const RejoinerConfig().startupGraceSec, 360);
+    expect(RejoinerConfig.fromMap({}).startupGraceSec, 360);
+    expect(RejoinerConfig.fromMap({'startupGraceSec': 960}).startupGraceSec, 900);
+    final extended = cfg.copyWith(startupGraceSec: 735);
+    expect(RejoinerConfig.fromMap(extended.toMap()).startupGraceSec, 735);
     expect(cfg.checkIntervalSec, 30);
     expect(cfg.webhookEnabled, true);
     expect(cfg.joinLowPopServers, true);
