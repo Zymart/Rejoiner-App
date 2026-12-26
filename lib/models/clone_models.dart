@@ -52,6 +52,17 @@ String targetPackageForSlot(String sourcePkg, int slotNumber, {bool headless = f
   return '$sourcePkg.clone$slotNumber';
 }
 
+List<int> availableRobloxSlots(List<InstalledClone> installed, int limit) {
+  final occupiedPackages = installed.map((c) => c.pkg).toSet();
+  final occupiedNumbers = installed.map((c) => c.slotNumber).toSet();
+  final remaining = (limit - installed.length).clamp(0, kRobloxSlotPresets.length);
+  return kRobloxSlotPresets
+      .where((s) => s.slotNumber <= limit && !occupiedPackages.contains(s.fullPkg) && !occupiedNumbers.contains(s.slotNumber))
+      .map((s) => s.slotNumber)
+      .take(remaining)
+      .toList();
+}
+
 class SystemReadiness {
   final bool root;
   final bool overlay;
@@ -146,7 +157,7 @@ class SourceApkInfo {
     return SourceApkInfo(
       sourceType: 'file',
       sourceValue: path,
-      pkg: m['pkg']?.toString() ?? 'com.roblox.client',
+      pkg: m['pkg']?.toString() ?? '',
       label: m['label']?.toString() ?? m['name']?.toString() ?? 'Roblox APK',
       versionName: m['versionName']?.toString() ?? '',
       versionCode: (m['versionCode'] as num?)?.toInt() ?? 0,
@@ -229,6 +240,8 @@ class CloneBuildRequest {
   final int slotNumber;
   final bool floatingEnabled;
   final bool spoofIdentity;
+  final bool deltaSource;
+  final bool updateExisting;
   final bool keepAwake;
   final int badgeColorArgb;
   final double hueShiftDeg;
@@ -248,7 +261,9 @@ class CloneBuildRequest {
     required this.cloneLabel,
     required this.slotNumber,
     this.floatingEnabled = false,
-    this.spoofIdentity = true,
+    this.spoofIdentity = false,
+    this.deltaSource = false,
+    this.updateExisting = false,
     this.keepAwake = true,
     this.badgeColorArgb = 0xFF00F0FF,
     this.hueShiftDeg = 0.0,
@@ -270,6 +285,8 @@ class CloneBuildRequest {
         'slotNumber': slotNumber,
         'floatingEnabled': floatingEnabled,
         'spoofIdentity': spoofIdentity,
+        'deltaSource': deltaSource,
+        'updateExisting': updateExisting,
         'keepAwake': keepAwake,
         'badgeColorArgb': badgeColorArgb,
         'hueShiftDeg': hueShiftDeg,

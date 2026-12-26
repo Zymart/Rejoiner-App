@@ -9,6 +9,49 @@ import 'package:delta_cloner/widgets/setup_rejoiner_sheet.dart';
 import 'package:delta_cloner/theme/cyber_theme.dart';
 
 void main() {
+  test('Normal and Delta occupy the same licensed pool and never reuse a slot', () {
+    final existing = [
+      InstalledClone.fromMap({'pkg': 'com.roblox.clienv', 'slotNumber': 1, 'isDelta': true}),
+      InstalledClone.fromMap({'pkg': 'com.roblox.clienx', 'slotNumber': 3}),
+    ];
+    expect(availableRobloxSlots(existing, 2), isEmpty);
+    expect(availableRobloxSlots(existing, 3), [2]);
+    expect(availableRobloxSlots(existing, 4), [2, 4]);
+  });
+
+  testWidgets('Normal Roblox setup saves after game selection without scripts', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(375, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    SetupResult? saved;
+    await tester.pumpWidget(MaterialApp(
+      theme: buildCyberTheme(),
+      home: Scaffold(body: Builder(builder: (context) => TextButton(
+        onPressed: () async {
+          saved = await showModalBottomSheet<SetupResult>(
+            context: context,
+            isScrollControlled: true,
+            builder: (_) => SetupRejoinerSheet(
+              initialConfig: const RejoinerConfig(targetPlaceId: '12345'),
+              clones: [InstalledClone.fromMap({'pkg': 'com.roblox.clienv', 'slotNumber': 1})],
+            ),
+          );
+        },
+        child: const Text('Open'),
+      ))),
+    ));
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    expect(find.text('STEP 1/2'), findsOneWidget);
+    await tester.tap(find.text('NEXT'));
+    await tester.pumpAndSettle();
+    expect(find.text('STEP 2/2'), findsOneWidget);
+    await tester.tap(find.text('SAVE SETUP'));
+    await tester.pumpAndSettle();
+    expect(saved?.config.targetPlaceId, '12345');
+    expect(saved?.keyEdits, isEmpty);
+    expect(saved?.config.perCloneScripts, isEmpty);
+  });
+
   testWidgets('Step 3 accepts keys directly without separate dialogs or a file picker', (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 850));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -110,8 +153,8 @@ void main() {
                 perCloneScripts: {'com.roblox.clienv': CloneScriptConfig()},
               ),
               clones: [
-                InstalledClone.fromMap({'pkg': 'com.roblox.clienv', 'slotNumber': 1}),
-                InstalledClone.fromMap({'pkg': 'com.roblox.clienw', 'slotNumber': 2}),
+                InstalledClone.fromMap({'pkg': 'com.roblox.clienv', 'slotNumber': 1, 'isDelta': true}),
+                InstalledClone.fromMap({'pkg': 'com.roblox.clienw', 'slotNumber': 2, 'isDelta': true}),
               ],
             ),
           );
@@ -184,8 +227,8 @@ void main() {
             builder: (_) => SetupRejoinerSheet(
               initialConfig: saved ?? const RejoinerConfig(),
               clones: [
-                InstalledClone.fromMap({'pkg': 'com.roblox.clienv', 'slotNumber': 1}),
-                InstalledClone.fromMap({'pkg': 'com.roblox.clienw', 'slotNumber': 2}),
+                InstalledClone.fromMap({'pkg': 'com.roblox.clienv', 'slotNumber': 1, 'isDelta': true}),
+                InstalledClone.fromMap({'pkg': 'com.roblox.clienw', 'slotNumber': 2, 'isDelta': true}),
               ],
             ),
           );
@@ -357,8 +400,8 @@ void main() {
             builder: (_) => SetupRejoinerSheet(
               initialConfig: saved ?? const RejoinerConfig(),
               clones: [
-                InstalledClone.fromMap({'pkg': 'com.roblox.clienv', 'slotNumber': 1}),
-                InstalledClone.fromMap({'pkg': 'com.roblox.clienw', 'slotNumber': 2}),
+                InstalledClone.fromMap({'pkg': 'com.roblox.clienv', 'slotNumber': 1, 'isDelta': true}),
+                InstalledClone.fromMap({'pkg': 'com.roblox.clienw', 'slotNumber': 2, 'isDelta': true}),
               ],
             ),
           );

@@ -27,8 +27,10 @@ object DeltaUpdateDetector {
 
     fun checkForUpdates(ctx: Context, checkRemote: Boolean = true): Map<String, Any?> {
         val pm = ctx.packageManager
-        val clones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx)
-        val installedBasePkg = runCatching { pm.getPackageInfo("com.roblox.client", 0) }.getOrNull()
+        val clones = RobloxInspector.listInstalledClones(ctx).filter { it["isDelta"] == true && it["isClonedByUs"] == true }
+        val installedBasePkg = if (RobloxInspector.hasDeltaBase(ctx)) {
+            runCatching { pm.getPackageInfo("com.roblox.client", 0) }.getOrNull()
+        } else null
         val baseVer = installedBasePkg?.versionName.orEmpty()
 
         val cloneVersions = clones.mapNotNull { it["versionName"]?.toString()?.takeIf { v -> v.isNotBlank() } }
@@ -37,7 +39,7 @@ object DeltaUpdateDetector {
         val currentInstalledVer = lowestCloneVer.ifBlank { baseVer }
 
         // Check local downloaded Delta APKs in storage + app external files
-        val localApks = RobloxInspector.scanApkFilesOnStorage().toMutableList()
+        val localApks = RobloxInspector.scanApkFilesOnStorage(ctx).toMutableList()
         val appDlDir = File(ctx.filesDir, "delta_downloads")
         if (appDlDir.exists()) {
             appDlDir.listFiles()?.filter { it.isFile && it.name.lowercase().endsWith(".apk") }?.forEach { f ->
@@ -46,7 +48,7 @@ object DeltaUpdateDetector {
                         "name" to f.name,
                         "path" to f.absolutePath,
                         "sizeMb" to (f.length() / (1024.0 * 1024.0)),
-                        "isDelta" to true
+                        "isDelta" to runCatching { RobloxEdition.hasDeltaMarker(f) }.getOrDefault(false)
                     )
                 )
             }
@@ -57,11 +59,13 @@ object DeltaUpdateDetector {
         var bestLocalVer = ""
 
         for (apkMap in localApks) {
+            if (apkMap["isDelta"] != true) continue
             val path = apkMap["path"]?.toString() ?: continue
             val name = apkMap["name"]?.toString() ?: File(path).name
             val f = File(path)
             if (!f.exists() || f.length() < 10L * 1024L * 1024L) continue
             val pi = runCatching { pm.getPackageArchiveInfo(path, 0) }.getOrNull()
+            if (pi?.packageName != "com.roblox.client") continue
             val vName = pi?.versionName?.takeIf { it.isNotBlank() }
                 ?: Regex("""(\d+\.\d+\.\d+)""").find(name)?.groupValues?.get(1)
                 ?: ""

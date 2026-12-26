@@ -44,6 +44,7 @@ Widget _app({
   ValueNotifier<LiveState>? updates,
   ValueChanged<bool>? change,
   ValueChanged<List<String>>? upgrade,
+  ValueChanged<List<String>>? stopAll,
   ValueChanged<String>? launch,
   LiveTouch? touch,
   LiveResize? resize,
@@ -66,6 +67,7 @@ Widget _app({
         busy: false,
         onModeChanged: change,
         onUpgrade: upgrade,
+        onStopAllLive: stopAll,
         onLaunchLive: launch,
         onLiveTouch: touch,
         onResizeLive: resize,
@@ -303,6 +305,53 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(requests, [_landscape, _portrait]);
+  });
+
+  testWidgets('Landscape quality cycles through LITE, FAST, SD and HD', (tester) async {
+    await _phone(tester);
+    LiveState game(int width, int height) => LiveState(enabled: true, feeds: {
+      _one: LiveFeed(textureId: 7, ready: true, width: width, height: height, textureTurns: 3),
+    });
+    final mode = ValueNotifier(game(512, 288));
+    addTearDown(mode.dispose);
+    final sizes = <(String, int, int, int)>[];
+    await tester.pumpWidget(_app(
+      updates: mode,
+      resize: (pkg, w, h, dpi) => sizes.add((pkg, w, h, dpi)),
+    ));
+    await tester.tap(find.text('Roblox 1'));
+    await tester.binding.setSurfaceSize(const Size(820, 390));
+    await tester.pumpAndSettle();
+    for (final (label, width, height, dpi) in [
+      ('LITE', 640, 360, 120),
+      ('FAST', 960, 540, 180),
+      ('SD', 1280, 720, 220),
+      ('HD', 512, 288, 96),
+    ]) {
+      await tester.tap(find.text(label));
+      expect(sizes.last, (_one, width, height, dpi));
+      mode.value = game(width, height);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('LITE'), findsOneWidget);
+  });
+
+  testWidgets('Stop All cancels queued restarts before a texture exists', (tester) async {
+    await _phone(tester);
+    final stopped = <List<String>>[];
+    await tester.pumpWidget(_app(
+      live: LiveState(enabled: true, feeds: {
+        _one: LiveFeed.fromMap({'restarting': true, 'message': 'Restarting…'}),
+      }),
+      stopAll: stopped.add,
+      launch: (_) => fail('A queued restart must not start twice'),
+    ));
+    await tester.tap(find.text('Roblox 1'));
+    await tester.tap(find.byTooltip('Live instance controls'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Stop All'));
+    await tester.pumpAndSettle();
+    expect(stopped, [[_one]]);
   });
 
   testWidgets('The display lock button can resume following Roblox', (tester) async {

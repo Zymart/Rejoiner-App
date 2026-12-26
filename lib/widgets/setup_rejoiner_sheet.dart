@@ -151,6 +151,8 @@ class SetupRejoinerSheet extends StatefulWidget {
 
 class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
   int _step = 0; // 0 = mode, 1 = games, 2 = script
+  Iterable<InstalledClone> get _deltaClones => widget.clones.where((c) => c.isDelta);
+  int get _lastStep => widget.clones.isEmpty || _deltaClones.isNotEmpty ? 2 : 1;
   late String _gameMode;
 
   // Shared mode state
@@ -269,6 +271,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
       _cloneVipCtrls[c.pkg] = TextEditingController(text: existing?.privateServerUrl ?? '');
       _cloneGameNames[c.pkg] = existing?.gameName ?? cfg.targetGameName;
 
+      if (!c.isDelta) continue;
       final existingScript = cfg.perCloneScripts[c.pkg];
       _cloneScripts[c.pkg] = Map.of(existingScript?.scripts ?? _scripts);
       _cloneCustomCtrls[c.pkg] = TextEditingController(
@@ -402,7 +405,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
             ? (_gameMode == 'same'
                 ? '> Select a built-in game, enter a Place ID, or paste a custom / VIP link.'
                 : '> Assign a game, Place ID, or custom / VIP link for each of your ${widget.clones.length} clone(s).')
-            : 'Select one or more scripts. Tap again to remove one. Save to sync existing Autoexecute folders.');
+            : 'Scripts apply only to Delta Roblox. Tap a selection again to remove it.');
 
     return Container(
       constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.90),
@@ -436,7 +439,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                   ),
                 ),
               ),
-              CyberTag(text: 'STEP ${_step + 1}/3', color: CyberColors.emerald),
+              CyberTag(text: 'STEP ${_step + 1}/${_lastStep + 1}', color: CyberColors.emerald),
               const SizedBox(width: 6),
               IconButton(
                 visualDensity: VisualDensity.compact,
@@ -511,7 +514,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                 flex: 2,
                 child: ElevatedButton.icon(
                   onPressed: () {
-                    if (_step < 2) {
+                    if (_step < _lastStep) {
                       setState(() => _step++);
                     } else {
                       _finish();
@@ -523,9 +526,9 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
-                  icon: Icon(_step < 2 ? Icons.arrow_forward_rounded : Icons.save_rounded, size: 20),
+                  icon: Icon(_step < _lastStep ? Icons.arrow_forward_rounded : Icons.save_rounded, size: 20),
                   label: Text(
-                    _step < 2 ? 'NEXT' : 'SAVE SETUP',
+                    _step < _lastStep ? 'NEXT' : 'SAVE SETUP',
                     style: const TextStyle(fontWeight: FontWeight.w900, letterSpacing: 0.7),
                   ),
                 ),
@@ -926,7 +929,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
               onSelected: (_) => setState(() {
                 // Start with the current shared selection, not stale overrides from an earlier save.
                 if (mode == 'different' && !_hasIndividualChoices) {
-                  for (final clone in widget.clones) {
+                  for (final clone in _deltaClones) {
                     _cloneScripts[clone.pkg] = Map.of(_scripts);
                     _cloneCustomCtrls[clone.pkg]?.text = _customScriptCtrl.text;
                   }
@@ -1048,7 +1051,7 @@ class _SetupRejoinerSheetState extends State<SetupRejoinerSheet> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        ...widget.clones.map((c) {
+        ..._deltaClones.map((c) {
           final scripts = _cloneScripts[c.pkg]!;
           final selected = kScriptChoices.where((s) => scripts.containsKey(s.id));
           final accent = selected.firstOrNull?.accent ?? CyberColors.textSecondary;

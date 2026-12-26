@@ -30,6 +30,11 @@ jobs:
           javac -d build/grid-test android/shared/src/main/java/com/robloxcloner/runtime/CloneGrid.java test/CloneGridTest.java
           java -cp build/grid-test CloneGridTest
 
+      - name: Test Roblox editions and protect existing clone slots
+        run: |
+          javac -d build/edition-test android/app/src/main/java/com/roblox/cloner/RobloxEdition.java test/RobloxEditionTest.java
+          java -cp build/edition-test RobloxEditionTest
+
       - name: Test ReLife APK links and update checks
         run: |
           javac -d build/update-test android/app/src/main/java/com/roblox/cloner/ReLifeUpdate.java test/ReLifeUpdateTest.java

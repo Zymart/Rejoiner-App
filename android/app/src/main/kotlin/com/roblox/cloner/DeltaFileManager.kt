@@ -136,8 +136,8 @@ object DeltaFileManager {
             ?: emptyList()
         val masterWorkspaceCount = mWorkspace.listFiles()?.size ?: 0
 
-        val rawClones = RobloxInspector.listInstalledClones(ctx).toMutableList()
-        if (rawClones.none { it["pkg"] == "com.roblox.client" }) {
+        val rawClones = RobloxInspector.listInstalledClones(ctx).filter { it["isDelta"] == true }.toMutableList()
+        if (rawClones.none { it["pkg"] == "com.roblox.client" } && RobloxInspector.hasDeltaBase(ctx)) {
             runCatching {
                 ctx.packageManager.getApplicationInfo("com.roblox.client", 0)
                 rawClones.add(
@@ -967,7 +967,6 @@ object DeltaFileManager {
         val sRoot = resolveStorageRoot()
         val roots = mutableListOf<String>()
         if (pkg == "ALL" || pkg.isBlank()) {
-            roots.add("$sRoot/Android/data")
             roots.add("$sRoot/Delta")
             roots.add("$sRoot/delta")
         } else if (Regex("""^[A-Za-z0-9_.]+$""").matches(pkg)) {
@@ -1046,6 +1045,10 @@ object DeltaFileManager {
         }
         watchStopInternal(logStop = false)
         val target = pkg.trim().ifBlank { "ALL" }
+        if (target != "ALL" && target !in RobloxInspector.deltaPackages(ctx) &&
+            !(target == "com.roblox.client" && RobloxInspector.hasDeltaBase(ctx))) {
+            return mapOf("ok" to false, "error" to "Only Delta folders are supported.")
+        }
         val roots = buildWatchRoots(target)
         val snap = scanSnapshotForRoots(roots, target)
         watchSnapshot.clear()
@@ -1172,6 +1175,10 @@ object DeltaFileManager {
     fun watchPoll(ctx: Context): Map<String, Any?> = watchGetState()
 
     fun inspectCloneKeys(ctx: Context, pkg: String): Map<String, Any?> {
+        if (pkg.trim() !in listOf("", "ALL") && pkg.trim() !in RobloxInspector.deltaPackages(ctx) &&
+            !(pkg.trim() == "com.roblox.client" && RobloxInspector.hasDeltaBase(ctx))) {
+            return mapOf("ok" to false, "error" to "Only Delta folders are supported.")
+        }
         if (!RobloxInspector.isRootAvailable()) {
             return mapOf("ok" to false, "error" to "Root (su) required.")
         }

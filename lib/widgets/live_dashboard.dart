@@ -14,6 +14,30 @@ typedef LiveSendKey = void Function(String pkg, int keyCode);
 typedef LiveMute = void Function(String pkg, bool muted);
 typedef LiveMuteAll = void Function(List<String> packages, bool muted);
 
+enum _LiveQuality {
+  lite('LITE', 512, 288, 96, CyberColors.amber),
+  fast('FAST', 640, 360, 120, CyberColors.magenta),
+  sd('SD', 960, 540, 180, CyberColors.emerald),
+  hd('HD', 1280, 720, 220, CyberColors.cyan);
+
+  const _LiveQuality(this.label, this.width, this.height, this.dpi, this.color);
+
+  final String label;
+  final int width;
+  final int height;
+  final int dpi;
+  final Color color;
+
+  static _LiveQuality fromWidth(int width) {
+    if (width >= 1100) return hd;
+    if (width >= 800) return sd;
+    if (width >= 600) return fast;
+    return lite;
+  }
+
+  _LiveQuality get next => values[(index + 1) % values.length];
+}
+
 class DashboardModeControl extends StatelessWidget {
   const DashboardModeControl({
     super.key,
@@ -100,9 +124,17 @@ class DashboardModeControl extends StatelessWidget {
 
   Future<void> _openInstanceSettings(BuildContext context) async {
     final runningPkgs = clones
-        .where((c) => c.isRunning || mode.feeds[c.pkg]?.ready == true)
+        .where((c) => mode.feeds[c.pkg]?.restarting != true && (c.isRunning || mode.feeds[c.pkg]?.ready == true))
         .map((c) => c.pkg)
         .toList();
+    // Queued restarts have no texture or process yet, but Stop All must
+    // still cancel them before the delayed launch callback runs.
+    final stoppablePkgs = {
+      ...runningPkgs,
+      for (final entry in mode.feeds.entries)
+        if (entry.value.restarting || entry.value.textureId >= 0) entry.key,
+    }.toList();
+    final restarting = mode.feeds.values.any((feed) => feed.restarting);
     final allPkgs = clones.map((c) => c.pkg).toList();
     await showModalBottomSheet<void>(
       context: context,
@@ -143,7 +175,7 @@ class DashboardModeControl extends StatelessWidget {
                     children: [
                       Expanded(
                         child: ElevatedButton.icon(
-                          onPressed: onRestartAll == null
+                          onPressed: onRestartAll == null || restarting
                               ? null
                               : () {
                                   Navigator.pop(sheet);
@@ -162,11 +194,11 @@ class DashboardModeControl extends StatelessWidget {
                       const SizedBox(width: 8),
                       Expanded(
                         child: OutlinedButton.icon(
-                          onPressed: onStopAll == null || runningPkgs.isEmpty
+                          onPressed: onStopAll == null || stoppablePkgs.isEmpty
                               ? null
                               : () {
                                   Navigator.pop(sheet);
-                                  onStopAll!(runningPkgs);
+                                  onStopAll!(stoppablePkgs);
                                 },
                           style: OutlinedButton.styleFrom(
                             side: BorderSide(color: CyberColors.crimson.withValues(alpha: 0.7)),
@@ -180,7 +212,7 @@ class DashboardModeControl extends StatelessWidget {
                       ),
                     ],
                   ),
-                  if (runningPkgs.isNotEmpty && runningPkgs.length < allPkgs.length && onRestartAll != null) ...[
+                  if (!restarting && runningPkgs.isNotEmpty && runningPkgs.length < allPkgs.length && onRestartAll != null) ...[
                     const SizedBox(height: 8),
                     OutlinedButton.icon(
                       onPressed: () {
@@ -314,7 +346,7 @@ class DashboardModeControl extends StatelessWidget {
                                 size: 19,
                               ),
                             ),
-                          if (onRestart != null)
+                          if (onRestart != null && mode.feeds[c.pkg]?.restarting != true)
                             IconButton(
                               tooltip: 'Restart ${_name(c)}',
                               visualDensity: VisualDensity.compact,
@@ -457,7 +489,7 @@ class DashboardModeControl extends StatelessWidget {
                       ),
                     ),
                   ),
-                if (active && (onRestartAll != null || onRestart != null || onStop != null)) ...[
+                if (active && (onRestartAll != null || onStopAll != null || onRestart != null || onStop != null)) ...[
                   const SizedBox(width: 4),
                   IconButton(
                     tooltip: 'Live instance controls',
@@ -716,6 +748,27 @@ class _LiveDashboardState extends State<LiveDashboard> {
     _requestOrientation(false);
   }
 
+  Widget _qualityButton(String pkg, LiveFeed feed) {
+    final quality = _LiveQuality.fromWidth(feed.width);
+    final next = quality.next;
+    return Tooltip(
+      message: '${quality.label} ${feed.width}×${feed.height} · Switch to ${next.label} ${next.width}×${next.height}',
+      child: TextButton(
+        onPressed: () => widget.onResize!(pkg, next.width, next.height, next.dpi),
+        style: TextButton.styleFrom(
+          foregroundColor: quality.color,
+          backgroundColor: quality.color.withValues(alpha: 0.18),
+          side: BorderSide(color: quality.color.withValues(alpha: 0.9)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+          minimumSize: const Size(44, 32),
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        child: Text(quality.label, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w900)),
+      ),
+    );
+  }
+
   Widget _fullView(BuildContext context) {
     final pkg = _expanded;
     final clone = widget.clones.where((item) => item.pkg == pkg).firstOrNull;
@@ -792,7 +845,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
                                   color: widget.muted.contains(clone.pkg) ? CyberColors.amber : Colors.white,
                                 ),
                               ),
-                            if (clone != null && widget.onRestart != null)
+                            if (clone != null && widget.onRestart != null && feed?.restarting != true)
                               IconButton(
                                 tooltip: 'Restart instance',
                                 constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
@@ -832,58 +885,9 @@ class _LiveDashboardState extends State<LiveDashboard> {
                                   color: Colors.white,
                                 ),
                               ),
-                            if (clone != null && feed != null && widget.onResize != null && feed.width > feed.height)
-                              GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () {
-                                  // Cycle FAST (640x360) -> SD (960x540) -> HD (1280x720) -> FAST
-                                  if (feed.width >= 1100) {
-                                    widget.onResize!(clone.pkg, 640, 360, 120);
-                                  } else if (feed.width >= 800) {
-                                    widget.onResize!(clone.pkg, 1280, 720, 220);
-                                  } else {
-                                    widget.onResize!(clone.pkg, 960, 540, 180);
-                                  }
-                                },
-                                child: Container(
-                                  margin: const EdgeInsets.symmetric(horizontal: 3, vertical: 4),
-                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
-                                  decoration: BoxDecoration(
-                                    color: (feed.width >= 1100
-                                            ? CyberColors.cyan
-                                            : feed.width >= 800
-                                                ? CyberColors.emerald
-                                                : CyberColors.violet)
-                                        .withValues(alpha: 0.24),
-                                    borderRadius: BorderRadius.circular(5),
-                                    border: Border.all(
-                                      color: feed.width >= 1100
-                                          ? CyberColors.cyan
-                                          : feed.width >= 800
-                                              ? CyberColors.emerald
-                                              : CyberColors.violet,
-                                      width: 0.9,
-                                    ),
-                                  ),
-                                  child: Text(
-                                    feed.width >= 1100
-                                        ? 'HD'
-                                        : feed.width >= 800
-                                            ? 'SD'
-                                            : 'FAST',
-                                    style: TextStyle(
-                                      color: feed.width >= 1100
-                                          ? CyberColors.cyan
-                                          : feed.width >= 800
-                                              ? CyberColors.emerald
-                                              : CyberColors.violet,
-                                      fontSize: 9.5,
-                                      fontWeight: FontWeight.w900,
-                                      letterSpacing: 0.4,
-                                    ),
-                                  ),
-                                ),
-                              ),
+                            if (clone != null && feed != null && feed.ready && !feed.isEco &&
+                                widget.onResize != null && feed.width > feed.height)
+                              _qualityButton(clone.pkg, feed),
                             IconButton(
                               tooltip: _fillScreen ? 'Fit aspect ratio' : 'Fill screen',
                               constraints: const BoxConstraints(minWidth: 32, minHeight: 34),
@@ -1054,7 +1058,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
 
   Widget _card(RejoinerCloneStatus clone, LiveFeed? feed) {
     final ready = _hasFrame(feed);
-    final starting = !ready && feed != null && feed.textureId >= 0;
+    final starting = !ready && feed != null && (feed.textureId >= 0 || feed.restarting);
     final blocked = feed?.blocked == true || feed?.needsUpdate == true;
     final canLaunch = !blocked && !starting && widget.onLaunch != null;
     final color = ready ? CyberColors.emerald : CyberColors.textSecondary;
@@ -1140,7 +1144,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
                               ],
                             ),
                           ),
-                        if (widget.onRestart != null)
+                        if (widget.onRestart != null && feed?.restarting != true)
                           const PopupMenuItem(
                             value: 'restart',
                             child: Row(
@@ -1257,7 +1261,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
                                                       ),
                                                       const SizedBox(height: 2),
                                                       Text(
-                                                        clone.ramMb > 0 ? '${clone.ramMb}MB • Tap for HD' : 'AFK • Tap for HD',
+                                                        clone.ramMb > 0 ? '${clone.ramMb}MB • Tap to open' : 'AFK • Tap to open',
                                                         style: const TextStyle(
                                                           color: Color(0xDDE4F4EE),
                                                           fontSize: 9,

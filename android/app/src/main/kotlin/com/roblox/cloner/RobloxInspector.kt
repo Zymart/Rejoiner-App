@@ -154,7 +154,7 @@ object RobloxInspector {
 
     fun scanInstalledRobloxSources(ctx: Context): List<Map<String, Any?>> {
         val pm = ctx.packageManager
-        val pkgs = runCatching { pm.getInstalledPackages(PackageManager.GET_META_DATA) }.getOrDefault(emptyList())
+        val pkgs = listOfNotNull(runCatching { pm.getPackageInfo("com.roblox.client", PackageManager.GET_META_DATA) }.getOrNull())
         val out = mutableListOf<Map<String, Any?>>()
 
         for (pi in pkgs) {
@@ -163,22 +163,11 @@ object RobloxInspector {
             val ai = pi.applicationInfo ?: continue
             val meta = ai.metaData
             val isClonedByUs = meta?.containsKey("com.robloxcloner.slot_number") == true
-            val isRobloxPkg = pkg == "com.roblox.client" || pkg.startsWith("com.roblox.")
-            val isSystemApp = (ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
-            val hasLauncher = pm.getLaunchIntentForPackage(pkg) != null
+            if (isClonedByUs || pkg != "com.roblox.client") continue
             val label = runCatching { ai.loadLabel(pm).toString() }.getOrDefault(pkg)
-            val looksRoblox = isRobloxPkg ||
-                label.contains("roblox", ignoreCase = true) ||
-                label.contains("rolbox", ignoreCase = true) ||
-                label.contains("delta", ignoreCase = true)
-
-            // Exclude non-launchable OS components and already-cloned slots from source picker
-            if (isClonedByUs || (isRobloxPkg && pkg != "com.roblox.client")) continue
-            if (isSystemApp && !looksRoblox) continue
-            if (!hasLauncher && !looksRoblox) continue
 
             val apkFile = File(ai.sourceDir)
-            val isDelta = detectDeltaInsideApk(apkFile)
+            val isDelta = runCatching { hasDeltaMarker(ai) }.getOrNull() ?: continue
             val iconB64 = drawableToBase64(runCatching { ai.loadIcon(pm) }.getOrNull())
             val vCode = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
 
@@ -192,7 +181,7 @@ object RobloxInspector {
                     "sizeMb" to ((apkFile.length().coerceAtLeast(0L)) / (1024.0 * 1024.0)),
                     "splitCount" to (ai.splitSourceDirs?.size ?: 0),
                     "isDelta" to isDelta,
-                    "isRoblox" to looksRoblox,
+                    "isRoblox" to true,
                     "isClone" to false,
                     "isClonedByUs" to false,
                     "isAppCloner" to detectAppClonerInsideApk(apkFile),
@@ -209,7 +198,7 @@ object RobloxInspector {
         )
     }
 
-    fun scanApkFilesOnStorage(ctx: Context? = null): List<Map<String, Any?>> {
+    fun scanApkFilesOnStorage(ctx: Context): List<Map<String, Any?>> {
         val roots = mutableListOf(
             File("/storage/emulated/0/Download"),
             File("/storage/emulated/0/Downloads"),
@@ -230,12 +219,17 @@ object RobloxInspector {
                 val nameLo = f.name.lowercase()
                 val looksRoblox = nameLo.contains("roblox") || nameLo.contains("rolbox") || nameLo.contains("delta") || nameLo.contains("clien")
                 if (!looksRoblox && dir.absolutePath == "/storage/emulated/0") continue
+                val pi = runCatching { ctx.packageManager.getPackageArchiveInfo(path, 0) }.getOrNull() ?: continue
+                if (pi.packageName != "com.roblox.client") continue
+                val isDelta = runCatching { RobloxEdition.hasDeltaMarker(f) }.getOrNull() ?: continue
                 results.add(
                     mapOf(
+                        "pkg" to pi.packageName,
+                        "versionName" to pi.versionName,
                         "name" to f.name,
                         "path" to path,
                         "sizeMb" to (f.length() / (1024.0 * 1024.0)),
-                        "isDelta" to (nameLo.contains("delta") || detectDeltaInsideApk(f))
+                        "isDelta" to isDelta
                     )
                 )
             }
@@ -254,7 +248,10 @@ object RobloxInspector {
             }
         }.getOrNull()
 
-        val label = runCatching { pi?.applicationInfo?.loadLabel(pm)?.toString() }.getOrNull() ?: f.nameWithoutExtension
+        if (pi?.packageName != "com.roblox.client") return mapOf("ok" to false, "error" to "Select a Roblox APK.")
+        val isDelta = runCatching { RobloxEdition.hasDeltaMarker(f) }.getOrNull()
+            ?: return mapOf("ok" to false, "error" to "Cannot inspect APK.")
+        val label = runCatching { pi.applicationInfo?.loadLabel(pm)?.toString() }.getOrNull() ?: f.nameWithoutExtension
         val iconB64 = runCatching { pi?.applicationInfo?.loadIcon(pm)?.let { drawableToBase64(it) } }.getOrNull()
         val vCode = pi?.let {
             if (Build.VERSION.SDK_INT >= 28) it.longVersionCode else @Suppress("DEPRECATION") it.versionCode.toLong()
@@ -268,7 +265,7 @@ object RobloxInspector {
             "versionName" to (pi?.versionName ?: "Unknown"),
             "versionCode" to vCode,
             "sizeMb" to (f.length() / (1024.0 * 1024.0)),
-            "isDelta" to detectDeltaInsideApk(f),
+            "isDelta" to isDelta,
             "iconB64" to iconB64
         )
     }
@@ -295,7 +292,12 @@ object RobloxInspector {
     @Volatile
     private var lastLiveMemAtMs: Long = 0L
 
-    fun listInstalledClones(ctx: Context): List<Map<String, Any?>> = synchronized(cloneScanLock) {
+    private var scannedAt: Long = -1L
+    private var recentClones = emptyList<Map<String, Any?>>()
+
+    fun listInstalledClones(ctx: Context, forStatus: Boolean = false): List<Map<String, Any?>> = synchronized(cloneScanLock) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (forStatus && scannedAt >= 0 && now - scannedAt < 15_000L) return@synchronized recentClones
         val pm = ctx.packageManager
         val pkgs = runCatching { pm.getInstalledPackages(PackageManager.GET_META_DATA) }.getOrDefault(emptyList())
         val scanPrefs = ctx.applicationContext.getSharedPreferences("relife_apk_scan_cache", Context.MODE_PRIVATE)
@@ -320,7 +322,7 @@ object RobloxInspector {
             } else {
                 // Only scan the large 200MB APK zip ONCE per install/update (persisted across restarts)!
                 val apkFile = File(srcDir)
-                val cacheKey = "${pkg}_$updatedAt"
+                val cacheKey = "v2_${pkg}_$updatedAt"
                 val persisted = scanPrefs.getString(cacheKey, null)
                 val isAppCloner: Boolean
                 val isDelta: Boolean
@@ -330,7 +332,7 @@ object RobloxInspector {
                     isAppCloner = parts.getOrNull(1) == "1"
                 } else {
                     isAppCloner = if (isClonedByUs) false else detectAppClonerInsideApk(apkFile)
-                    isDelta = detectDeltaInsideApk(apkFile)
+                    isDelta = runCatching { hasDeltaMarker(ai) }.getOrDefault(false)
                     if (scanPrefsEditor == null) scanPrefsEditor = scanPrefs.edit()
                     scanPrefsEditor?.putString(cacheKey, "${if (isDelta) "1" else "0"}|${if (isAppCloner) "1" else "0"}")
                 }
@@ -376,19 +378,22 @@ object RobloxInspector {
         scanPrefsEditor?.apply()
         cloneMetaCache.keys.retainAll(seenPkgs)
 
-        return installed.sortedBy { (it["slotNumber"] as? Int) ?: 99 }
+        scannedAt = now
+        recentClones = installed.sortedBy { (it["slotNumber"] as? Int) ?: 99 }
+        recentClones
     }
 
     fun listInstalledClonesWithLiveTelemetry(
         ctx: Context,
         includeBounds: Boolean = false,
-        forceMemRefresh: Boolean = false
+        forceMemRefresh: Boolean = false,
+        forStatus: Boolean = false
     ): List<Map<String, Any?>> {
-        val sortedInstalled = listInstalledClones(ctx)
+        val sortedInstalled = listInstalledClones(ctx, forStatus)
         val root = isRootAvailable()
         val now = System.currentTimeMillis()
         val liveMem = if (root && sortedInstalled.isNotEmpty()) {
-            if (forceMemRefresh || lastLiveMemMap.isEmpty() || (now - lastLiveMemAtMs) >= 8_000L) {
+            if (forceMemRefresh || lastLiveMemAtMs == 0L || (now - lastLiveMemAtMs) >= 8_000L) {
                 val freshMem = readLiveMemoryMb(sortedInstalled.map { it["pkg"].toString() })
                 lastLiveMemMap = freshMem
                 lastLiveMemAtMs = now
@@ -657,7 +662,7 @@ $sizeLines
                 applied++
             }
         }
-        if (applied > 0) DeltaCloneStorage.checkAfterLaunch(ctx)
+        if (applied > 0 && deltaPackages(ctx).isNotEmpty()) DeltaCloneStorage.checkAfterLaunch(ctx)
         return applied
     }
 
@@ -783,16 +788,21 @@ $sizeLines
         return out
     }
 
-    private fun detectDeltaInsideApk(apk: File): Boolean {
-        if (!apk.exists() || apk.length() < 1024L) return false
-        return runCatching {
-            ZipFile(apk).use { z ->
-                z.getEntry("classes4.dex") != null ||
-                    z.getEntry("assets/gloop.so") != null ||
-                    z.entries().asSequence().any { it.name.contains("delta", ignoreCase = true) || it.name.contains("gloop", ignoreCase = true) }
-            }
-        }.getOrDefault(false)
-    }
+    fun hasDeltaMarker(ai: android.content.pm.ApplicationInfo): Boolean =
+        RobloxEdition.hasDeltaMarker(File(ai.sourceDir)) ||
+            ai.splitSourceDirs.orEmpty().any { RobloxEdition.hasDeltaMarker(File(it)) }
+
+    @Volatile private var baseEdition: Pair<String, Boolean>? = null
+
+    fun hasDeltaBase(ctx: Context): Boolean = runCatching {
+        val info = ctx.packageManager.getPackageInfo("com.roblox.client", 0)
+        val ai = info.applicationInfo ?: return false
+        val key = "${ai.sourceDir}:${info.lastUpdateTime}"
+        baseEdition?.takeIf { it.first == key }?.second ?: hasDeltaMarker(ai).also { baseEdition = key to it }
+    }.getOrDefault(false)
+
+    fun deltaPackages(ctx: Context): List<String> = listInstalledClones(ctx)
+        .filter { it["isDelta"] == true }.map { it["pkg"].toString() }
 
     private fun detectAppClonerInsideApk(apk: File): Boolean {
         if (!apk.exists() || apk.length() < 1024L) return false

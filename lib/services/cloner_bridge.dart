@@ -33,7 +33,7 @@ class ClonerBridge {
     return SourceApkInfo.fromStorageMap(res);
   }
 
-  static Future<SourceApkInfo?> pickApkFile() async {
+  static Future<SourceApkInfo?> pickApkFile({required bool delta}) async {
     final res = await _method.invokeMethod<Map<dynamic, dynamic>>('pickApkFile');
     if (res == null) return null;
     return SourceApkInfo(
@@ -44,7 +44,8 @@ class ClonerBridge {
       versionName: 'Picked APK',
       versionCode: 0,
       sizeMb: 0,
-      isDelta: (res['name']?.toString().toLowerCase().contains('delta') ?? false),
+      // The native installer checks the selected edition after opening the URI.
+      isDelta: delta,
     );
   }
 

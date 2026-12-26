@@ -38,7 +38,7 @@ object DeltaCloneStorage {
     fun checkAfterLaunch(ctx: Context) = synchronized(checks) {
         val app = ctx.applicationContext
         cancelLaunchChecks()
-        pending = listOf(1L, 4L, 10L, 22L, 45L, 90L).map { seconds ->
+        pending = listOf(4L, 22L, 90L).map { seconds ->
             checks.schedule(Runnable { sync(app, scanLegacy = true) }, seconds, TimeUnit.SECONDS)
         }
     }
@@ -175,7 +175,7 @@ object DeltaCloneStorage {
             fun scriptFor(pkg: String) = if (cfg.scriptMode == "different") cfg.perCloneScripts[pkg] ?: shared else shared
             val rawClones = (installed ?: RobloxInspector.listInstalledClones(ctx)).toMutableList()
             // Also include uncloned base com.roblox.client if installed so users running base Delta get AutoExecute too.
-            if (rawClones.none { it["pkg"] == "com.roblox.client" }) {
+            if (rawClones.none { it["pkg"] == "com.roblox.client" } && RobloxInspector.hasDeltaBase(ctx)) {
                 runCatching {
                     ctx.packageManager.getApplicationInfo("com.roblox.client", 0)
                     rawClones.add(
@@ -187,7 +187,8 @@ object DeltaCloneStorage {
                     )
                 }
             }
-            val clones = rawClones
+            val clones = rawClones.filter { it["isDelta"] == true }
+            if (clones.isEmpty()) return Result()
             val loaders = mutableMapOf<String, String>()
             val cmd = StringBuilder(ctx.assets.open("sync_clone_storage.sh").bufferedReader().use { it.readText() }
                 .replace("\r\n", "\n")).appendLine()
@@ -257,7 +258,7 @@ object DeltaCloneStorage {
             for (clone in clones) {
                 val pkg = clone["pkg"] as? String ?: continue
                 if (!packageName.matches(pkg)) continue
-                val eligible = clone["isDelta"] == true || clone["isClonedByUs"] == true
+                val eligible = clone["isDelta"] == true
                 val selection = scriptFor(pkg)
                 // Each entry has its own key and staged file. Pass only allowlisted IDs and
                 // app-private paths to the shell. Reconcile the whole selection in one pass.
@@ -291,12 +292,17 @@ object DeltaCloneStorage {
             for (group in families) {
                 cmd.appendLine("sync_family '$keyPath' ${group.values.joinToString(" ")}")
             }
-            // Auto-sync ReLife Shared Master workspace/ into every detected clone Workspace & /sdcard/Delta/Workspace
+            // Never use a com.roblox.* wildcard. Normal Roblox has no Delta workspace.
             if (masterWorkspaceDir.listFiles()?.isNotEmpty() == true) {
+                val workspaces = clones.mapNotNull { it["pkg"] as? String }.filter(packageName::matches)
+                    .joinToString(" ") { pkg ->
+                        val root = "\"\$data_root\"/$pkg/files"
+                        "$root/gloop/external/[Ww]orkspace $root/gloop/gloop/external/[Ww]orkspace $root/[Dd]elta/[Ww]orkspace"
+                    }
                 val wsSrc = masterWorkspaceDir.absolutePath.replace("'", "'\\''")
                 cmd.appendLine("ws_src='$wsSrc'")
                 cmd.appendLine(
-                    "for w in \"\$shared_root\"/[Dd]elta/[Ww]orkspace \"\$data_root\"/com.roblox.*/files/gloop/external/[Ww]orkspace \"\$data_root\"/com.roblox.*/files/gloop/gloop/external/[Ww]orkspace \"\$data_root\"/com.roblox.*/files/[Dd]elta/[Ww]orkspace; do " +
+                    "for w in \"\$shared_root\"/[Dd]elta/[Ww]orkspace $workspaces; do " +
                         "[ -d \"\$w\" ] && [ ! -L \"\$w\" ] || continue; " +
                         "cp -rn \"\$ws_src\"/. \"\$w\"/ 2>/dev/null || cp -a \"\$ws_src\"/. \"\$w\"/ 2>/dev/null || :; " +
                         "case \"\$w\" in /data/media/*) " +

@@ -51,6 +51,12 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
   String _autoSelfUpdateTriggeredVer = '';
   String _autoSelfUpdateTriggeredUrl = '';
   int _tabIndex = 0;
+  bool _normalRoblox = false;
+  bool _editionChosen = false;
+  bool _foreground = true;
+  bool _pollingStatus = false;
+  List<int> get _openSlots => availableRobloxSlots(_clones, _license?.maxClones ?? 9);
+  List<InstalledClone> get _deltaSlots => _clones.where((c) => c.isClonedByUs && c.isDelta).toList();
   String _lastAutoSignature = '';
   Timer? _autoCheckTimer;
   Timer? _otaPollTimer;
@@ -75,11 +81,12 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     WidgetsBinding.instance.addObserver(this);
     _refresh();
     _autoCheckTimer = Timer.periodic(const Duration(minutes: 10), (_) {
-      if (!mounted || _cloning || _downloading || _loading || _live.value.updating) return;
+      if (!mounted || !_foreground || _cloning || _downloading || _loading || _live.value.updating) return;
       _refresh(runAutoPipeline: true, silent: true);
     });
     // Lightweight OTA update poll every 15m so updates appear automatically without hammering hosting quota
     _otaPollTimer = Timer.periodic(const Duration(minutes: 15), (_) {
+      if (!_foreground) return;
       _checkOtaUpdateSilently();
     });
     _rejoinerPollTimer = Timer.periodic(const Duration(seconds: 5), (_) {
@@ -91,6 +98,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
     if (state == AppLifecycleState.resumed && mounted) {
       _checkOtaUpdateSilently();
       unawaited(_live.refresh());
@@ -381,16 +389,22 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
           if (mounted) {
             _snack(enable
                 ? 'ECO Ultra-AFK ON — idle clones shrunk to 320×180 (tap any card for HD).'
-                : 'ECO Ultra-AFK OFF — restored full HD Live previews.');
+                : 'ECO Ultra-AFK OFF — restored the selected preview quality.');
           }
         },
       );
 
   Future<void> _pollRejoinerStatus() async {
+    if (!mounted || !_foreground || _pollingStatus) return;
+    _pollingStatus = true;
     try {
       final st = await ClonerBridge.getRejoinerStatus().timeout(const Duration(seconds: 6));
-      if (mounted) setState(() => _rejoinerStatus = st);
-    } catch (_) {}
+      if (mounted && _foreground && !_togglingRejoiner) setState(() => _rejoinerStatus = st);
+    } catch (_) {
+      // Keep the previous status when Android is busy launching a game.
+    } finally {
+      _pollingStatus = false;
+    }
   }
 
   Future<void> _toggleRejoiner() async {
@@ -560,6 +574,9 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         _license = lic;
         if (results[0] is SystemReadiness) _readiness = results[0] as SystemReadiness;
         _clones = results[1] as List<InstalledClone>;
+        if (!_editionChosen && _clones.isNotEmpty) {
+          _normalRoblox = _clones.every((c) => !c.isDelta);
+        }
         _driveSourceUrl = (results[2] as String).trim();
         _rejoinerConfig = loadedCfg;
         _autoUpdateClones = loadedCfg.autoUpdateClones;
@@ -581,6 +598,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         unawaited(_runSelfUpdate());
         return;
       }
+      if (_normalRoblox && _deltaSlots.isEmpty) return;
       // Run Auto-Update Detector asynchronously so initial screen renders instantaneously
       ClonerBridge.checkUpdates(checkRemote: true).then((upd) {
         if (!mounted) return;
@@ -600,7 +618,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
 
   Future<void> _maybeTriggerAutoCloneUpdate(UpdateStatusInfo upd) async {
     if (!_autoUpdateClones || _cloning || _downloading || !mounted) return;
-    if (_clones.isEmpty) return;
+    if (_deltaSlots.isEmpty) return;
 
     final sig = '${upd.driveFileName}|${upd.driveVer}|${upd.bestLocalVer}|${upd.outdatedClonePkgs.join(",")}';
     if (sig == _lastAutoSignature) return;
@@ -615,7 +633,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     if (upd.localUpdateReady && upd.bestLocalApkPath.isNotEmpty) {
       final targets = upd.outdatedClonePkgs.isNotEmpty
           ? upd.outdatedClonePkgs
-          : _clones.map((c) => c.pkg).toList();
+          : _deltaSlots.map((c) => c.pkg).toList();
       if (targets.isEmpty) return;
       _lastAutoSignature = sig;
       final info = await ClonerBridge.inspectApkFile(upd.bestLocalApkPath);
@@ -865,6 +883,10 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
 
   Future<void> _onCloneAppPressed() async {
     if (_cloning) return;
+    if (_openSlots.isEmpty) {
+      _snack('All clone slots are in use. Remove a clone to free a slot.');
+      return;
+    }
     setState(() => _loading = true);
     List<SourceApkInfo> installed = const [];
     List<SourceApkInfo> storage = const [];
@@ -886,15 +908,16 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => _PickAppSheet(installed: installed, storageApks: storage),
+      builder: (ctx) => _PickAppSheet(installed: installed, storageApks: storage, normal: _normalRoblox),
     );
     if (chosenApp == null || !mounted) return;
-    if (chosenApp.pkg == 'com.roblox.cloner') {
-      _snack('Pick Roblox / Delta APK — not ReLife itself.', error: true);
+    if (chosenApp.pkg != 'com.roblox.client' || chosenApp.isDelta == _normalRoblox) {
+      _snack('Choose an APK for the selected Roblox edition.', error: true);
       return;
     }
 
-    final maxAllowed = (_license?.maxClones ?? 9).clamp(1, 9);
+    final maxAllowed = _openSlots.length;
+    if (maxAllowed == 0) return;
     final picked = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
       isScrollControlled: true,
@@ -1024,13 +1047,19 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
 
   Future<void> _handleDownloadedApk(String apkPath, String apkName, {bool forceUpdateAllExisting = false}) async {
     _snack('Downloaded $apkName!');
-    final latestClones = await ClonerBridge.listInstalledClones();
+    final installed = await ClonerBridge.listInstalledClones();
     if (!mounted) return;
-    setState(() => _clones = latestClones);
+    setState(() => _clones = installed);
+    final latestClones = _deltaSlots;
 
     final info = await ClonerBridge.inspectApkFile(apkPath);
-    if (info == null || !mounted) return;
+    if (!mounted) return;
+    if (info == null || !info.isDelta || info.pkg != 'com.roblox.client') {
+      _snack('Could not identify this file as Delta Roblox. No slots changed.', error: true);
+      return;
+    }
     final fromAutoDrive = forceUpdateAllExisting;
+    if (fromAutoDrive && latestClones.isEmpty) return;
 
     if (latestClones.isNotEmpty && fromAutoDrive) {
       final targets = latestClones
@@ -1101,7 +1130,11 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       if (action == 'update') {
         await _updateOutdatedClonesFromApk(info, latestClones.map((c) => c.pkg).toList());
       } else {
-        final maxAllowed = (_license?.maxClones ?? 9).clamp(1, 9);
+        final maxAllowed = _openSlots.length;
+        if (maxAllowed == 0) {
+          _snack('All clone slots are in use.');
+          return;
+        }
         final picked = await showModalBottomSheet<Map<String, dynamic>>(
           context: context,
           isScrollControlled: true,
@@ -1120,6 +1153,9 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
   }
 
   Future<void> _updateOutdatedClonesFromApk(SourceApkInfo apk, List<String> targetPkgs) async {
+    if (!apk.isDelta || apk.pkg != 'com.roblox.client') return;
+    final eligible = {for (final c in _deltaSlots) c.pkg: c};
+    targetPkgs = targetPkgs.where(eligible.containsKey).toSet().toList();
     if (targetPkgs.isEmpty || _cloning) return;
     setState(() {
       _cloning = true;
@@ -1144,22 +1180,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     try {
       for (int i = 0; i < targetPkgs.length; i++) {
         final pkg = targetPkgs[i];
-        final existing = _clones.firstWhere(
-          (c) => c.pkg == pkg,
-          orElse: () => InstalledClone(
-            pkg: pkg,
-            label: 'Rolbox Delta ${i + 1}',
-            versionName: '',
-            sizeMb: 0,
-            isDelta: true,
-            isClonedByUs: true,
-            isAppCloner: false,
-            slotNumber: i + 1,
-            floatingEnabled: true,
-            ramMb: 0,
-            isRunning: false,
-          ),
-        );
+        final existing = eligible[pkg]!;
         final slotNum = existing.slotNumber;
         final installedIndex = _clones.indexWhere((c) => c.pkg == pkg);
         final color = CyberColors.slotPalette[(slotNum - 1) % CyberColors.slotPalette.length];
@@ -1180,6 +1201,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
             slotNumber: slotNum,
             floatingEnabled: false,
             headlessMode: false,
+            updateExisting: true,
+            deltaSource: true,
             spoofIdentity: true,
             keepAwake: true,
             badgeColorArgb: color.toARGB32(),
@@ -1227,17 +1250,10 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
   }
 
   Future<void> _runCloningBatch(SourceApkInfo app, int count, {bool headless = false}) async {
-    final existingPkgs = _clones.map((c) => c.pkg).toSet();
-    final freeSlots = <int>[];
-    for (int s = 1; s <= 9; s++) {
-      final pkg = targetPackageForSlot(app.pkg, s, headless: headless);
-      if (!existingPkgs.contains(pkg)) {
-        freeSlots.add(s);
-      }
-    }
-    final slotsToBuild = <int>[];
-    for (int i = 0; i < count; i++) {
-      slotsToBuild.add(i < freeSlots.length ? freeSlots[i] : (i + 1));
+    final slotsToBuild = _openSlots.take(count).toList();
+    if (slotsToBuild.length != count || count < 1) {
+      _snack('There are not enough open slots. Refresh your clones and try again.', error: true);
+      return;
     }
 
     final layoutSlots = {..._clones.map((c) => c.slotNumber), ...slotsToBuild}.toList()..sort();
@@ -1266,9 +1282,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         final slotNum = slotsToBuild[i];
         final targetPkg = targetPackageForSlot(app.pkg, slotNum, headless: headless);
         final color = CyberColors.slotPalette[(slotNum - 1) % CyberColors.slotPalette.length];
-        final baseLabel = (app.label.toLowerCase().endsWith('.apk') || app.pkg.startsWith('com.roblox.'))
-            ? 'Roblox'
-            : app.label;
+        final baseLabel = app.isDelta ? 'Delta Roblox' : 'Normal Roblox';
         final cloneLabel = '$baseLabel $slotNum';
 
         if (!mounted) break;
@@ -1287,14 +1301,16 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
             slotNumber: slotNum,
             floatingEnabled: false,
             headlessMode: false,
-            spoofIdentity: true,
+            deltaSource: app.isDelta,
+            spoofIdentity: app.isDelta,
+            grantOverlayAfterInstall: app.isDelta,
             keepAwake: true,
             badgeColorArgb: color.toARGB32(),
             tileIndex: layoutSlots.indexOf(slotNum),
             tileTotal: layoutSlots.length.clamp(1, 9),
             autoInstall: true,
-            stripUnusedAbis: _rejoinerConfig.slimCloneApk,
-            slimAssets: _rejoinerConfig.slimCloneApk,
+            stripUnusedAbis: app.isDelta && _rejoinerConfig.slimCloneApk,
+            slimAssets: app.isDelta && _rejoinerConfig.slimCloneApk,
           ),
         );
 
@@ -1684,7 +1700,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
                 index: safeTabIndex,
                 children: [
                   _buildClonerTab(lic),
-                  _rejoinerTab(isOwner),
+                  safeTabIndex == 1 ? _rejoinerTab(isOwner) : const SizedBox.shrink(),
                   ConfigureTab(
                     initialConfig: _rejoinerConfig,
                     driveSourceUrl: _driveSourceUrl,
@@ -1862,10 +1878,34 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
           _buildAppUpdateBanner(lic),
           const SizedBox(height: 12),
         ],
-        _buildHeroCloneButton(),
+        SegmentedButton<bool>(
+          segments: const [
+            ButtonSegment(value: false, label: Text('Delta Roblox')),
+            ButtonSegment(value: true, label: Text('Normal Roblox')),
+          ],
+          showSelectedIcon: false,
+          selected: {_normalRoblox},
+          onSelectionChanged: _cloning || _downloading || _loading
+              ? null
+              : (selection) => setState(() {
+                    _editionChosen = true;
+                    _normalRoblox = selection.single;
+                  }),
+        ),
         const SizedBox(height: 10),
-        _buildDownloadDeltaButton(),
-        if (_updateInfo != null &&
+        Text(
+          _normalRoblox
+              ? 'Use the original Roblox app or APK. Sign in to each clone, then choose a game in Setup Rejoiner. No executor or scripts.'
+              : 'Choose an installed Delta app or a Delta APK. Auto-update applies to Delta slots only.',
+          style: const TextStyle(fontSize: 12.5, height: 1.4, color: CyberColors.textSecondary),
+        ),
+        const SizedBox(height: 12),
+        _buildHeroCloneButton(),
+        if (!_normalRoblox) ...[
+          const SizedBox(height: 10),
+          _buildDownloadDeltaButton(),
+        ],
+        if (!_normalRoblox && _updateInfo != null &&
             (_updateInfo!.localUpdateReady ||
                 _updateInfo!.driveUpdateAvailable ||
                 _updateInfo!.onlineUpdateAvailable ||
@@ -1894,6 +1934,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
             const SizedBox(width: 8),
             CyberTag(text: '${_clones.length}', color: CyberColors.cyan),
             const Spacer(),
+            if (!_normalRoblox)
             GestureDetector(
               onTap: () {
                 final nextVal = !_autoUpdateClones;
@@ -1925,7 +1966,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
               border: Border.all(color: CyberColors.border),
             ),
             child: const Text(
-              'No cloned apps yet.\nTap Clone App above, pick Roblox / Delta (or any app), choose 1–9 clones, and press Clone.',
+              'No clones yet. Pick an edition above and tap Clone App to get started.',
               textAlign: TextAlign.center,
               style: TextStyle(color: CyberColors.textSecondary, fontSize: 12.5, height: 1.5),
             ),
@@ -1997,7 +2038,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          onTap: (_cloning || _loading) ? null : _onCloneAppPressed,
+          onTap: (_cloning || _loading || _downloading) ? null : _onCloneAppPressed,
           borderRadius: BorderRadius.circular(18),
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 20),
@@ -2085,7 +2126,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     if (upd.localUpdateReady) {
       final targets = upd.outdatedClonePkgs.isNotEmpty
           ? upd.outdatedClonePkgs
-          : _clones.map((c) => c.pkg).toList();
+          : _deltaSlots.map((c) => c.pkg).toList();
       return Container(
         padding: const EdgeInsets.all(13),
         decoration: BoxDecoration(
@@ -2354,7 +2395,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '${c.pkg}${c.isRunning ? " • ${c.ramMb}MB" : ""}',
+                  '${c.isDelta ? "Delta" : "Normal"}${c.isRunning ? " • ${c.ramMb}MB" : ""} • ${c.pkg}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -2389,7 +2430,8 @@ class _PickAppSheet extends StatefulWidget {
   final List<SourceApkInfo> installed;
   final List<SourceApkInfo> storageApks;
 
-  const _PickAppSheet({required this.installed, required this.storageApks});
+  final bool normal;
+  const _PickAppSheet({required this.installed, required this.storageApks, required this.normal});
 
   @override
   State<_PickAppSheet> createState() => _PickAppSheetState();
@@ -2402,6 +2444,7 @@ class _PickAppSheetState extends State<_PickAppSheet> {
   Widget build(BuildContext context) {
     final q = _query.trim().toLowerCase();
     final combined = [...widget.installed, ...widget.storageApks].where((a) {
+      if (a.pkg != 'com.roblox.client' || a.isDelta == widget.normal) return false;
       final pkgLo = a.pkg.toLowerCase();
       final labelLo = a.label.toLowerCase();
       if (pkgLo == 'com.roblox.cloner' || labelLo.contains('deltacloner') || labelLo == 'relife') {
@@ -2429,14 +2472,15 @@ class _PickAppSheetState extends State<_PickAppSheet> {
           const SizedBox(height: 12),
           Row(
             children: [
-              const Text(
-                'Choose App to Clone',
-                style: TextStyle(color: CyberColors.textPrimary, fontSize: 17, fontWeight: FontWeight.w900),
+              Expanded(
+                child: Text(
+                  widget.normal ? 'Normal Roblox' : 'Delta Roblox',
+                  style: const TextStyle(color: CyberColors.textPrimary, fontSize: 17, fontWeight: FontWeight.w900),
+                ),
               ),
-              const Spacer(),
               TextButton.icon(
                 onPressed: () async {
-                  final picked = await ClonerBridge.pickApkFile();
+                  final picked = await ClonerBridge.pickApkFile(delta: !widget.normal);
                   if (picked != null && context.mounted) {
                     Navigator.pop(context, picked);
                   }
@@ -2451,7 +2495,7 @@ class _PickAppSheetState extends State<_PickAppSheet> {
             onChanged: (v) => setState(() => _query = v),
             style: const TextStyle(color: CyberColors.textPrimary, fontSize: 13.5),
             decoration: const InputDecoration(
-              hintText: 'Search Roblox, Delta, or package name...',
+              hintText: 'Search by name or package',
               prefixIcon: Icon(Icons.search_rounded, color: CyberColors.textMuted),
             ),
           ),
@@ -2459,7 +2503,8 @@ class _PickAppSheetState extends State<_PickAppSheet> {
           Expanded(
             child: combined.isEmpty
                 ? const Center(
-                    child: Text('No matching apps found.', style: TextStyle(color: CyberColors.textMuted)),
+                    child: Text('No matching source found. Install this edition or tap Pick .APK to select your file.',
+                        textAlign: TextAlign.center, style: TextStyle(color: CyberColors.textSecondary)),
                   )
                 : ListView.builder(
                     itemCount: combined.length,

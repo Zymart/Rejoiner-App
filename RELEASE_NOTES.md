@@ -1,11 +1,11 @@
-## 🚀 ReLife Update — v1.0.159
+## ReLife Update — v1.0.160
 
-### ⚡ Priority #1 ReLife Anti-Lag & VFX Remover (`00_relife_antilag.lua`)
-- **Executes First in Delta Autoexecute (`00_` Priority)**:
-  - Enable **ReLife Anti-Lag** in **Setup Rejoiner → Step 3 (Scripts)** alongside Nousigi, Buang, BigFroot, Hina Hub, or your Custom Script.
-  - Saved as `00_relife_antilag.lua` so Delta runs it **first** before other scripts, wrapped in non-blocking `task.spawn` + `pcall` so it **never slows down, delays, or breaks** any other Autoexecute script.
-- **Visual-Only Lag Reduction (Safe for Auto-Farm)**:
-  - Disables all existing and newly spawned combat/skill VFX (`ParticleEmitter`, `Trail`, `Beam`, `Fire`, `Smoke`, `Sparkles`, `Explosion`, `Highlight`, dynamic lights) in real time.
-  - Forces lowest rendering quality (`Level01`), disables `GlobalShadows`, post-processing effects (`Bloom`, `Blur`, `SunRays`, `Atmosphere`, `Clouds`), Terrain water waves & grass decoration.
-  - Strips heavy map textures/decals/shadows and visually hides non-collidable background map props **without destroying map geometry or colliders**, so raycasts, waypoints, and tower/unit placement keep working 100% normally!
-- **Includes**: Private on-demand **My Device** Live Preview (`v1.0.158`), In-App Free HWID Reset Picker & Resend Code (`v1.0.157`), New Delta UI key-link fix (`v1.0.156`), logged-out clone skip fix (`v1.0.155`), and Eco Mode `320×180` translucent preview (`v1.0.154`).
+### Normal Roblox and Delta Roblox
+- Choose an edition in Cloner. For Normal Roblox, select the original installed app or your own original APK, open each clone and sign in, then choose a game in Setup Rejoiner.
+- Normal Roblox skips Delta keys, scripts and heartbeat checks. Rejoiner watches the game process and disconnects. Root is still required.
+- Both editions share your existing slot limit. New clones use free slots only. Delta updates skip Normal Roblox slots.
+
+### Lighter Live previews
+- With Low-Lag FPS Optimization enabled, phones with 4 GB of RAM or less and Android low-RAM devices start at LITE (512×288). That renders 36% fewer pixels than FAST (640×360). Tap the quality control in Live to change it.
+- Restart All spaces out launches on low-memory phones. Stop All also cancels queued restarts.
+- ReLife skips background UI polls, reuses recent status checks and scans fewer APKs. Game performance still depends on the device and experience.

@@ -3,7 +3,6 @@ package com.roblox.cloner
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -258,6 +257,7 @@ object RejoinerEngine {
     }
 
     private data class SlotRuntime(
+        @Volatile var usesDelta: Boolean = false,
         @Volatile var state: String = "STOPPED", // RUNNING | STARTING | FROZEN | LOGGED OUT | PAUSED | STOPPED
         @Volatile var detail: String = "Idle",
         @Volatile var username: String = "",
@@ -413,7 +413,7 @@ object RejoinerEngine {
             val appCtx = ctx.applicationContext
             Thread {
                 runCatching {
-                    val pkgs = RobloxInspector.listInstalledClones(appCtx).map { it["pkg"].toString() }
+                    val pkgs = RobloxInspector.deltaPackages(appCtx)
                     DeviceOptimizer.applyFFlagsForPackages(appCtx, pkgs, cfg.potatoFFlagsEnabled, cfg.targetFpsCap)
                     if (cfg.fpsOptimization) DeviceOptimizer.disableSystemAnimations()
                 }
@@ -465,15 +465,16 @@ object RejoinerEngine {
 
     /**
      * Called right after a new Delta key is written to `.license`:
-     * force-stops all background user apps & Roblox clones (except ReLife + system/essential apps),
-     * resets runtime timers, and restarts the staggered rejoin loop cleanly from scratch.
+     * restart only Delta sessions. Normal sessions and unrelated apps keep running.
      */
     @Synchronized
     fun restartFreshAfterKeyUpdate(ctx: Context) {
         val appCtx = ctx.applicationContext
         val cfg = loadConfig(appCtx)
-        paused.set(false)
         val live = LiveDashboard.enabled()
+        val delta = RobloxInspector.deltaPackages(appCtx)
+        if (delta.isEmpty()) return
+        paused.set(false)
         val restartedLive = if (live) LiveDashboard.restartActiveSessions() else emptySet()
         pendingInitialPurge.set(!live)
         pendingDisplaySetup.set(!live)
@@ -481,6 +482,7 @@ object RejoinerEngine {
         DeltaCrashWatcher.markBaseline()
         val now = System.currentTimeMillis()
         slotStates.forEach { (pkg, it) ->
+            if (pkg !in delta) return@forEach
             val restartingLive = live && pkg in restartedLive
             it.lastLaunchMs = if (restartingLive) now else 0L
             it.lastPid = 0
@@ -496,7 +498,7 @@ object RejoinerEngine {
             it.detail = "Delta key updated — restarting..."
         }
         sendWebhookAsync(cfg, if (live) "🔑 **Delta Key Applied** — Restarting active Live clones to load the new key!"
-            else "🔑 **Delta Key Applied** — Killing old clones/background apps and restarting fresh with the new key!")
+            else "🔑 **Delta Key Applied** — Restarting Delta clones.")
         if (!running.getAndSet(true)) {
             startedAtMs = System.currentTimeMillis()
             totalRelaunches = 0
@@ -568,7 +570,7 @@ object RejoinerEngine {
             Thread {
                 runCatching {
                     if (cfg.fpsOptimization) DeviceOptimizer.disableSystemAnimations()
-                    val pkgs = RobloxInspector.listInstalledClones(appCtx).map { it["pkg"].toString() }
+                    val pkgs = RobloxInspector.deltaPackages(appCtx)
                     DeviceOptimizer.applyFFlagsForPackages(appCtx, pkgs, cfg.potatoFFlagsEnabled, cfg.targetFpsCap)
                 }
             }.apply { isDaemon = true; start() }
@@ -737,9 +739,6 @@ object RejoinerEngine {
             if (!running.get()) return
             RejoinerOverlayController.refreshGeometry(ctx)
         }
-        if (pendingHeartbeatSetup.getAndSet(false)) {
-            runCatching { DeltaHeartbeatManager.ensureScriptInstalled(ctx) }
-        }
 
         if (pendingFreshReset.getAndSet(false)) {
             purgingNow.set(true)
@@ -783,7 +782,7 @@ object RejoinerEngine {
         if (pendingInitialPurge.getAndSet(false) && root && !LiveDashboard.enabled() && !LiveDashboard.isPersistedEnabled(ctx)) {
             purgingNow.set(true)
             try {
-                purgeBackgroundAppsExceptSelf(ctx, generation)
+                restartDeltaProcesses(ctx)
                 Thread.sleep(900L)
             } finally {
                 purgingNow.set(false)
@@ -794,10 +793,15 @@ object RejoinerEngine {
         // Lightweight background check for non-forced ReLife updates (shows side pill even when UI is closed)
         runCatching { UpdateOverlayController.checkInBackgroundIfDue(ctx) }
 
-        // Detect newly written Delta crash logs (`/storage/emulated/0/Delta/Crashes/Crash-*.txt`)
-        val newCrashes = runCatching { DeltaCrashWatcher.pollNewCrashes() }.getOrDefault(emptyList())
+        // CPU, PID and RSS come from one batch below. Do not run another memory scan here.
+        val clones = RobloxInspector.listInstalledClones(ctx)
+        val deltaClones = clones.filter { it["isDelta"] == true }
+        val deltaPkgs = deltaClones.map { it["pkg"].toString() }.toSet()
+        val newCrashes = if (deltaPkgs.isEmpty()) emptyList() else
+            runCatching { DeltaCrashWatcher.pollNewCrashes() }.getOrDefault(emptyList())
         for (crash in newCrashes) {
-            val st = slotStates.getOrPut(crash.pkg) { SlotRuntime() }
+            if (crash.pkg !in deltaPkgs) continue
+            val st = slotStates.getOrPut(crash.pkg) { SlotRuntime(usesDelta = true) }
             st.pendingCrashSummary = crash.shortSummary()
             st.freezeStrikes = 0
             st.lastCpuTicks = -1L
@@ -814,19 +818,15 @@ object RejoinerEngine {
             sendWebhookAsync(cfg, detailMsg)
         }
 
-        val allClones = RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx, includeBounds = false, forceMemRefresh = false)
-        val clones = allClones
-        // Sync ALL detected clones in Android/data (existing + newly spawned in either mode)
-        // so every clone folder automatically receives the Delta key and Setup Rejoiner scripts.
-        val storage = if (root) DeltaCloneStorage.sync(ctx, installed = allClones) else DeltaCloneStorage.Result()
+        val storage = if (root && deltaClones.isNotEmpty()) DeltaCloneStorage.sync(ctx, installed = deltaClones) else DeltaCloneStorage.Result()
         val missingKeys = storage.missingKeys
         val pkgList = clones.map { it["pkg"].toString() }
         val now = System.currentTimeMillis()
         lastTickAtMs = now
         // Keep per-clone & shared relife_heartbeat.lua synced every 60s (only into existing Autoexecute folders)
-        if (root && pkgList.isNotEmpty() && (now - lastHeartbeatInstallMs) >= 60_000L) {
+        if (root && deltaPkgs.isNotEmpty() && (pendingHeartbeatSetup.getAndSet(false) || now - lastHeartbeatInstallMs >= 60_000L)) {
             lastHeartbeatInstallMs = now
-            runCatching { DeltaHeartbeatManager.ensureScriptInstalled(ctx, pkgList) }
+            runCatching { DeltaHeartbeatManager.ensureScriptInstalled(ctx, deltaPkgs.toList()) }
         }
         // Single lightweight batched root call reads PID + VmRSS + CPU ticks for ALL clones at once!
         val procStats = if (root && pkgList.isNotEmpty()) {
@@ -853,6 +853,7 @@ object RejoinerEngine {
             if (stExisting != null && stExisting.lastLaunchMs > 0L) {
                 launchSecByPkg[p] = stExisting.lastLaunchMs / 1000L
             }
+            if (p !in deltaPkgs) continue
             val uid = stExisting?.userId?.takeIf { it > 0L }
                 ?: RobloxAccountChecker.getCached(p)?.userId?.takeIf { it > 0L }
                 ?: 0L
@@ -881,7 +882,10 @@ object RejoinerEngine {
             val ramMb = pStat?.second ?: ((clone["ramMb"] as? Number)?.toInt() ?: 0)
             val cpuTicks = pStat?.third ?: -1L
             val hosted = LiveDashboard.hosting(pkg)
-            val st = slotStates.getOrPut(pkg) { SlotRuntime() }
+            val usesDelta = pkg in deltaPkgs
+            val st = slotStates.compute(pkg) { _, old ->
+                old?.takeIf { it.usesDelta == usesDelta } ?: SlotRuntime(usesDelta = usesDelta)
+            }!!
             if (LiveDashboard.waiting(pkg)) {
                 st.state = "WAITING"
                 st.detail = "Live setup"
@@ -898,8 +902,16 @@ object RejoinerEngine {
             val processConfirmedDead = root && pid == 0 && ramMb == 0 && (st.lastPid > 0 || elapsedSinceLaunchSec >= 25L)
             val isRunning = if (processConfirmedDead) false else (hosted || pid > 0 || ramMb > 0)
 
-            // Check actual Roblox session cookie (cached 5 min) so signed-out clones NEVER show RUNNING
-            val acct = if (root) RobloxAccountChecker.checkClone(pkg) else null
+            // Normal sessions use manual sign-in and the assigned game, never account storage.
+            if (!usesDelta && !isRunning) {
+                val game = targetForClone(cfg, pkg)
+                if (game.placeId.isBlank() && game.privateServerUrl.isBlank()) {
+                    st.state = "STOPPED"
+                    st.detail = "Choose a game in Setup Rejoiner"
+                    return@forEachIndexed
+                }
+            }
+            val acct = if (root && usesDelta) RobloxAccountChecker.checkClone(pkg) else null
             if (acct != null && acct.username.isNotBlank()) st.username = acct.username
             if (acct != null && acct.userId > 0L) {
                 st.userId = acct.userId
@@ -933,7 +945,7 @@ object RejoinerEngine {
 
             // Queue periodic cleanup of old Roblox log files once the clone/session is already detected
             // (always preserves the 2 newest log files so active writes & log parsing stay fast and safe).
-            if (root) {
+            if (root && usesDelta) {
                 val alreadyDetected = st.sawHeartbeatForLaunch ||
                     st.userId > 0L ||
                     acct?.state == RobloxAccountChecker.LoginState.LOGGED_IN ||
@@ -1028,7 +1040,7 @@ object RejoinerEngine {
 
                 // 3) Delta Executor key prompt helper (works in BOTH Floating Mode AND Live Dashboard Mode!)
                 // Respects full 3-min startupGraceSec (!inGrace); catches missing, unreadable, AND expired keys.
-                val shouldProbeKey = (pkg in missingKeys) || !st.sawHeartbeatForLaunch
+                val shouldProbeKey = usesDelta && ((pkg in missingKeys) || !st.sawHeartbeatForLaunch)
                 if (root && !inGrace && (hosted || windowIsVisible) && shouldProbeKey) {
                     val triggered = DeltaKeyHelper.triggerReceiveKeyAndNotify(
                         ctx = ctx,
@@ -1051,7 +1063,7 @@ object RejoinerEngine {
                 // even during startup grace (after 20s) and even before Delta loads!
                 val nowSec = now / 1000L
                 val launchSec = if (st.lastLaunchMs > 0L) st.lastLaunchMs / 1000L else 0L
-                val hb = batchHeartbeats[pkg] ?: if (st.userId > 0L) DeltaHeartbeatManager.readHeartbeat(st.userId) else null
+                val hb = if (usesDelta) batchHeartbeats[pkg] else null
                 // Accept recent heartbeats written even before a service restart (3 min tolerance when launchSec == 0)
                 val hbIsRelevant = hb != null && hb.placeId > 0L && (
                     if (launchSec > 0L) hb.tsSec >= launchSec - 15L
@@ -1127,7 +1139,7 @@ object RejoinerEngine {
                     // Live Dashboard blank-screen guard: if VirtualDisplay frame stays >98% pure BLACK
                     // OR >98% pure WHITE (stuck Roblox splash!) for 3 consecutive checks (~60s) with no heartbeat,
                     // tear down & relaunch fresh!
-                    if (hosted && root && !inGrace && !st.sawHeartbeatForLaunch) {
+                    if (usesDelta && hosted && root && !inGrace && !st.sawHeartbeatForLaunch) {
                         val blankKind = detectVirtualDisplayBlankKind(ctx, pkg)
                         if (blankKind != null) {
                             st.blackScreenStrikes++
@@ -1153,7 +1165,7 @@ object RejoinerEngine {
                     val cloneTarget = targetForClone(cfg, pkg)
                     val hasConfiguredTarget = cloneTarget.placeId.isNotBlank() || cloneTarget.privateServerUrl.isNotBlank()
                     val wellPastGrace = st.lastLaunchMs > 0L && elapsedSinceLaunchSec >= (cfg.startupGraceSec + 60L)
-                    val canCheckLobby = wellPastGrace &&
+                    val canCheckLobby = usesDelta && wellPastGrace &&
                         st.userId > 0L &&
                         hasConfiguredTarget &&
                         cpuAlive &&
@@ -1326,108 +1338,12 @@ object RejoinerEngine {
         }
     }
 
-    private fun purgeBackgroundAppsExceptSelf(ctx: Context, generation: Long) {
-        fun cancelled() = !running.get() || LiveDashboard.enabled() || generation != displayGeneration.get()
-        if (cancelled() || !RobloxInspector.isRootAvailable()) return
-        val keepPkgs = mutableSetOf(ctx.packageName)
-
-        // Preserve default launcher so the desktop never flickers/crashes
-        runCatching {
-            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-            val resolved = ctx.packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
-            resolved?.activityInfo?.packageName?.takeIf { it.isNotBlank() }?.let { keepPkgs.add(it) }
+    private fun restartDeltaProcesses(ctx: Context) {
+        if (!running.get() || LiveDashboard.enabled()) return
+        for (pkg in RobloxInspector.deltaPackages(ctx)) {
+            if (!running.get() || LiveDashboard.enabled()) return
+            RobloxInspector.stopPackage(pkg)
         }
-        // Preserve active keyboard/IME
-        runCatching {
-            val ime = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
-            ime?.substringBefore('/')?.takeIf { it.isNotBlank() }?.let { keepPkgs.add(it) }
-        }
-
-        val protectedKeywords = listOf(
-            "magisk",
-            "kernelsu",
-            "apatch",
-            "kpatch",
-            "supersu",
-            "kinguser",
-            "kingroot",
-            "shizuku",
-            "ugphone",
-            "redfinger",
-            "vsphone",
-            "seaphone",
-            "ldcloud",
-            "vmos",
-            "cloudphone",
-            "cloudmoon",
-            "cloudgame",
-            "geelark",
-            "geecloud",
-            "duoplus",
-            "morelogin",
-            "oslink",
-            "starcloud",
-            "xcloud",
-            "vphonegaga",
-            "f1vm",
-            "x8sandbox",
-            "floatmenu",
-            "controlcenter",
-            "vending",
-            "android.gms",
-            "android.gsf",
-            "topjohnwu",
-            "me.weishu.kernelsu",
-            "me.bmax.apatch",
-            "io.github.vvb2060",
-            "moe.shizuku",
-            "tailscale",
-            "wireguard",
-            "openvpn",
-            "surfshark",
-            "protonvpn",
-            "nordvpn",
-            "windscribe",
-            "expressvpn",
-            "mullvad",
-            "cloudflare"
-        )
-
-        val toKill = mutableListOf<String>()
-        runCatching {
-            val installed = ctx.packageManager.getInstalledApplications(0)
-            for (ai in installed) {
-                val pkg = ai.packageName ?: continue
-                if (pkg in keepPkgs) continue
-                val isSystem = (ai.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
-                if (isSystem) continue
-                val lo = pkg.lowercase()
-                if (protectedKeywords.any { lo.contains(it) }) continue
-                toKill.add(pkg)
-            }
-        }
-
-        if (toKill.isNotEmpty()) {
-            // Force-stop in clean chunks so shell command length stays short and fast
-            for (chunk in toKill.chunked(25)) {
-                if (cancelled()) return
-                val cmd = chunk.joinToString("; ") { p ->
-                    val safe = p.replace("'", "")
-                    "am force-stop '$safe' >/dev/null 2>&1"
-                }
-                RobloxInspector.execRoot(cmd, timeoutSec = 25L)
-            }
-        }
-        // Release remaining cached background processes for maximum free RAM
-        if (cancelled()) return
-        RobloxInspector.execRoot("am kill-all >/dev/null 2>&1", timeoutSec = 15L)
-        slotStates.values.forEach {
-            it.lastLaunchMs = 0L
-            it.lastPid = 0
-            it.lastCpuTicks = -1L
-            it.freezeStrikes = 0
-        }
-        lastGlobalLaunchMs = 0L
     }
 
     private fun remainingLaunchCooldownSec(nowMs: Long, cfg: Config): Long {
@@ -1492,7 +1408,7 @@ object RejoinerEngine {
     ) {
         // Pre-launch optimization: auto-heal any root-owned /files directory, clear stale Roblox HTTP cache/logs,
         // and sync per-clone Potato FFlags only when explicitly enabled (never touches Delta runtime or login data).
-        if (RobloxInspector.isRootAvailable()) {
+        if (st.usesDelta && RobloxInspector.isRootAvailable()) {
             runCatching {
                 DeviceOptimizer.repairCloneDataPermissions(listOf(pkg))
                 if (cfg.wipeCacheBeforeLaunch) {
@@ -1529,7 +1445,7 @@ object RejoinerEngine {
         st.lastLaunchMs = launchDoneAt
         lastGlobalLaunchMs = launchDoneAt
         if (ok) {
-            DeltaCloneStorage.checkAfterLaunch(ctx)
+            if (st.usesDelta) DeltaCloneStorage.checkAfterLaunch(ctx)
             st.relaunchCount++
             totalRelaunches++
             st.state = "STARTING"
@@ -1754,7 +1670,8 @@ object RejoinerEngine {
         val allClones = RobloxInspector.listInstalledClonesWithLiveTelemetry(
             ctx,
             includeBounds = false,
-            forceMemRefresh = false
+            forceMemRefresh = false,
+            forStatus = true
         )
         val clones = allClones
         val isPaused = running.get() && paused.get()
@@ -1764,7 +1681,7 @@ object RejoinerEngine {
             val ramMb = (c["ramMb"] as? Number)?.toInt() ?: 0
             val live = LiveDashboard.hosting(pkg) || c["isRunning"] == true || ramMb > 0
             val st = slotStates[pkg]
-            val acct = RobloxAccountChecker.getCached(pkg)
+            val acct = if (c["isDelta"] == true) RobloxAccountChecker.getCached(pkg) else null
             val loggedOut = acct?.state == RobloxAccountChecker.LoginState.LOGGED_OUT
             val username = acct?.username?.takeIf { it.isNotBlank() } ?: st?.username.orEmpty()
             val userId = acct?.userId?.takeIf { it > 0L } ?: st?.userId ?: 0L

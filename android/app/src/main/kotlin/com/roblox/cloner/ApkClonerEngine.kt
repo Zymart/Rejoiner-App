@@ -41,6 +41,8 @@ object ApkClonerEngine {
         val slotNumber: Int,
         val floatingEnabled: Boolean,
         val spoofIdentity: Boolean,
+        val deltaSource: Boolean,
+        val updateExisting: Boolean,
         val keepAwake: Boolean,
         val badgeColorArgb: Int,
         val hueShiftDeg: Float,
@@ -204,6 +206,22 @@ object ApkClonerEngine {
 
             if (!baseApk.exists() || baseApk.length() < 1024L) {
                 throw IllegalStateException("Source APK missing or unreadable.")
+            }
+            // Re-check after resolving a document URI. A picker name or cached row can be stale.
+            val parsed = ctx.packageManager.getPackageArchiveInfo(baseApk.absolutePath, 0)
+            val deltaSource = RobloxEdition.hasDeltaMarker(baseApk) ||
+                extraSplitApks.any { RobloxEdition.hasDeltaMarker(it) }
+            require(origPkg == parsed?.packageName &&
+                RobloxEdition.matchesSource(origPkg, deltaSource, req.deltaSource)) {
+                "This APK does not match the selected Roblox edition."
+            }
+            val existing = try {
+                ctx.packageManager.getApplicationInfo(req.targetPkg, PackageManager.GET_META_DATA)
+            } catch (_: PackageManager.NameNotFoundException) { null }
+            require(RobloxEdition.canWriteSlot(existing != null, req.updateExisting,
+                existing?.metaData?.getInt("com.robloxcloner.slot_number") == req.slotNumber,
+                existing?.let { RobloxInspector.hasDeltaMarker(it) } ?: false, deltaSource)) {
+                "This slot changed or belongs to another edition. Refresh your clones."
             }
 
             val runtimeDexBytes = ctx.assets.open("clone_runtime.dex").use { it.readBytes() }

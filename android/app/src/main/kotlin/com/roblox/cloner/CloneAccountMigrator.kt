@@ -30,7 +30,7 @@ object CloneAccountMigrator {
 
     private fun readModeSlots(ctx: Context, liveMode: Boolean): List<SlotAccount> {
         val rows = RobloxInspector.listInstalledClones(ctx)
-            .filter { isHeadlessRow(it) == liveMode }
+            .filter { it["isDelta"] == true && isHeadlessRow(it) == liveMode }
         return rows.map { row ->
             val pkg = row["pkg"]?.toString().orEmpty()
             val slot = (row["slotNumber"] as? Number)?.toInt() ?: 1

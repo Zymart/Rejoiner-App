@@ -1,5 +1,6 @@
 package com.roblox.cloner
 
+import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -44,7 +45,11 @@ object LiveDashboard {
     private lateinit var app: Context
     private var engine: FlutterEngine? = null
     private var channel: MethodChannel? = null
+    private var lowRam = false
     private val sessions = mutableMapOf<String, Session>()
+    // A package being staggered must not look like a crashed clone to the monitor.
+    // Per-batch identity also keeps a cancelled callback from reviving a later queue.
+    private val pendingRestarts = ConcurrentHashMap<String, Any>()
     // Survive a display restart, but forget manual quality when the user stops the session.
     private val landscapeChoices = mutableMapOf<String, LiveDisplayMode>()
     private val blocked = ConcurrentHashMap.newKeySet<String>()
@@ -84,8 +89,9 @@ object LiveDashboard {
 
     fun restartActiveSessions(): Set<String> {
         if (!enabled()) return emptySet()
+        val delta = RobloxInspector.deltaPackages(app)
         val pkgs = active.filter { pkg ->
-            RobloxAccountChecker.getCached(pkg)?.state != RobloxAccountChecker.LoginState.LOGGED_OUT
+            pkg in delta && RobloxAccountChecker.getCached(pkg)?.state != RobloxAccountChecker.LoginState.LOGGED_OUT
         }.toSet()
         if (pkgs.isEmpty()) return emptySet()
         main.post {
@@ -108,6 +114,14 @@ object LiveDashboard {
         engine?.let { detach(it) }
         app = ctx.applicationContext
         engine = flutter
+        // Sample hardware once. Transient free-memory fluctuations must not
+        // switch buffer sizes during gameplay.
+        lowRam = runCatching {
+            val manager = app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val info = ActivityManager.MemoryInfo()
+            manager.getMemoryInfo(info)
+            LiveDisplayMode.lowRamDevice(manager.isLowRamDevice, info.totalMem)
+        }.getOrDefault(false)
         val livePrefs = app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE)
         muted.clear()
         muted.addAll(livePrefs.getStringSet(KEY_MUTED_PKGS, emptySet()).orEmpty())
@@ -198,7 +212,7 @@ object LiveDashboard {
                         val dpi = (call.argument<Number>("dpi"))?.toInt() ?: LiveDisplayMode.HOME.dpi
                         if (enabled() && pkg.isNotBlank()) {
                             if (w == 0 && h == 0 && dpi == 0) sessions[pkg]?.followApp()
-                            else if (w >= 320 && h >= 320) sessions[pkg]?.resizeDisplay(w, h, dpi)
+                            else if (LiveDisplayMode.validResize(w, h, dpi)) sessions[pkg]?.resizeDisplay(w, h, dpi)
                         }
                         result.success(null)
                     }
@@ -339,7 +353,7 @@ object LiveDashboard {
                         legacy.remove(stale)
                     }
                     for ((pkg, pair) in installed) {
-                        if (active.contains(pkg)) continue
+                        if (active.contains(pkg) || pendingRestarts.containsKey(pkg)) continue
                         val (status, running) = pair
                         record(pkg, status)
                         if (moveRunning && running && status.uid != null) open(pkg, status.uid, "", optimized)
@@ -352,7 +366,8 @@ object LiveDashboard {
     }
 
     // Keep old clones off the phone display while the owner is setting up live mode.
-    fun waiting(pkg: String) = enabled() && !active.contains(pkg) && (scanning || blocked.contains(pkg))
+    fun waiting(pkg: String) = enabled() && !active.contains(pkg) &&
+        (scanning || blocked.contains(pkg) || pendingRestarts.containsKey(pkg))
 
     private fun upgrade(requested: List<String>) {
         if (updating || scanning || !enabled()) return
@@ -425,6 +440,7 @@ object LiveDashboard {
             app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE).edit().putBoolean(KEY_LIVE_ENABLED, false).apply()
         }
         active.clear()
+        pendingRestarts.clear()
         blocked.clear()
         legacy.clear()
         scanning = false
@@ -492,7 +508,7 @@ object LiveDashboard {
                 runCatching { Thread.sleep(450) }
                 val optimized = RejoinerEngine.loadConfig(app).fpsOptimization
                 main.post {
-                    if (version == generation && enabled()) {
+                    if (version == generation && enabled() && notices[pkg] == "Relaunching…") {
                         notices.remove(pkg)
                         open(pkg, uid, uri, optimized)
                     }
@@ -552,6 +568,7 @@ object LiveDashboard {
     }
 
     private fun stopOne(pkg: String) {
+        pendingRestarts.remove(pkg)
         val prev = sessions.remove(pkg)
         landscapeChoices.remove(pkg)
         active.remove(pkg)
@@ -568,6 +585,7 @@ object LiveDashboard {
             sessions.keys + notices.filterValues { it == "Restarting…" }.keys
         }).distinct()
         for (pkg in targets) {
+            pendingRestarts.remove(pkg)
             val prev = sessions.remove(pkg)
             landscapeChoices.remove(pkg)
             active.remove(pkg)
@@ -595,6 +613,7 @@ object LiveDashboard {
                 focusedPkg = null
                 typingBarOpen = false
                 val targets = (sessions.keys + notices.keys + active).distinct()
+                pendingRestarts.clear()
                 closed.addAll(targets)
                 for (pkg in targets) {
                     val prev = sessions.remove(pkg)
@@ -613,6 +632,7 @@ object LiveDashboard {
     }
 
     private fun restartOne(pkg: String) {
+        if (pendingRestarts.containsKey(pkg)) return
         val version = generation
         val prev = sessions.remove(pkg)
         val savedUri = prev?.uri.orEmpty()
@@ -641,8 +661,11 @@ object LiveDashboard {
 
     private fun restartMany(requested: List<String>) {
         val version = generation
+        val batch = Any()
         val targets = (requested.ifEmpty { sessions.keys.toList() }).distinct()
+            .filter { pendingRestarts.putIfAbsent(it, batch) == null }
         if (targets.isEmpty()) return
+        val useStagger = lowRam
         val savedUris = mutableMapOf<String, String>()
         for (pkg in targets) {
             val prev = sessions.remove(pkg)
@@ -655,19 +678,24 @@ object LiveDashboard {
         worker.execute {
             for (pkg in targets) {
                 if (version != generation || !enabled()) return@execute
-                RobloxInspector.stopPackage(pkg)
+                if (pendingRestarts[pkg] === batch) RobloxInspector.stopPackage(pkg)
             }
-            val optimized = RejoinerEngine.loadConfig(app).fpsOptimization
+            val config = RejoinerEngine.loadConfig(app)
+            val optimized = config.fpsOptimization
+            val gapMs = LiveDisplayMode.restartDelayMs(useStagger, config.staggerDelaySec)
             // The same worker opens surfaces and launches activities. Sleeping in a
             // loop here used to queue all the expensive starts behind the last delay.
-            fun restartNext(index: Int) {
-                if (version != generation || !enabled() || index >= targets.size) return
+            fun restartNext(startIndex: Int) {
+                if (version != generation || !enabled()) return
+                val index = (startIndex until targets.size)
+                    .firstOrNull { pendingRestarts[targets[it]] === batch } ?: return
                 val pkg = targets[index]
                 worker.execute {
                     val status = support(app, pkg)
                     main.post {
                         if (version != generation || !enabled()) return@post
-                        if (notices[pkg] == "Restarting…") {
+                        var delayMs = 0L
+                        if (pendingRestarts.remove(pkg, batch) && notices[pkg] == "Restarting…") {
                             val uid = status.uid
                             if (uid == null) {
                                 record(pkg, status)
@@ -675,10 +703,11 @@ object LiveDashboard {
                             } else {
                                 notices.remove(pkg)
                                 open(pkg, uid, savedUris[pkg].orEmpty(), optimized)
+                                delayMs = gapMs
                             }
                         }
                         if (index + 1 < targets.size) {
-                            main.postDelayed({ restartNext(index + 1) }, 900L)
+                            main.postDelayed({ restartNext(index + 1) }, delayMs)
                         }
                     }
                 }
@@ -731,6 +760,7 @@ object LiveDashboard {
     }
 
     private fun open(pkg: String, uid: Int, uri: String, optimized: Boolean) {
+        if (pendingRestarts.containsKey(pkg)) return
         val renderer = engine?.renderer ?: return
         val existing = sessions[pkg]
         if (existing != null) {
@@ -790,6 +820,7 @@ object LiveDashboard {
         if (!LicenseManager.isLicensedInSession()) return mapOf("enabled" to false)
         val feeds = mutableMapOf<String, Map<String, Any>>()
         notices.forEach { (pkg, detail) -> feeds[pkg] = mapOf("message" to detail,
+            "restarting" to (pendingRestarts.containsKey(pkg) || detail == "Restarting…" || detail == "Relaunching…"),
             "blocked" to (pkg in blocked), "needsUpdate" to (pkg in legacy)) }
         sessions.forEach { (pkg, s) ->
             feeds[pkg] = mapOf("textureId" to s.texture.id(), "ready" to s.ready,
@@ -820,7 +851,7 @@ object LiveDashboard {
         private var manualMode: LiveDisplayMode? = null
         val orientationLocked get() = manualMode != null
         private val fullMode get() = manualMode ?: LiveDisplayMode.automatic(
-            uri.isNotBlank(), optimized, app.resources.displayMetrics.densityDpi, landscapeChoices[pkg], rotation
+            uri.isNotBlank(), optimized, app.resources.displayMetrics.densityDpi, landscapeChoices[pkg], rotation, lowRam
         )
         private var mode = fullMode.render(isEco)
         private val width get() = mode.width
@@ -974,10 +1005,10 @@ object LiveDashboard {
             val request = LiveDisplayMode(w, h, newDpi)
             val switchOrientation = (w > h) != (logicalWidth > logicalHeight)
             if (switchOrientation) {
-                manualMode = if (w > h) LiveDisplayMode.game(optimized, landscapeChoices[pkg]) else request
+                manualMode = if (w > h) LiveDisplayMode.game(optimized, landscapeChoices[pkg], lowRam) else request
             } else {
                 if (w > h) landscapeChoices[pkg] = request
-                // Selecting FAST, SD or HD must never stop the rotation listener.
+                // Selecting a quality preset must never stop the rotation listener.
                 if (orientationLocked) manualMode = request
             }
             applyResize(updatePolicy = switchOrientation)
@@ -1007,11 +1038,12 @@ object LiveDashboard {
             }
             val renderer = engine?.renderer ?: return null
             val nextTexture = runCatching {
-                renderer.createSurfaceProducer(TextureRegistry.SurfaceLifecycle.manual).also {
-                    it.setSize(targetW, targetH)
-                }
+                renderer.createSurfaceProducer(TextureRegistry.SurfaceLifecycle.manual)
             }.getOrNull() ?: return null
-            val freshSurface = runCatching { nextTexture.surface }.getOrNull()
+            val freshSurface = runCatching {
+                nextTexture.setSize(targetW, targetH)
+                nextTexture.surface
+            }.getOrNull()
             if (freshSurface == null) {
                 runCatching { nextTexture.release() }
                 return null

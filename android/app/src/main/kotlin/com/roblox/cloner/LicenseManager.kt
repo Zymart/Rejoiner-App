@@ -742,7 +742,7 @@ object LicenseManager {
         val attestation = DeviceIdentity.buildSignedAttestation(ctx, key, nonce, timestamp)
 
         val clones = runCatching {
-            RobloxInspector.listInstalledClonesWithLiveTelemetry(ctx).size
+            RobloxInspector.listInstalledClones(ctx).size
         }.getOrDefault(0)
 
         val appVer = runCatching {

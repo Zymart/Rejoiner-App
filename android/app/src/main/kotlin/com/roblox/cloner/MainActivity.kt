@@ -363,7 +363,9 @@ class MainActivity : FlutterActivity() {
                     cloneLabel = args["cloneLabel"]?.toString() ?: "Roblox Delta 1",
                     slotNumber = (args["slotNumber"] as? Number)?.toInt() ?: 1,
                     floatingEnabled = false,
-                    spoofIdentity = args["spoofIdentity"] as? Boolean ?: true,
+                    deltaSource = args["deltaSource"] == true,
+                    spoofIdentity = args["deltaSource"] == true && args["spoofIdentity"] == true,
+                    updateExisting = args["updateExisting"] == true,
                     keepAwake = args["keepAwake"] as? Boolean ?: true,
                     badgeColorArgb = (args["badgeColorArgb"] as? Number)?.toInt() ?: 0xFF00F0FF.toInt(),
                     hueShiftDeg = (args["hueShiftDeg"] as? Number)?.toFloat() ?: 0f,
@@ -436,7 +438,8 @@ class MainActivity : FlutterActivity() {
             "launchClone" -> {
                 val pkg = call.argument<String>("pkg").orEmpty()
                 ioExec.execute {
-                    if (RobloxInspector.isRootAvailable() && pkg.isNotBlank()) {
+                    val delta = pkg in RobloxInspector.deltaPackages(this)
+                    if (delta && RobloxInspector.isRootAvailable()) {
                         runCatching {
                             val rCfg = RejoinerEngine.loadConfig(this)
                             DeviceOptimizer.repairCloneDataPermissions(listOf(pkg))
@@ -447,7 +450,7 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     val ok = LiveDashboard.launch(this, pkg, "") ?: RobloxInspector.launchPackage(this, pkg)
-                    if (ok) DeltaCloneStorage.checkAfterLaunch(this)
+                    if (ok && delta) DeltaCloneStorage.checkAfterLaunch(this)
                     mainHandler.post { result.success(ok) }
                 }
             }
@@ -466,7 +469,7 @@ class MainActivity : FlutterActivity() {
                 val enabled = call.argument<Boolean>("enabled") ?: true
                 val fpsCap = (call.argument<Number>("fpsCap")?.toInt() ?: 15).coerceIn(5, 60)
                 ioExec.execute {
-                    val pkgs = RobloxInspector.listInstalledClones(this).map { it["pkg"].toString() }
+                    val pkgs = RobloxInspector.deltaPackages(this)
                     val count = DeviceOptimizer.applyFFlagsForPackages(this, pkgs, enabled, fpsCap)
                     mainHandler.post { result.success(mapOf("ok" to true, "appliedCount" to count)) }
                 }

@@ -25,7 +25,7 @@ public final class CloneBootstrapProvider extends ContentProvider {
     public static String cloneLabel = "Roblox Delta";
     public static int slotNumber = 1;
     public static boolean floatingEnabled = false;
-    public static boolean spoofIdentity = true;
+    public static boolean spoofIdentity = false;
     public static boolean keepScreenOn = true;
     public static int badgeColor = 0xFF00F0FF;
     public static int tileIndex = 0;
@@ -54,7 +54,7 @@ public final class CloneBootstrapProvider extends ContentProvider {
                 cloneLabel = meta.getString("com.robloxcloner.label", "Roblox Delta");
                 slotNumber = meta.getInt("com.robloxcloner.slot_number", 1);
                 floatingEnabled = false;
-                spoofIdentity = meta.getBoolean("com.robloxcloner.spoof_id", true);
+                spoofIdentity = meta.getBoolean("com.robloxcloner.spoof_id", false);
                 keepScreenOn = meta.getBoolean("com.robloxcloner.keep_awake", true);
                 badgeColor = meta.getInt("com.robloxcloner.badge_color", 0xFF00F0FF);
                 tileIndex = meta.getInt("com.robloxcloner.tile_index", 0);
@@ -64,8 +64,8 @@ public final class CloneBootstrapProvider extends ContentProvider {
 
             if (spoofIdentity) {
                 IdentityHook.install(ctx, clonePkg, spoofedAndroidId);
+                PackageHook.install(ctx, origPkg, clonePkg);
             }
-            PackageHook.install(ctx, origPkg, clonePkg);
 
             // Floating windows are permanently removed — never attach FloatingWindowController.
             Log.i(TAG, "Clone runtime active: " + clonePkg + " (" + cloneLabel + ", slot=" + slotNumber + ", mode=normal)");

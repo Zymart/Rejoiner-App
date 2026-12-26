@@ -128,8 +128,10 @@ class _ConfigureTabState extends State<ConfigureTab> {
                 ? 'Place ${_cfg.targetPlaceId}'
                 : (_cfg.privateServerUrl.isNotEmpty ? 'Custom link' : 'Pick game')));
     final lowPopPart = _cfg.joinLowPopServers ? ' • Low-pop' : '';
+    final deltaCount = widget.clones.where((c) => c.isDelta).length;
+    if (deltaCount == 0 && widget.clones.isNotEmpty) return '$gamePart$lowPopPart';
     final scriptPart = _cfg.scriptMode == 'different'
-        ? ' • Per-clone scripts (${widget.clones.length})'
+        ? ' • Per-clone scripts ($deltaCount)'
         : (_cfg.scripts.isEmpty
             ? ''
             : ' • ${_cfg.scripts.keys.map((id) => id.toUpperCase()).join(" + ")}');
@@ -334,13 +336,13 @@ class _ConfigureTabState extends State<ConfigureTab> {
           children: [
             _switchTile(
               title: 'Low-Lag FPS Optimization',
-              subtitle: 'Starts games at 640×360 & disables Android animations to reduce load.',
+              subtitle: 'Starts games at LITE (512×288) on low-RAM or 4 GB phones and FAST (640×360) on others. Change quality in Live.',
               value: _cfg.fpsOptimization,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(fpsOptimization: v)),
             ),
             _switchTile(
               title: 'Potato FFlags (ClientAppSettings.json)',
-              subtitle: 'Per-clone FPS cap, zero shadows, no PostFX & lowest textures (safe root inject)',
+              subtitle: 'Requests lower graphics settings and an FPS cap for Delta clones.',
               value: _cfg.potatoFFlagsEnabled,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(potatoFFlagsEnabled: v)),
             ),
@@ -356,7 +358,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
               ),
             _switchTile(
               title: 'Wipe Cache & Logs Before Launch',
-              subtitle: 'Clears Roblox HTTP cache & .log files before starting (preserves Delta, accounts & keys)',
+              subtitle: 'Clear cache and logs before opening Delta clones. Leave off to reuse cached files.',
               value: _cfg.wipeCacheBeforeLaunch,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(wipeCacheBeforeLaunch: v)),
             ),
@@ -513,8 +515,8 @@ class _ConfigureTabState extends State<ConfigureTab> {
           accent: CyberColors.amber,
           children: [
             _switchTile(
-              title: 'Auto-Update Clones In-Place',
-              subtitle: 'Auto-downloads new Drive APKs & updates clones without clearing accounts',
+              title: 'Auto-Update Delta Clones',
+              subtitle: 'Downloads new Drive APKs for Delta slots only.',
               value: _cfg.autoUpdateClones,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(autoUpdateClones: v)),
             ),
