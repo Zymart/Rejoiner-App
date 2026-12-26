@@ -126,11 +126,6 @@ object LiveDashboard {
         muted.clear()
         muted.addAll(livePrefs.getStringSet(KEY_MUTED_PKGS, emptySet()).orEmpty())
         ecoMode = livePrefs.getBoolean(KEY_ECO_MODE, false)
-        worker.execute {
-            if (RobloxInspector.isRootAvailable()) {
-                RobloxInspector.execRoot("echo -900 > /proc/${android.os.Process.myPid()}/oom_score_adj 2>/dev/null || true", timeoutSec = 3L)
-            }
-        }
         RootDisplayClient.setListener(rootListener)
         channel = MethodChannel(flutter.dartExecutor.binaryMessenger, "com.roblox.cloner/live").also {
             // Live Dashboard is the default mode for all licensed users (Floating mode removed).
@@ -159,7 +154,7 @@ object LiveDashboard {
                         result.success(null)
                     }
                     "refresh" -> {
-                        if (blocked.isNotEmpty()) scan(generation, moveRunning = false)
+                        if (blocked.isNotEmpty()) scan(generation)
                         result.success(null)
                     }
                     "mode" -> {
@@ -292,7 +287,7 @@ object LiveDashboard {
         selected = true
         app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE).edit().putBoolean(KEY_LIVE_ENABLED, true).apply()
         RejoinerEngine.liveModeChanged(app, true)
-        scan(version, moveRunning = true)
+        scan(version)
     }
 
     private data class Support(val uid: Int? = null, val reason: String = "", val legacy: Boolean = false)
@@ -328,20 +323,19 @@ object LiveDashboard {
         if (status.legacy) legacy.add(pkg) else legacy.remove(pkg)
     }
 
-    private fun scan(version: Long, moveRunning: Boolean) {
+    // A clone launched from the phone may already be in a fullscreen game.
+    // Checking compatibility must never move it onto a private display.
+    private fun scan(version: Long) {
         if (scanning || updating || !enabled()) return
         scanning = true
         publish()
         worker.execute {
             val rows = runCatching {
-                RobloxInspector.listInstalledClonesWithLiveTelemetry(app, forceMemRefresh = moveRunning)
-                    .associate { row ->
-                        val pkg = row["pkg"].toString()
-                        pkg to (support(app, pkg) to (row["isRunning"] == true))
-                    }
+                RobloxInspector.listInstalledClones(app).associate { row ->
+                    val pkg = row["pkg"].toString()
+                    pkg to support(app, pkg)
+                }
             }
-            val optimized = moveRunning && rows.getOrNull()?.values?.any { it.second } == true &&
-                RejoinerEngine.loadConfig(app).fpsOptimization
             main.post {
                 if (version != generation || !enabled()) return@post
                 scanning = false
@@ -352,11 +346,9 @@ object LiveDashboard {
                         notices.remove(stale)
                         legacy.remove(stale)
                     }
-                    for ((pkg, pair) in installed) {
+                    for ((pkg, status) in installed) {
                         if (active.contains(pkg) || pendingRestarts.containsKey(pkg)) continue
-                        val (status, running) = pair
                         record(pkg, status)
-                        if (moveRunning && running && status.uid != null) open(pkg, status.uid, "", optimized)
                     }
                     if (legacy.isEmpty()) message = ""
                 }

@@ -205,8 +205,11 @@ object LiveRelayStreamer {
     }
 
     private fun buildCloneInfoList(ctx: Context): List<CloneMeta> {
-        val installed = runCatching { RobloxInspector.listInstalledClones(ctx) }.getOrDefault(emptyList())
         val activeDisplays = RootDisplayClient.displayIds
+        if (activeDisplays.isEmpty()) return emptyList()
+        val installed = runCatching {
+            RobloxInspector.listInstalledClones(ctx, forStatus = true)
+        }.getOrDefault(emptyList())
         val list = mutableListOf<CloneMeta>()
         for ((idx, item) in installed.withIndex()) {
             val pkg = item["pkg"]?.toString().orEmpty()

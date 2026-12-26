@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../models/clone_models.dart';
 import '../theme/cyber_theme.dart';
 import 'cyber_chrome.dart';
+import 'fullscreen_lite.dart';
 import 'setup_rejoiner_sheet.dart';
 
 /// Complete configuration tab for ReLife Rejoiner, Performance, Webhooks, and Updates.
@@ -334,6 +335,13 @@ class _ConfigureTabState extends State<ConfigureTab> {
           title: 'PERFORMANCE & PERMISSIONS',
           accent: CyberColors.violet,
           children: [
+            const FullscreenLiteButton.expanded(),
+            const SizedBox(height: 6),
+            const Text(
+              'Playing from your home screen? Preview a lower phone resolution before opening Roblox or a clone.',
+              style: TextStyle(color: CyberColors.textSecondary, fontSize: 12, height: 1.4),
+            ),
+            const SizedBox(height: 12),
             _switchTile(
               title: 'Low-Lag FPS Optimization',
               subtitle: 'Starts games at LITE (512×288) on low-RAM or 4 GB phones and FAST (640×360) on others. Change quality in Live.',
@@ -342,7 +350,9 @@ class _ConfigureTabState extends State<ConfigureTab> {
             ),
             _switchTile(
               title: 'Potato FFlags (ClientAppSettings.json)',
-              subtitle: 'Requests lower graphics settings and an FPS cap for Delta clones.',
+              subtitle: _cfg.potatoFFlagsEnabled && _cfg.targetFpsCap < 30
+                  ? 'Your ${_cfg.targetFpsCap} FPS limit can make fullscreen Delta clones look choppy. Try 30 FPS or turn this off.'
+                  : 'Requests lower graphics settings and an FPS cap for Delta clones, including fullscreen.',
               value: _cfg.potatoFFlagsEnabled,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(potatoFFlagsEnabled: v)),
             ),

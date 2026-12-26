@@ -118,7 +118,7 @@ class ClonerBridge {
     };
   }
 
-  static Future<int> applyPotatoFFlagsNow({bool enabled = true, int fpsCap = 15}) async {
+  static Future<int> applyPotatoFFlagsNow({bool enabled = true, int fpsCap = 30}) async {
     final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
       'applyPotatoFFlagsNow',
       {'enabled': enabled, 'fpsCap': fpsCap},

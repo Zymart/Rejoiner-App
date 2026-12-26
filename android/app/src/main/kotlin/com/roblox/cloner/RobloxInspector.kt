@@ -788,6 +788,16 @@ $sizeLines
         return out
     }
 
+    fun playingOnPhone(ctx: Context): Boolean {
+        val focus = execRoot(
+            "dumpsys window displays 2>/dev/null | grep -E 'Display: mDisplayId=|mCurrentFocus=.*com[.]roblox[.]'",
+            timeoutSec = 3L
+        )
+        val pkg = FullscreenGame.phonePackage(focus) ?: return false
+        if (pkg == ctx.packageName) return false
+        return pkg == "com.roblox.client" || listInstalledClones(ctx, forStatus = true).any { it["pkg"] == pkg }
+    }
+
     fun hasDeltaMarker(ai: android.content.pm.ApplicationInfo): Boolean =
         RobloxEdition.hasDeltaMarker(File(ai.sourceDir)) ||
             ai.splitSourceDirs.orEmpty().any { RobloxEdition.hasDeltaMarker(File(it)) }

@@ -17,6 +17,8 @@ import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     companion object {
+        @Volatile var resumed = false
+            private set
         private const val METHOD_CHANNEL = "com.roblox.cloner/engine"
         private const val PROGRESS_CHANNEL = "com.roblox.cloner/progress"
         private const val REQ_PICK_APK = 4109
@@ -35,10 +37,21 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        FullscreenLite.recover(applicationContext)
         // Automatically restore Rejoiner state after self-update or process restart
         ioExec.execute {
             RejoinerEngine.restoreIfPersisted(this)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+    }
+
+    override fun onPause() {
+        resumed = false
+        super.onPause()
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -94,6 +107,12 @@ class MainActivity : FlutterActivity() {
 
     private fun handleMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "fullscreenLite" -> {
+                val action = call.argument<String>("action") ?: "state"
+                FullscreenLite.request(applicationContext, action) { response ->
+                    mainHandler.post { result.success(response) }
+                }
+            }
             "getLicenseStatus" -> {
                 val forceCheck = call.argument<Boolean>("forceCheck") ?: true
                 ioExec.execute {
@@ -442,7 +461,6 @@ class MainActivity : FlutterActivity() {
                     if (delta && RobloxInspector.isRootAvailable()) {
                         runCatching {
                             val rCfg = RejoinerEngine.loadConfig(this)
-                            DeviceOptimizer.repairCloneDataPermissions(listOf(pkg))
                             if (rCfg.wipeCacheBeforeLaunch && !LiveDashboard.hosting(pkg)) {
                                 DeviceOptimizer.wipeCacheAndLogsBeforeLaunch(pkg)
                             }
@@ -467,7 +485,7 @@ class MainActivity : FlutterActivity() {
 
             "applyPotatoFFlagsNow" -> {
                 val enabled = call.argument<Boolean>("enabled") ?: true
-                val fpsCap = (call.argument<Number>("fpsCap")?.toInt() ?: 15).coerceIn(5, 60)
+                val fpsCap = (call.argument<Number>("fpsCap")?.toInt() ?: 30).coerceIn(5, 60)
                 ioExec.execute {
                     val pkgs = RobloxInspector.deltaPackages(this)
                     val count = DeviceOptimizer.applyFFlagsForPackages(this, pkgs, enabled, fpsCap)

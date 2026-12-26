@@ -132,8 +132,8 @@ object RejoinerEngine {
         val keepAwake: Boolean = true,
         val fpsOptimization: Boolean = true,
         val potatoFFlagsEnabled: Boolean = false,
-        val targetFpsCap: Int = 15,
-        val wipeCacheBeforeLaunch: Boolean = true,
+        val targetFpsCap: Int = 30,
+        val wipeCacheBeforeLaunch: Boolean = false,
         val slimCloneApk: Boolean = false,
         val webhookEnabled: Boolean = false,
         val webhookUrl: String = "",
@@ -243,8 +243,8 @@ object RejoinerEngine {
                     keepAwake = obj.optBoolean("keepAwake", true),
                     fpsOptimization = obj.optBoolean("fpsOptimization", true),
                     potatoFFlagsEnabled = obj.optBoolean("potatoFFlagsEnabled", false),
-                    targetFpsCap = obj.optInt("targetFpsCap", 15).coerceIn(5, 60),
-                    wipeCacheBeforeLaunch = obj.optBoolean("wipeCacheBeforeLaunch", true),
+                    targetFpsCap = obj.optInt("targetFpsCap", 30).coerceIn(5, 60),
+                    wipeCacheBeforeLaunch = obj.optBoolean("wipeCacheBeforeLaunch", false),
                     slimCloneApk = obj.optBoolean("slimCloneApk", false),
                     webhookEnabled = obj.optBoolean("webhookEnabled", false),
                     webhookUrl = obj.optString("webhookUrl", "").trim(),
@@ -415,7 +415,6 @@ object RejoinerEngine {
                 runCatching {
                     val pkgs = RobloxInspector.deltaPackages(appCtx)
                     DeviceOptimizer.applyFFlagsForPackages(appCtx, pkgs, cfg.potatoFFlagsEnabled, cfg.targetFpsCap)
-                    if (cfg.fpsOptimization) DeviceOptimizer.disableSystemAnimations()
                 }
             }.apply { isDaemon = true; start() }
         }
@@ -569,7 +568,6 @@ object RejoinerEngine {
         if (RobloxInspector.isRootAvailable()) {
             Thread {
                 runCatching {
-                    if (cfg.fpsOptimization) DeviceOptimizer.disableSystemAnimations()
                     val pkgs = RobloxInspector.deltaPackages(appCtx)
                     DeviceOptimizer.applyFFlagsForPackages(appCtx, pkgs, cfg.potatoFFlagsEnabled, cfg.targetFpsCap)
                 }
@@ -586,63 +584,7 @@ object RejoinerEngine {
         ctx.assets.open("rejoiner_rotation.sh").bufferedReader().use { it.readText() }
             .replace("\r\n", "\n") + "\n"
 
-    private fun prepareDisplay(ctx: Context, applyAnimZero: Boolean, generation: Long) {
-        if (!running.get() || LiveDashboard.enabled() || LiveDashboard.isPersistedEnabled(ctx)) return
-        val pathPrefix = "export PATH=/system/bin:/system/xbin:/vendor/bin:/product/bin:/sbin:\$PATH; "
-        val out = RobloxInspector.execRoot(
-            pathPrefix +
-                "wm size 2>/dev/null; echo '---'; wm density 2>/dev/null",
-            timeoutSec = 15L
-        )
-        val parts = out.split("---")
-        val sizeText = parts.getOrNull(0).orEmpty()
-        val densityText = parts.getOrNull(1).orEmpty()
-        // Prefer Override size/density if present, else Physical, else Android DisplayMetrics fallback
-        val sizeMatch = Regex("""Override size:\s*(\d+)x(\d+)""").find(sizeText)
-            ?: Regex("""Physical size:\s*(\d+)x(\d+)""").find(sizeText)
-        val dpiMatch = Regex("""Override density:\s*(\d+)""").find(densityText)
-            ?: Regex("""Physical density:\s*(\d+)""").find(densityText)
-
-        val dm = ctx.resources.displayMetrics
-        val wmFallback = ctx.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
-        val realPt = android.graphics.Point()
-        if (wmFallback != null) {
-            @Suppress("DEPRECATION")
-            runCatching { wmFallback.defaultDisplay.getRealSize(realPt) }
-        }
-
-        val w = sizeMatch?.groupValues?.get(1)?.toIntOrNull()
-            ?: (if (realPt.x > 0) realPt.x else dm.widthPixels)
-        val h = sizeMatch?.groupValues?.get(2)?.toIntOrNull()
-            ?: (if (realPt.y > 0) realPt.y else dm.heightPixels)
-        val currentDpi = dpiMatch?.groupValues?.get(1)?.toIntOrNull()
-            ?: dm.densityDpi
-
-        val cmds = mutableListOf<String>()
-        // Keep Developer Options "Smallest width" = 720dp (e.g. 720x1280 -> 160dpi, 1080x1920 -> 240dpi)
-        if (w > 0 && h > 0 && currentDpi > 0) {
-            val shortSide = minOf(w, h)
-            val currentSw = (shortSide * 160f) / currentDpi
-            val targetDpi = Math.round((shortSide * 160f) / 720f).coerceIn(120, 640)
-            if (kotlin.math.abs(currentSw - 720f) > 4f && targetDpi != currentDpi) {
-                cmds.add("wm density $targetDpi >/dev/null 2>&1 || true")
-                cmds.add("cmd window density $targetDpi >/dev/null 2>&1 || true")
-                cmds.add("settings put secure display_density_forced $targetDpi >/dev/null 2>&1 || true")
-                cmds.add("settings put global display_density_forced $targetDpi >/dev/null 2>&1 || true")
-            }
-        }
-
-        if (applyAnimZero) {
-            cmds.add("settings put global window_animation_scale 0 >/dev/null 2>&1 || true")
-            cmds.add("settings put global transition_animation_scale 0 >/dev/null 2>&1 || true")
-            cmds.add("settings put global animator_duration_scale 0 >/dev/null 2>&1 || true")
-        }
-
-        if (running.get() && generation == displayGeneration.get() && !LiveDashboard.enabled() && cmds.isNotEmpty()) {
-            RobloxInspector.execRoot(pathPrefix + cmds.joinToString("; "), timeoutSec = 15L)
-        }
-    }
-
+    // Physical display sizing is now exclusively an explicit Fullscreen Lite action.
     // An upgrade can interrupt an older session before it releases the device lock.
     // New sessions never save or enforce rotation settings.
     private fun restoreLegacyRotation(ctx: Context) {
@@ -733,9 +675,22 @@ object RejoinerEngine {
         val generation = displayGeneration.get()
         val cfg = loadConfig(ctx)
         val root = RobloxInspector.isRootAvailable()
+        // Check only on the regular service tick while ReLife is in the background.
+        // Display 0 is the phone. A game on a Live virtual display must not pause rejoining.
+        if (root && !MainActivity.resumed && RobloxInspector.playingOnPhone(ctx)) {
+            lastTickAtMs = System.currentTimeMillis()
+            // Never run a delayed cold reset against a game the user opened by hand.
+            pendingFreshReset.set(false)
+            slotStates.values.forEach {
+                it.hiddenWindowStrikes = 0
+                it.freezeStrikes = 0
+                it.lastCpuTicks = -1L
+                it.disconnectStrikes = 0
+            }
+            return
+        }
         if (root && pendingDisplaySetup.getAndSet(false) && !LiveDashboard.enabled() && !LiveDashboard.isPersistedEnabled(ctx)) {
             runCatching { restoreLegacyRotation(ctx) }
-            runCatching { prepareDisplay(ctx, cfg.fpsOptimization, generation) }
             if (!running.get()) return
             RejoinerOverlayController.refreshGeometry(ctx)
         }
@@ -1410,7 +1365,6 @@ object RejoinerEngine {
         // and sync per-clone Potato FFlags only when explicitly enabled (never touches Delta runtime or login data).
         if (st.usesDelta && RobloxInspector.isRootAvailable()) {
             runCatching {
-                DeviceOptimizer.repairCloneDataPermissions(listOf(pkg))
                 if (cfg.wipeCacheBeforeLaunch) {
                     if (LiveDashboard.hosting(pkg)) RobloxInspector.stopPackage(pkg)
                     DeviceOptimizer.wipeCacheAndLogsBeforeLaunch(pkg)

@@ -17,6 +17,8 @@ class RejoinerBootReceiver : BroadcastReceiver() {
             }
             Intent.ACTION_BOOT_COMPLETED,
             "android.intent.action.QUICKBOOT_POWERON" -> {
+                val pending = goAsync()
+                FullscreenLite.recover(context.applicationContext, reboot = true) { pending.finish() }
                 val cfg = RejoinerEngine.loadConfig(context)
                 if (cfg.autoStartOnBoot && LicenseManager.getSavedKey(context).isNotBlank()) {
                     runCatching { RejoinerService.startService(context) }

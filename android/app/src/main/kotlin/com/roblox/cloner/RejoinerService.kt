@@ -78,7 +78,6 @@ class RejoinerService : Service() {
                 if (RejoinerEngine.loadConfig(this).keepAwake) {
                     acquireWakeLock()
                 }
-                protectProcessFromOom()
                 RejoinerEngine.start(this, skipPurge = false, restoreFromSaved = false)
                 return START_STICKY
             }
@@ -99,22 +98,9 @@ class RejoinerService : Service() {
                 if (RejoinerEngine.loadConfig(this).keepAwake) {
                     acquireWakeLock()
                 }
-                protectProcessFromOom()
                 RejoinerEngine.start(this, skipPurge = true, restoreFromSaved = true)
                 return START_STICKY
             }
-        }
-    }
-
-    private fun protectProcessFromOom() {
-        Thread {
-            if (RobloxInspector.isRootAvailable()) {
-                val pid = android.os.Process.myPid()
-                RobloxInspector.execRoot("echo -900 > /proc/$pid/oom_score_adj 2>/dev/null || true", timeoutSec = 3L)
-            }
-        }.apply {
-            isDaemon = true
-            start()
         }
     }
 
