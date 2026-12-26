@@ -197,6 +197,54 @@ class ClonerBridge {
     return {
       'ok': res?['ok'] == true,
       'challengeId': res?['challengeId']?.toString() ?? '',
+      'cooldownSec': (res?['cooldownSec'] as num?)?.toInt() ?? 30,
+      'code': res?['code']?.toString() ?? '',
+      'message': res?['message']?.toString() ?? '',
+    };
+  }
+
+  static Future<Map<String, dynamic>> resendAppLoginCode(
+    String challengeId, {
+    String? serverUrl,
+  }) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'resendAppLoginCode',
+      {
+        'challengeId': challengeId.trim(),
+        if (serverUrl != null && serverUrl.trim().isNotEmpty) 'serverUrl': serverUrl.trim(),
+      },
+    );
+    return {
+      'ok': res?['ok'] == true,
+      'challengeId': res?['challengeId']?.toString() ?? challengeId.trim(),
+      'cooldownSec': (res?['cooldownSec'] as num?)?.toInt() ?? 30,
+      'code': res?['code']?.toString() ?? '',
+      'message': res?['message']?.toString() ?? '',
+    };
+  }
+
+  static Future<Map<String, dynamic>> resetAppAccountKeyHwid(
+    String selectionToken,
+    String keyId, {
+    String? serverUrl,
+  }) async {
+    final res = await _method.invokeMethod<Map<dynamic, dynamic>>(
+      'resetAppAccountKeyHwid',
+      {
+        'selectionToken': selectionToken.trim(),
+        'keyId': keyId.trim(),
+        if (serverUrl != null && serverUrl.trim().isNotEmpty) 'serverUrl': serverUrl.trim(),
+      },
+    );
+    final rawKeys = (res?['keys'] as List<dynamic>?) ?? const [];
+    final parsedKeys = rawKeys
+        .whereType<Map>()
+        .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+        .toList();
+    return {
+      'ok': res?['ok'] == true,
+      'resetKeyId': res?['resetKeyId']?.toString() ?? keyId.trim(),
+      'keys': parsedKeys,
       'code': res?['code']?.toString() ?? '',
       'message': res?['message']?.toString() ?? '',
     };

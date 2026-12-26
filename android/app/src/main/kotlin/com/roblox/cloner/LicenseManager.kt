@@ -159,12 +159,88 @@ object LicenseManager {
                 "ok" to ok,
                 "challengeId" to json.optString("challengeId", ""),
                 "expiresInSec" to json.optInt("expiresInSec", 300),
+                "cooldownSec" to json.optInt("cooldownSec", 30),
                 "code" to json.optString("code", if (ok) "OTP_SENT" else "HTTP_$code"),
                 "message" to json.optString("message", if (ok) "Verification code sent to your website Notifications tab!" else "Login failed ($code)")
             )
         } catch (t: Throwable) {
             mapOf("ok" to false, "code" to "NETWORK_ERROR", "message" to "Network error: ${t.message ?: t.javaClass.simpleName}")
         }
+    }
+
+    fun resendEmailLoginCode(
+        ctx: Context,
+        challengeId: String,
+        serverUrlOverride: String? = null
+    ): Map<String, Any?> {
+        if (!serverUrlOverride.isNullOrBlank()) {
+            setServerUrl(ctx, serverUrlOverride)
+        }
+        val baseUrl = getServerUrl(ctx)
+        if (challengeId.isBlank()) {
+            return mapOf("ok" to false, "code" to "INVALID_CHALLENGE", "message" to "Sign in again to request a new code.")
+        }
+        val payload = JSONObject().apply {
+            put("action", "resendCode")
+            put("challengeId", challengeId.trim())
+        }
+        return try {
+            val conn = (URL("$baseUrl/api/app-auth").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15000
+                readTimeout = 20000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val bodyStr = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val json = JSONObject(bodyStr.ifBlank { "{}" })
+            val ok = code in 200..299 && json.optBoolean("ok", false)
+            mapOf(
+                "ok" to ok,
+                "challengeId" to json.optString("challengeId", challengeId.trim()),
+                "cooldownSec" to json.optInt("cooldownSec", json.optInt("waitSec", 30)),
+                "code" to json.optString("code", if (ok) "OTP_RESENT" else "HTTP_$code"),
+                "message" to json.optString("message", if (ok) "A new 6-digit code was sent to your website Notifications tab!" else "Could not resend code ($code)")
+            )
+        } catch (t: Throwable) {
+            mapOf("ok" to false, "code" to "NETWORK_ERROR", "message" to "Network error: ${t.message ?: t.javaClass.simpleName}")
+        }
+    }
+
+    private fun parsePickerKeys(json: JSONObject): List<Map<String, Any?>> {
+        val keysArr = json.optJSONArray("keys") ?: JSONArray()
+        val keysList = mutableListOf<Map<String, Any?>>()
+        for (i in 0 until keysArr.length()) {
+            val obj = keysArr.optJSONObject(i) ?: continue
+            keysList.add(
+                mapOf(
+                    "keyId" to obj.optString("keyId", ""),
+                    "keyPreview" to obj.optString("keyPreview", ""),
+                    "label" to obj.optString("label", ""),
+                    "tier" to obj.optString("tier", "standard"),
+                    "maxClones" to obj.optInt("maxClones", 9),
+                    "durationDays" to obj.optInt("durationDays", 0),
+                    "firstActivatedAt" to obj.optString("firstActivatedAt", ""),
+                    "expiresAt" to obj.optString("expiresAt", ""),
+                    "hwidBound" to obj.optBoolean("hwidBound", false),
+                    "boundDeviceLabel" to obj.optString("boundDeviceLabel", ""),
+                    "boundToThisDevice" to obj.optBoolean("boundToThisDevice", false),
+                    "boundToOtherDevice" to obj.optBoolean("boundToOtherDevice", false),
+                    "canResetHwid" to obj.optBoolean("canResetHwid", false),
+                    "nextSelfHwidResetAt" to obj.optString("nextSelfHwidResetAt", ""),
+                    "expired" to obj.optBoolean("expired", false),
+                    "banned" to obj.optBoolean("banned", false),
+                    "selectable" to obj.optBoolean("selectable", false),
+                    "stateReason" to obj.optString("stateReason", "")
+                )
+            )
+        }
+        return keysList
     }
 
     fun verifyEmailLoginCode(
@@ -222,31 +298,7 @@ object LicenseManager {
                 )
             }
 
-            val keysArr = json.optJSONArray("keys") ?: JSONArray()
-            val keysList = mutableListOf<Map<String, Any?>>()
-            for (i in 0 until keysArr.length()) {
-                val obj = keysArr.optJSONObject(i) ?: continue
-                keysList.add(
-                    mapOf(
-                        "keyId" to obj.optString("keyId", ""),
-                        "keyPreview" to obj.optString("keyPreview", ""),
-                        "label" to obj.optString("label", ""),
-                        "tier" to obj.optString("tier", "standard"),
-                        "maxClones" to obj.optInt("maxClones", 9),
-                        "durationDays" to obj.optInt("durationDays", 0),
-                        "firstActivatedAt" to obj.optString("firstActivatedAt", ""),
-                        "expiresAt" to obj.optString("expiresAt", ""),
-                        "hwidBound" to obj.optBoolean("hwidBound", false),
-                        "boundDeviceLabel" to obj.optString("boundDeviceLabel", ""),
-                        "boundToThisDevice" to obj.optBoolean("boundToThisDevice", false),
-                        "boundToOtherDevice" to obj.optBoolean("boundToOtherDevice", false),
-                        "expired" to obj.optBoolean("expired", false),
-                        "banned" to obj.optBoolean("banned", false),
-                        "selectable" to obj.optBoolean("selectable", false),
-                        "stateReason" to obj.optString("stateReason", "")
-                    )
-                )
-            }
+            val keysList = parsePickerKeys(json)
 
             mapOf(
                 "ok" to true,
@@ -306,31 +358,7 @@ object LicenseManager {
                     "message" to json.optString("message", "Could not refresh keys.")
                 )
             }
-            val keysArr = json.optJSONArray("keys") ?: JSONArray()
-            val keysList = mutableListOf<Map<String, Any?>>()
-            for (i in 0 until keysArr.length()) {
-                val obj = keysArr.optJSONObject(i) ?: continue
-                keysList.add(
-                    mapOf(
-                        "keyId" to obj.optString("keyId", ""),
-                        "keyPreview" to obj.optString("keyPreview", ""),
-                        "label" to obj.optString("label", ""),
-                        "tier" to obj.optString("tier", "standard"),
-                        "maxClones" to obj.optInt("maxClones", 9),
-                        "durationDays" to obj.optInt("durationDays", 0),
-                        "firstActivatedAt" to obj.optString("firstActivatedAt", ""),
-                        "expiresAt" to obj.optString("expiresAt", ""),
-                        "hwidBound" to obj.optBoolean("hwidBound", false),
-                        "boundDeviceLabel" to obj.optString("boundDeviceLabel", ""),
-                        "boundToThisDevice" to obj.optBoolean("boundToThisDevice", false),
-                        "boundToOtherDevice" to obj.optBoolean("boundToOtherDevice", false),
-                        "expired" to obj.optBoolean("expired", false),
-                        "banned" to obj.optBoolean("banned", false),
-                        "selectable" to obj.optBoolean("selectable", false),
-                        "stateReason" to obj.optString("stateReason", "")
-                    )
-                )
-            }
+            val keysList = parsePickerKeys(json)
             mapOf(
                 "ok" to true,
                 "keys" to keysList,
@@ -341,6 +369,64 @@ object LicenseManager {
                 "ok" to false,
                 "code" to "NETWORK_ERROR",
                 "message" to "Network error: ${t.message ?: t.javaClass.simpleName}"
+            )
+        }
+    }
+
+    fun resetAccountKeyHwid(
+        ctx: Context,
+        selectionToken: String,
+        keyId: String,
+        serverUrlOverride: String? = null
+    ): Map<String, Any?> {
+        if (!serverUrlOverride.isNullOrBlank()) {
+            setServerUrl(ctx, serverUrlOverride)
+        }
+        val baseUrl = getServerUrl(ctx)
+        if (selectionToken.isBlank() || keyId.isBlank()) {
+            return mapOf("ok" to false, "code" to "INVALID_SELECTION", "message" to "Pick a key to reset first.")
+        }
+        val hwHash = DeviceIdentity.computeHardwareHash()
+        val payload = JSONObject().apply {
+            put("action", "resetKeyHwid")
+            put("selectionToken", selectionToken.trim())
+            put("keyId", keyId.trim())
+            put("hardwareHash", hwHash)
+        }
+        return try {
+            val conn = (URL("$baseUrl/api/app-auth").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15000
+                readTimeout = 20000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val bodyStr = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val json = JSONObject(bodyStr.ifBlank { "{}" })
+            val ok = code in 200..299 && json.optBoolean("ok", false)
+            if (!ok) {
+                return mapOf(
+                    "ok" to false,
+                    "code" to json.optString("code", "RESET_FAILED"),
+                    "message" to json.optString("message", "Could not reset HWID ($code).")
+                )
+            }
+            mapOf(
+                "ok" to true,
+                "resetKeyId" to json.optString("resetKeyId", keyId.trim()),
+                "keys" to parsePickerKeys(json),
+                "message" to json.optString("message", "HWID reset! You can now select this key.")
+            )
+        } catch (t: Throwable) {
+            mapOf(
+                "ok" to false,
+                "code" to "NETWORK_ERROR",
+                "message" to "Reset error: ${t.message ?: t.javaClass.simpleName}"
             )
         }
     }

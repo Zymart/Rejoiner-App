@@ -130,12 +130,31 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+            "resendAppLoginCode" -> {
+                val challengeId = call.argument<String>("challengeId").orEmpty()
+                val serverUrl = call.argument<String>("serverUrl")
+                ioExec.execute {
+                    val res = LicenseManager.resendEmailLoginCode(this, challengeId, serverUrl)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
             "verifyAppLoginCode" -> {
                 val challengeId = call.argument<String>("challengeId").orEmpty()
                 val code = call.argument<String>("code").orEmpty()
                 val serverUrl = call.argument<String>("serverUrl")
                 ioExec.execute {
                     val res = LicenseManager.verifyEmailLoginCode(this, challengeId, code, serverUrl)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "resetAppAccountKeyHwid" -> {
+                val selectionToken = call.argument<String>("selectionToken").orEmpty()
+                val keyId = call.argument<String>("keyId").orEmpty()
+                val serverUrl = call.argument<String>("serverUrl")
+                ioExec.execute {
+                    val res = LicenseManager.resetAccountKeyHwid(this, selectionToken, keyId, serverUrl)
                     mainHandler.post { result.success(res) }
                 }
             }

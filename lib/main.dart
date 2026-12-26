@@ -646,6 +646,58 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     }
   }
 
+  Future<Map<String, dynamic>> _resendEmailLoginCode(String challengeId, String serverUrl) async {
+    if (_checkingLicense) return const {'ok': false, 'message': 'Please wait...'};
+    setState(() => _checkingLicense = true);
+    try {
+      final res = await ClonerBridge.resendAppLoginCode(challengeId, serverUrl: serverUrl);
+      if (!mounted) return res;
+      setState(() => _checkingLicense = false);
+      if (res['ok'] == true) {
+        _snack(res['message']?.toString() ?? 'A new 6-digit code was sent to your website Notifications tab!');
+      } else {
+        _snack(res['message']?.toString() ?? 'Could not resend code.', error: true);
+      }
+      return res;
+    } catch (e) {
+      if (mounted) {
+        setState(() => _checkingLicense = false);
+        _snack('Resend error: $e', error: true);
+      }
+      return {'ok': false, 'message': 'Resend error: $e'};
+    }
+  }
+
+  Future<Map<String, dynamic>> _resetAccountKeyHwid(
+    String selectionToken,
+    String keyId,
+    String serverUrl,
+  ) async {
+    if (_checkingLicense) return const {'ok': false, 'message': 'Please wait...'};
+    setState(() => _checkingLicense = true);
+    try {
+      final res = await ClonerBridge.resetAppAccountKeyHwid(
+        selectionToken,
+        keyId,
+        serverUrl: serverUrl,
+      );
+      if (!mounted) return res;
+      setState(() => _checkingLicense = false);
+      if (res['ok'] == true) {
+        _snack(res['message']?.toString() ?? 'HWID reset! You can now select this key and tap Use Key.');
+      } else {
+        _snack(res['message']?.toString() ?? 'HWID reset failed.', error: true);
+      }
+      return res;
+    } catch (e) {
+      if (mounted) {
+        setState(() => _checkingLicense = false);
+        _snack('Reset error: $e', error: true);
+      }
+      return {'ok': false, 'message': 'Reset error: $e'};
+    }
+  }
+
   Future<Map<String, dynamic>> _verifyEmailLoginCode(String challengeId, String code, String serverUrl) async {
     if (_checkingLicense) return const {'ok': false, 'message': 'Please wait...'};
     setState(() => _checkingLicense = true);
@@ -1458,8 +1510,10 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
           initialInfo: lic,
           busy: _checkingLicense || _loading,
           onStartEmailLogin: _startEmailLogin,
+          onResendLoginCode: _resendEmailLoginCode,
           onVerifyLoginCode: _verifyEmailLoginCode,
           onRefreshAccountKeys: _refreshAccountKeys,
+          onResetAccountKeyHwid: _resetAccountKeyHwid,
           onSelectAccountKey: _selectAccountKey,
           onOpenDashboard: (url) => ClonerBridge.openExternalUrl(url),
         ),
@@ -2703,8 +2757,10 @@ class _LicenseGateView extends StatefulWidget {
   final LicenseStatusInfo? initialInfo;
   final bool busy;
   final Future<Map<String, dynamic>> Function(String email, String password, String serverUrl) onStartEmailLogin;
+  final Future<Map<String, dynamic>> Function(String challengeId, String serverUrl) onResendLoginCode;
   final Future<Map<String, dynamic>> Function(String challengeId, String code, String serverUrl) onVerifyLoginCode;
   final Future<Map<String, dynamic>> Function(String selectionToken, String serverUrl) onRefreshAccountKeys;
+  final Future<Map<String, dynamic>> Function(String selectionToken, String keyId, String serverUrl) onResetAccountKeyHwid;
   final Future<void> Function(String selectionToken, String keyId, String serverUrl) onSelectAccountKey;
   final Future<bool> Function(String url) onOpenDashboard;
 
@@ -2712,8 +2768,10 @@ class _LicenseGateView extends StatefulWidget {
     required this.initialInfo,
     required this.busy,
     required this.onStartEmailLogin,
+    required this.onResendLoginCode,
     required this.onVerifyLoginCode,
     required this.onRefreshAccountKeys,
+    required this.onResetAccountKeyHwid,
     required this.onSelectAccountKey,
     required this.onOpenDashboard,
   });
@@ -2732,6 +2790,8 @@ class _LicenseGateViewState extends State<_LicenseGateView> with WidgetsBindingO
   bool _showUrl = false;
   bool _refreshingKeys = false;
   Timer? _keyPollTimer;
+  Timer? _resendTimer;
+  int _resendCooldownSec = 0;
   String _challengeId = '';
   String _selectionToken = '';
   String _accountLabel = '';
@@ -2790,11 +2850,13 @@ class _LicenseGateViewState extends State<_LicenseGateView> with WidgetsBindingO
             .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
             .toList();
         final prevCount = _accountKeys.length;
-        final prevIds = _accountKeys.map((k) => k['keyId']?.toString() ?? '').toSet();
-        final nextIds = list.map((k) => k['keyId']?.toString() ?? '').toSet();
-        final changed = prevCount != list.length ||
-            prevIds.length != nextIds.length ||
-            !prevIds.containsAll(nextIds);
+        final prevSig = _accountKeys
+            .map((k) => '${k['keyId']}|${k['selectable']}|${k['hwidBound']}|${k['canResetHwid']}')
+            .join(',');
+        final nextSig = list
+            .map((k) => '${k['keyId']}|${k['selectable']}|${k['hwidBound']}|${k['canResetHwid']}')
+            .join(',');
+        final changed = prevCount != list.length || prevSig != nextSig;
         // Keep selection valid; never auto-pick so user explicitly clicks the key & hits Use Key
         final keepSelected = list.any(
           (k) => k['keyId']?.toString() == _selectedKeyId && k['selectable'] == true,
@@ -2833,12 +2895,44 @@ class _LicenseGateViewState extends State<_LicenseGateView> with WidgetsBindingO
   @override
   void dispose() {
     _stopKeyPolling();
+    _resendTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _emailCtrl.dispose();
     _passCtrl.dispose();
     _otpCtrl.dispose();
     _urlCtrl.dispose();
     super.dispose();
+  }
+
+  void _startResendCooldown([int sec = 30]) {
+    _resendTimer?.cancel();
+    if (!mounted) return;
+    setState(() => _resendCooldownSec = sec.clamp(0, 120));
+    if (sec <= 0) return;
+    _resendTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      if (_resendCooldownSec <= 1) {
+        t.cancel();
+        setState(() => _resendCooldownSec = 0);
+      } else {
+        setState(() => _resendCooldownSec -= 1);
+      }
+    });
+  }
+
+  String _formatResetWait(String iso) {
+    if (iso.isEmpty) return '';
+    final dt = DateTime.tryParse(iso);
+    if (dt == null) return '';
+    final diff = dt.difference(DateTime.now());
+    if (diff.isNegative || diff.inSeconds <= 0) return '';
+    final h = diff.inHours;
+    final m = diff.inMinutes % 60;
+    if (h > 0) return '${h}h ${m}m';
+    return '${m.clamp(1, 59)}m';
   }
 
   String _cleanBaseUrl() {
@@ -2864,9 +2958,221 @@ class _LicenseGateViewState extends State<_LicenseGateView> with WidgetsBindingO
         _localNotice = res['message']?.toString() ??
             '6-digit code sent to your ReLife website Notifications tab!';
       });
+      _startResendCooldown((res['cooldownSec'] as num?)?.toInt() ?? 30);
     } else {
       setState(() {
         _localError = res['message']?.toString() ?? 'Could not sign in. Check your Gmail & password.';
+      });
+    }
+  }
+
+  Future<void> _resendOtpCode() async {
+    if (widget.busy || _resendCooldownSec > 0 || _challengeId.isEmpty) return;
+    setState(() {
+      _localError = '';
+      _localNotice = '';
+    });
+    var res = await widget.onResendLoginCode(_challengeId, _cleanBaseUrl());
+    if (!mounted) return;
+    // If the old challenge expired and credentials are still in memory, start a fresh challenge seamlessly
+    if (res['ok'] != true &&
+        res['code'] == 'CODE_EXPIRED' &&
+        _emailCtrl.text.trim().isNotEmpty &&
+        _passCtrl.text.isNotEmpty) {
+      res = await widget.onStartEmailLogin(_emailCtrl.text.trim(), _passCtrl.text, _cleanBaseUrl());
+      if (!mounted) return;
+      if (res['ok'] == true && (res['challengeId']?.toString().isNotEmpty ?? false)) {
+        _challengeId = res['challengeId'].toString();
+      }
+    }
+    if (res['ok'] == true) {
+      setState(() {
+        _otpCtrl.clear();
+        _localNotice = res['message']?.toString() ??
+            'A new 6-digit code was sent to your website Notifications tab!';
+      });
+      _startResendCooldown((res['cooldownSec'] as num?)?.toInt() ?? 30);
+    } else {
+      final wait = (res['cooldownSec'] as num?)?.toInt() ?? 0;
+      if (res['code'] == 'RESEND_COOLDOWN' && wait > 0) {
+        _startResendCooldown(wait);
+      }
+      setState(() {
+        _localError = res['message']?.toString() ?? 'Could not resend verification code.';
+      });
+    }
+  }
+
+  Future<void> _openResetHwidPicker() async {
+    final boundKeys = _accountKeys
+        .where((k) => k['hwidBound'] == true && k['expired'] != true && k['banned'] != true)
+        .toList();
+    if (boundKeys.isEmpty || !mounted) return;
+
+    final pickedKeyId = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: CyberColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: CyberColors.amber.withValues(alpha: 0.55)),
+        ),
+        title: const Row(
+          children: [
+            Icon(Icons.restart_alt_rounded, color: CyberColors.amber, size: 22),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Free HWID Reset (1/Day)',
+                style: TextStyle(color: CyberColors.textPrimary, fontSize: 14.5, fontWeight: FontWeight.w800),
+              ),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Pick which linked key you want to unlink so you can use it on this device (1 free reset per 24 hours per key):',
+                style: TextStyle(color: CyberColors.textSecondary, fontSize: 11.5, height: 1.35),
+              ),
+              const SizedBox(height: 12),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 260),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: boundKeys.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 8),
+                  itemBuilder: (_, idx) {
+                    final k = boundKeys[idx];
+                    final keyId = k['keyId']?.toString() ?? '';
+                    final canReset = k['canResetHwid'] == true;
+                    final wait = _formatResetWait(k['nextSelfHwidResetAt']?.toString() ?? '');
+                    final isOwnerKey = k['tier']?.toString() == 'owner';
+                    final label = isOwnerKey
+                        ? 'OWNER KEY'
+                        : ((k['label']?.toString().isNotEmpty ?? false) ? k['label'].toString() : 'ReLife Key');
+                    final device = k['boundDeviceLabel']?.toString().isNotEmpty == true
+                        ? k['boundDeviceLabel'].toString()
+                        : 'Linked Device';
+
+                    return Container(
+                      padding: const EdgeInsets.all(11),
+                      decoration: BoxDecoration(
+                        color: CyberColors.surfaceElevated,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: canReset
+                              ? CyberColors.amber.withValues(alpha: 0.55)
+                              : CyberColors.border.withValues(alpha: 0.4),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  label,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: CyberColors.textPrimary,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  k['keyPreview']?.toString() ?? '',
+                                  style: const TextStyle(
+                                    color: CyberColors.textSecondary,
+                                    fontSize: 10.5,
+                                    fontFamily: 'monospace',
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  'Device: $device',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: CyberColors.cyan,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          if (canReset)
+                            ElevatedButton(
+                              onPressed: () => Navigator.pop(ctx, keyId),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: CyberColors.amber,
+                                foregroundColor: CyberColors.bg,
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                minimumSize: const Size(0, 34),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                              ),
+                              child: const Text(
+                                'RESET',
+                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w900),
+                              ),
+                            )
+                          else
+                            Text(
+                              wait.isNotEmpty ? 'In $wait' : 'Used today',
+                              style: const TextStyle(
+                                color: CyberColors.textSecondary,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel', style: TextStyle(color: CyberColors.textSecondary)),
+          ),
+        ],
+      ),
+    );
+
+    if (pickedKeyId == null || pickedKeyId.isEmpty || !mounted) return;
+    setState(() {
+      _localError = '';
+      _localNotice = '';
+    });
+    final res = await widget.onResetAccountKeyHwid(_selectionToken, pickedKeyId, _cleanBaseUrl());
+    if (!mounted) return;
+    if (res['ok'] == true) {
+      final list = (res['keys'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+          .toList();
+      final resetId = res['resetKeyId']?.toString() ?? pickedKeyId;
+      final canSelectReset = list.any((k) => k['keyId']?.toString() == resetId && k['selectable'] == true);
+      setState(() {
+        _accountKeys = list;
+        if (canSelectReset) _selectedKeyId = resetId;
+        _localNotice = res['message']?.toString() ?? 'HWID reset! Tap USE KEY to bind this device.';
+        _localError = '';
+      });
+    } else {
+      setState(() {
+        _localError = res['message']?.toString() ?? 'Could not reset HWID.';
       });
     }
   }
@@ -3190,6 +3496,23 @@ class _LicenseGateViewState extends State<_LicenseGateView> with WidgetsBindingO
                       children: [
                         Expanded(
                           child: OutlinedButton.icon(
+                            onPressed: (widget.busy || _resendCooldownSec > 0) ? null : _resendOtpCode,
+                            style: OutlinedButton.styleFrom(
+                              side: BorderSide(color: CyberColors.emerald.withValues(alpha: 0.65)),
+                              foregroundColor: CyberColors.emerald,
+                              padding: const EdgeInsets.symmetric(vertical: 11),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                            ),
+                            icon: const Icon(Icons.refresh_rounded, size: 16),
+                            label: Text(
+                              _resendCooldownSec > 0 ? 'RESEND (${_resendCooldownSec}s)' : 'RESEND CODE',
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
                             onPressed: widget.busy
                                 ? null
                                 : () => widget.onOpenDashboard('${_cleanBaseUrl()}/notifications'),
@@ -3200,21 +3523,27 @@ class _LicenseGateViewState extends State<_LicenseGateView> with WidgetsBindingO
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
                             ),
                             icon: const Icon(Icons.notifications_rounded, size: 16),
-                            label: const Text('OPEN NOTIFICATIONS', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+                            label: const Text('NOTIFICATIONS', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        TextButton(
-                          onPressed: widget.busy
-                              ? null
-                              : () => setState(() {
-                                    _challengeId = '';
-                                    _localNotice = '';
-                                    _localError = '';
-                                  }),
-                          child: const Text('Back', style: TextStyle(color: CyberColors.textSecondary, fontSize: 12)),
-                        ),
                       ],
+                    ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: widget.busy
+                            ? null
+                            : () {
+                                _resendTimer?.cancel();
+                                setState(() {
+                                  _challengeId = '';
+                                  _resendCooldownSec = 0;
+                                  _localNotice = '';
+                                  _localError = '';
+                                });
+                              },
+                        child: const Text('Back to Sign In', style: TextStyle(color: CyberColors.textSecondary, fontSize: 11.5)),
+                      ),
                     ),
                   ] else if (_accountKeys.isEmpty) ...[
                     Container(
@@ -3458,6 +3787,27 @@ class _LicenseGateViewState extends State<_LicenseGateView> with WidgetsBindingO
                       ),
                     ),
                     const SizedBox(height: 12),
+                    if (_accountKeys.any((k) => k['hwidBound'] == true && k['expired'] != true && k['banned'] != true)) ...[
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: widget.busy ? null : _openResetHwidPicker,
+                          style: OutlinedButton.styleFrom(
+                            side: BorderSide(color: CyberColors.amber.withValues(alpha: 0.75), width: 1.3),
+                            foregroundColor: CyberColors.amber,
+                            backgroundColor: CyberColors.amber.withValues(alpha: 0.08),
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                          icon: const Icon(Icons.restart_alt_rounded, size: 18),
+                          label: const Text(
+                            'RESET HWID (PICK KEY • 1 FREE/DAY)',
+                            style: TextStyle(fontWeight: FontWeight.w900, fontSize: 11.5, letterSpacing: 0.5),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
                     if (hasAnySelectable)
                       SizedBox(
                         width: double.infinity,
@@ -3494,7 +3844,7 @@ class _LicenseGateViewState extends State<_LicenseGateView> with WidgetsBindingO
                           border: Border.all(color: CyberColors.amber.withValues(alpha: 0.6)),
                         ),
                         child: const Text(
-                          'All keys on your account are currently connected to other devices. Redeem another key in My Keys on the website first.',
+                          'All keys on your account are linked to other devices. Tap "RESET HWID" above to unlink a key (1 free reset/day) or redeem a new key on the website.',
                           style: TextStyle(color: CyberColors.textPrimary, fontSize: 11.5, height: 1.4),
                         ),
                       ),
