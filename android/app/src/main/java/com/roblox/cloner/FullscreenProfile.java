@@ -3,7 +3,7 @@ package com.roblox.cloner;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Natural display dimensions, independent of the current game rotation. */
+/** Read old display backups from 1.0.161–162. Only the original can be restored. */
 public final class FullscreenProfile {
     private static final Pattern REPORT = Pattern.compile(
         "Physical size: *(\\d{3,5})x(\\d{3,5})\\s+" +
@@ -38,24 +38,8 @@ public final class FullscreenProfile {
         return Math.min(w, h) >= 200 && Math.max(w, h) <= 16384 && d >= 72 && d <= 1440;
     }
 
-    public FullscreenProfile lite() {
-        // Preserve the current aspect ratio and dp layout, including any SeaPhone override.
-        double scale = Math.max(.75, Math.max(480.0 / Math.min(width, height), 100.0 / dpi));
-        if (scale > .90) return null;
-        int w = 2 * (int) Math.round(width * scale / 2);
-        int h = 2 * (int) Math.round(height * scale / 2);
-        int d = (int) Math.round(dpi * scale);
-        return new FullscreenProfile(physicalWidth, physicalHeight, physicalDpi, w, h, d);
-    }
-
     public String label() {
         return width + " × " + height + " · " + dpi + " dpi";
-    }
-
-    public String report() {
-        return "Physical size: " + physicalWidth + "x" + physicalHeight +
-            "\nOverride size: " + width + "x" + height + "\nPhysical density: " + physicalDpi +
-            "\nOverride density: " + dpi;
     }
 
     public boolean samePanel(FullscreenProfile other) {
@@ -74,7 +58,9 @@ public final class FullscreenProfile {
     // A partial change is possible when only one of the two wm commands succeeds.
     // Do not overwrite a separate resolution or density chosen outside ReLife.
     public boolean canRestore(FullscreenProfile current, FullscreenProfile target) {
-        return samePanel(current) && (sameSize(current) || target.sameSize(current))
+        return samePanel(current) && samePanel(target) &&
+            target.width < width && target.height < height && target.dpi < dpi &&
+            (sameSize(current) || target.sameSize(current))
             && (dpi == current.dpi || target.dpi == current.dpi);
     }
 

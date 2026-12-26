@@ -603,7 +603,6 @@ object RejoinerEngine {
         ctx.assets.open("rejoiner_rotation.sh").bufferedReader().use { it.readText() }
             .replace("\r\n", "\n") + "\n"
 
-    // Physical display sizing is now exclusively an explicit Fullscreen Lite action.
     // An upgrade can interrupt an older session before it releases the device lock.
     // New sessions never save or enforce rotation settings.
     private fun restoreLegacyRotation(ctx: Context) {

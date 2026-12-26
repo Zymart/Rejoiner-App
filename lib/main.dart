@@ -7,7 +7,6 @@ import 'theme/cyber_theme.dart';
 import 'widgets/configure_tab.dart';
 import 'widgets/cyber_chrome.dart';
 import 'widgets/delta_file_manager_screen.dart';
-import 'widgets/fullscreen_lite.dart';
 import 'widgets/owner_tab.dart';
 import 'widgets/rejoiner_tab.dart';
 
@@ -1541,7 +1540,6 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       return CyberGridBackground(
         child: Scaffold(
           backgroundColor: Colors.transparent,
-          appBar: AppBar(actions: const [FullscreenLiteButton()]),
           body: SafeArea(
             child: Center(
               child: SingleChildScrollView(
@@ -1666,7 +1664,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
                 ),
               ),
             ),
-            if (r != null && MediaQuery.sizeOf(context).width >= 440) ...[
+            if (r != null && MediaQuery.sizeOf(context).width >= 392) ...[
               Padding(
                 padding: const EdgeInsets.only(right: 6),
                 child: GestureDetector(
@@ -1684,7 +1682,6 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
                 ),
               ),
             ],
-            const FullscreenLiteButton(),
             IconButton(
               tooltip: 'File Manager',
               onPressed: _openDeltaFileManager,
@@ -3373,7 +3370,6 @@ class _LicenseGateViewState extends State<_LicenseGateView> with WidgetsBindingO
                     ],
                   ),
                   const SizedBox(height: 12),
-                  const Align(alignment: Alignment.centerRight, child: FullscreenLiteButton()),
                   if ((info?.hwidPreview ?? '').isNotEmpty)
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),

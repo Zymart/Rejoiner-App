@@ -51,7 +51,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        FullscreenLite.recover(applicationContext)
+        recoverOldDisplay()
         // Automatically restore Rejoiner state after self-update or process restart
         launchWork(ioExec) {
             RejoinerEngine.restoreIfPersisted(this)
@@ -61,6 +61,38 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        showDisplayRecovery()
+    }
+
+    private var displayRecovery: String? = null
+
+    private fun recoverOldDisplay(action: String = "check") {
+        launchWork(ioExec) {
+            val state = LegacyDisplayRestore.check(applicationContext, action) ?: return@launchWork
+            mainHandler.post {
+                displayRecovery = state
+                showDisplayRecovery()
+            }
+        }
+    }
+
+    // Only shown to someone who kept a phone-wide override in a previous version.
+    private fun showDisplayRecovery() {
+        val original = displayRecovery ?: return
+        if (!resumed || isFinishing || isDestroyed) return
+        displayRecovery = null
+        if (original == "failed") {
+            android.widget.Toast.makeText(this,
+                "Could not verify your previous display settings. Check root access and reopen ReLife to retry.",
+                android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Restore your phone display?")
+            .setMessage("An older ReLife version changed your phone’s resolution. Restore $original or keep the current display and discard the saved settings.")
+            .setPositiveButton("Restore") { _, _ -> recoverOldDisplay("restore") }
+            .setNegativeButton("Keep current") { _, _ -> recoverOldDisplay("keep") }
+            .show()
     }
 
     override fun onPause() {
@@ -124,12 +156,6 @@ class MainActivity : FlutterActivity() {
 
     private fun handleMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            "fullscreenLite" -> {
-                val action = call.argument<String>("action") ?: "state"
-                FullscreenLite.request(applicationContext, action) { response ->
-                    mainHandler.post { result.success(response) }
-                }
-            }
             "getLicenseStatus" -> {
                 val forceCheck = call.argument<Boolean>("forceCheck") ?: true
                 ioExec.execute {

@@ -85,6 +85,8 @@ void main() {
     ));
     expect(find.text('Buang key'), findsNothing);
     expect(find.text('Delta license'), findsNothing);
+    expect(find.text('Fullscreen Lite'), findsNothing);
+    expect(find.byTooltip('Fullscreen Lite'), findsNothing);
     Future<void> tap(String text) async {
       await tester.pumpAndSettle();
       final button = find.text(text);

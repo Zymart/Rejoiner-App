@@ -66,10 +66,10 @@ const List<_ScriptChoice> kScriptChoices = [
   _ScriptChoice(
     id: 'antilag',
     name: 'ReLife Anti-Lag',
-    badge: '1ST PRIO · 00_ · VFX REMOVER',
+    badge: 'VISUAL EFFECTS',
     accent: Color(0xFF22D3EE),
     description:
-        'Runs 1st (00_relife_antilag.lua) — strips VFX, particles, shadows & heavy map textures visually without breaking other scripts.',
+        'After loading, tries to hide effects, textures and some non-colliding scenery. Map objects and collision settings stay in place.',
     supportsAutoExecute: true,
     loader: '',
   ),

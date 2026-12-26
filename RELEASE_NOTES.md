@@ -1,11 +1,6 @@
-## ReLife Update — v1.0.162
+## ReLife Update — v1.0.163
 
-### More time for slow connections
-- The default startup grace period is now 6 minutes. Existing 3-minute settings move to 6 minutes. Other saved durations stay unchanged.
-- Choose 45 seconds to 15 minutes in Configure → Startup Load Grace Period. Each slot gets its own loading window when Android starts the game.
-- A single missed process check during loading no longer triggers an immediate restart. The first valid ping can show the session as running before the countdown ends. Confirmed crashes and disconnects can still retry sooner.
-
-### Playing outside ReLife
-- Back now closes an idle dashboard and releases its resources. If you want to play one game by itself, stop Rejoiner and any active Live sessions first. Active launches, installs and monitoring can continue in the background.
-- Device optimization keeps cached app files to avoid repeat downloads.
-- For a lower resolution on Android 10, use Configure → Fullscreen Lite → Preview before opening Roblox or a clone from the home screen. Keep applies the change to the whole phone even after ReLife closes. The preview reverts after about 25 seconds unless you confirm. Keep root access available and use Restore before uninstalling.
+- Removed Fullscreen Lite and its phone-wide resolution controls. Live preview quality still works independently.
+- If you previously kept a lower resolution, you can restore the saved display settings or keep your current ones when you open ReLife. Interrupted previews roll back automatically where root access is available.
+- Clarified the ReLife Anti-Lag description. It tries to hide some effects, textures and scenery after the game loads. It leaves map objects and collision settings in place.
+- The 6-minute default loading grace period and 15-minute maximum are unchanged.
