@@ -168,6 +168,10 @@ object LiveDashboard {
                         if (call.argument<Boolean>("enabled") == true) enable() else disable(true)
                         result.success(snapshot())
                     }
+                    "webPreview" -> {
+                        LiveRelayStreamer.setWebPreview(enabled() && call.argument<Boolean>("enabled") == true)
+                        result.success(snapshot())
+                    }
                     "touch" -> {
                         if (enabled()) {
                             val pkg = call.argument<String>("pkg")
@@ -442,6 +446,7 @@ object LiveDashboard {
     private fun disable(restore: Boolean) {
         generation++
         val wasLive = selected
+        LiveRelayStreamer.setWebPreview(false)
         selected = false
         focusedPkg = null
         typingBarOpen = false
@@ -840,7 +845,7 @@ object LiveDashboard {
         }
         return mapOf("enabled" to enabled(), "feeds" to feeds, "message" to message,
             "updating" to updating, "scanning" to scanning, "muted" to muted.toList(),
-            "ecoMode" to ecoMode)
+            "webPreview" to LiveRelayStreamer.webPreviewEnabled(), "ecoMode" to ecoMode)
     }
 
     private fun publish() {

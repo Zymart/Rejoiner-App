@@ -2,48 +2,97 @@ package com.roblox.cloner
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.util.Base64
+import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
+
+/** Each request has an identity, even if a viewer reopens the same clone.
+ * A slow capture cannot keep an old request alive or overlap its replacement. */
+internal class PreviewWorker<T : Any>(
+    private val schedule: (Long, () -> Unit) -> Unit,
+    private val capture: (T) -> Long,
+) {
+    @Volatile var current: T? = null
+        private set
+
+    fun start(request: T) {
+        current = request
+        enqueue(request, 0)
+    }
+
+    fun stop() {
+        current = null
+    }
+
+    private fun enqueue(request: T, delayMs: Long) {
+        schedule(delayMs) {
+            if (current !== request) return@schedule
+            val next = try {
+                capture(request)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return@schedule
+            } catch (_: Exception) {
+                // One transient capture or encoding failure must not end a watch.
+                1000L
+            }
+            if (current === request) enqueue(request, next)
+        }
+    }
+}
 
 /**
  * Private On-Demand Live Device Preview Streamer.
- * - Connects strictly to THIS dedicated license key's HMAC-authorized room on the Bot-Hosting relay.
- * - Sends 0 video frames (0 CPU / 0 bandwidth) when no viewer is watching on the website/app.
- * - Wakes up immediately when the key owner taps "Watch Live Preview" in My Device,
- *   streaming moving JPEG frames (grid 3-4 FPS / focused clone 6-7 FPS) directly to the relay
- *   with ZERO Vercel streaming cost.
+ * - Nothing connects until the user enables website preview for this app session.
+ * - With no WebSocket relay, poll the verified website for the current viewer.
+ * - Only the current authorized viewer can request frames from hosted clone displays.
+ * - There is no screen capture or clone polling while no viewer is connected.
  */
 object LiveRelayStreamer {
     private const val MAX_OUTBOUND_QUEUE_BYTES = 262_144L
+    private const val HTTPS_PATH = "/api/live-preview"
+    // Leave room under 128 KiB for metadata normalization by the website.
+    private const val MAX_PACKET_BYTES = 128 * 1024 - 256
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
             .pingInterval(20, TimeUnit.SECONDS)
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+    }
+    private val httpsClient by lazy {
+        client.newBuilder()
+            .retryOnConnectionFailure(false)
+            .callTimeout(9, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .writeTimeout(5, TimeUnit.SECONDS)
             .build()
     }
 
     private val controlExec = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "ReLifeLiveCtrl").apply { isDaemon = true }
     }
-    private val captureExec = Executors.newSingleThreadExecutor { r ->
+    private val captureExec = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "ReLifeLiveCapture").apply {
             isDaemon = true
             priority = Thread.MIN_PRIORITY + 1
@@ -51,109 +100,137 @@ object LiveRelayStreamer {
     }
 
     @Volatile private var appCtx: Context? = null
-    @Volatile private var relayUrl: String = ""
-    @Volatile private var deviceToken: String = ""
-    @Volatile private var deviceLabel: String = "Cloud Phone"
+    @Volatile private var grant: Grant? = null
     @Volatile private var socket: WebSocket? = null
-    @Volatile private var streaming: Boolean = false
-    @Volatile private var focusPkg: String = ""
-    @Volatile private var reconnectAttempts: Int = 0
-    private val captureRunning = AtomicBoolean(false)
-    private var metadataFuture: ScheduledFuture<*>? = null
+    @Volatile private var optedIn = false
+    private var reconnectAttempts: Int = 0
+    private val captureWorker = PreviewWorker<Watch>(
+        schedule = { delay, task -> captureExec.schedule({ task() }, delay, TimeUnit.MILLISECONDS) },
+        capture = { watch -> captureNext(watch) },
+    )
+    private val httpsWorker = PreviewWorker<HttpsSession>(
+        schedule = { delay, task -> captureExec.schedule({ task() }, delay, TimeUnit.MILLISECONDS) },
+        capture = { session -> httpsNext(session) },
+    )
+    private var heartbeat: ScheduledFuture<*>? = null
     private var reconnectFuture: ScheduledFuture<*>? = null
+    // The capture thread also enforces this limit across a grant refresh.
+    private var earliestFrameMs = 0L
+
+    internal class Grant private constructor(val url: String, val token: String, val label: String) {
+        val https get() = url.startsWith("https://")
+
+        companion object {
+            fun from(url: String, token: String, label: String, baseUrl: String = ""): Grant? {
+                if (token.isBlank()) return null
+                val endpoint = if (url == HTTPS_PATH) {
+                    // Only the exact relative endpoint may receive this bearer token.
+                    val site = baseUrl.toHttpUrlOrNull() ?: return null
+                    if (!site.isHttps || site.username.isNotEmpty() || site.password.isNotEmpty()) return null
+                    site.resolve(HTTPS_PATH)?.toString() ?: return null
+                } else {
+                    url.trim().trimEnd('/').takeIf { it.startsWith("wss://") } ?: return null
+                }
+                return Grant(endpoint, token.trim(), label.trim().take(80).ifBlank { "Cloud Phone" })
+            }
+        }
+    }
 
     @Synchronized
-    fun configure(ctx: Context, url: String, token: String, label: String) {
-        // A verification request can finish after an idle dashboard has exited.
-        if (!LiveDashboard.attached() && !RejoinerEngine.isRunning()) {
+    internal fun configure(ctx: Context, next: Grant) {
+        if (!hostActive()) {
             stop()
             return
         }
-        val cleanUrl = url.trim().trimEnd('/')
-        val cleanToken = token.trim()
-        if (!cleanUrl.startsWith("wss://") || cleanToken.isBlank()) {
-            stop()
-            return
-        }
-        val unchanged = cleanUrl == relayUrl && cleanToken == deviceToken && socket != null
+        // LicenseManager stops the old room before changing keys. A routine
+        // token refresh for this same license needn't disconnect a live socket.
+        val reuse = grant?.url == next.url &&
+            (socket != null || (httpsWorker.current != null && grant?.token == next.token))
         appCtx = ctx.applicationContext
-        relayUrl = cleanUrl
-        deviceToken = cleanToken
-        if (label.isNotBlank()) deviceLabel = label.trim().take(80)
-        if (unchanged) return
-
-        reconnectAttempts = 0
-        disconnectSocketOnly()
-        connectNow()
+        grant = next
+        if (reuse) return
+        if (optedIn) startTransport()
     }
+
+    @Synchronized
+    fun setWebPreview(enabled: Boolean): Boolean {
+        if (!enabled || grant == null || !hostActive()) {
+            optedIn = false
+            disconnect()
+            return false
+        }
+        if (!optedIn) {
+            optedIn = true
+            startTransport()
+        }
+        return webPreviewEnabled()
+    }
+
+    fun webPreviewEnabled() = optedIn && hostActive() && grant != null
+
+    private fun startTransport() {
+        val next = grant ?: return
+        reconnectAttempts = 0
+        disconnect()
+        if (next.https) {
+            httpsWorker.start(HttpsSession(next))
+            return
+        }
+        // Even the first OkHttp/TLS initialization stays off Flutter's main
+        // thread and outside the result of the license check.
+        reconnectFuture = controlExec.schedule({ connectNow() }, 0L, TimeUnit.MILLISECONDS)
+    }
+
+    private fun hostActive() = LicenseManager.isLicensedInSession() && LiveDashboard.attached()
+    private fun available() = webPreviewEnabled()
 
     @Synchronized
     fun stop() {
-        streaming = false
-        focusPkg = ""
-        relayUrl = ""
-        deviceToken = ""
-        reconnectFuture?.cancel(false)
-        reconnectFuture = null
-        metadataFuture?.cancel(false)
-        metadataFuture = null
-        disconnectSocketOnly()
+        optedIn = false
+        grant = null
+        appCtx = null
+        disconnect()
     }
 
-    private fun disconnectSocketOnly() {
+    private fun disconnect() {
+        reconnectFuture?.cancel(false)
+        reconnectFuture = null
+        heartbeat?.cancel(false)
+        heartbeat = null
+        captureWorker.stop()
+        httpsWorker.current?.call?.cancel()
+        httpsWorker.stop()
         val cur = socket
         socket = null
-        streaming = false
-        runCatching { cur?.close(1000, "Reconfiguring") }
+        // Cancel drops queued frames when the host or license changes.
+        runCatching { cur?.cancel() }
     }
 
     @Synchronized
     private fun connectNow() {
-        val url = relayUrl
-        val token = deviceToken
-        if (!url.startsWith("wss://") || token.isBlank() || !LicenseManager.isLicensedInSession()) return
+        val current = grant ?: return
+        if (current.https || socket != null || !available()) return
         reconnectFuture?.cancel(false)
         reconnectFuture = null
 
-        val encodedToken = runCatching { URLEncoder.encode(token, "UTF-8") }.getOrDefault(token)
-        val fullUrl = "$url/ws/device?token=$encodedToken"
-        val req = Request.Builder().url(fullUrl).build()
+        val encodedToken = URLEncoder.encode(current.token, "UTF-8")
+        val fullUrl = "${current.url}/ws/device?token=$encodedToken"
+        val req = runCatching { Request.Builder().url(fullUrl).build() }.getOrNull() ?: return
 
         socket = client.newWebSocket(
             req,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    if (socket !== webSocket) {
-                        webSocket.close(1000, "Stale socket")
-                        return
-                    }
-                    reconnectAttempts = 0
-                    sendCloneMetadata(webSocket)
-                    startMetadataHeartbeat()
+                    started(webSocket)
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (socket !== webSocket) return
                     val msg = runCatching { JSONObject(text) }.getOrNull() ?: return
-                    when (msg.optString("cmd")) {
-                        "start" -> {
-                            focusPkg = msg.optString("focusPkg", "").trim()
-                            streaming = true
-                            sendCloneMetadata(webSocket)
-                            ensureCaptureLoop()
-                        }
-                        "focus" -> {
-                            focusPkg = msg.optString("focusPkg", "").trim()
-                            if (streaming) ensureCaptureLoop()
-                        }
-                        "stop" -> {
-                            streaming = false
-                            focusPkg = ""
-                        }
-                    }
+                    receive(webSocket, msg)
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    handleDisconnect(webSocket, code)
                     webSocket.close(1000, null)
                 }
 
@@ -172,13 +249,10 @@ object LiveRelayStreamer {
     private fun handleDisconnect(closedSocket: WebSocket, code: Int) {
         if (socket !== closedSocket) return
         socket = null
-        streaming = false
-        metadataFuture?.cancel(false)
-        metadataFuture = null
+        disconnect()
 
         // Do not retry on unauthorized token (4001) or replaced session (4002)
-        if (code == 4001 || code == 4002 || relayUrl.isBlank() || deviceToken.isBlank()) return
-        if (!LicenseManager.isLicensedInSession()) return
+        if (code == 4001 || code == 4002 || grant == null || !available()) return stop()
 
         reconnectAttempts = (reconnectAttempts + 1).coerceAtMost(6)
         val delaySec = when (reconnectAttempts) {
@@ -187,26 +261,34 @@ object LiveRelayStreamer {
             3 -> 25L
             else -> 45L
         }
-        reconnectFuture?.cancel(false)
         reconnectFuture = controlExec.schedule({ connectNow() }, delaySec, TimeUnit.SECONDS)
     }
 
     @Synchronized
-    private fun startMetadataHeartbeat() {
-        metadataFuture?.cancel(false)
-        metadataFuture = controlExec.scheduleAtFixedRate(
-            {
-                val ws = socket ?: return@scheduleAtFixedRate
-                if (!LicenseManager.isLicensedInSession()) {
-                    stop()
-                    return@scheduleAtFixedRate
-                }
-                sendCloneMetadata(ws)
-            },
-            20L,
-            20L,
-            TimeUnit.SECONDS,
-        )
+    private fun started(ws: WebSocket) {
+        if (socket !== ws || !available()) {
+            ws.close(1000, "No active session")
+            return
+        }
+        reconnectAttempts = 0
+        heartbeat?.cancel(false)
+        heartbeat = controlExec.scheduleAtFixedRate({
+            synchronized(this) {
+                if (socket === ws && !available()) stop()
+            }
+        }, 20L, 20L, TimeUnit.SECONDS)
+    }
+
+    @Synchronized
+    private fun receive(ws: WebSocket, msg: JSONObject) {
+        if (socket !== ws) return
+        if (!available()) return stop()
+        val command = msg.optString("cmd")
+        if (command == "stop") return captureWorker.stop()
+        if (command != "start" && command != "focus") return
+        if (msg.optInt("viewers", 0) <= 0) return captureWorker.stop()
+        if (command == "focus" && captureWorker.current?.socket !== ws) return
+        captureWorker.start(Watch(ws, msg.optString("focusPkg").trim()))
     }
 
     private fun buildCloneInfoList(ctx: Context): List<CloneMeta> {
@@ -218,25 +300,23 @@ object LiveRelayStreamer {
         val list = mutableListOf<CloneMeta>()
         for ((idx, item) in installed.withIndex()) {
             val pkg = item["pkg"]?.toString().orEmpty()
-            if (pkg.isBlank()) continue
+            if (!pkg.startsWith("com.roblox.") || pkg == "com.roblox.client" || item["isClonedByUs"] != true) continue
             val displayId = activeDisplays[pkg]
-            if (displayId == null || displayId <= 0) continue
-            val slot = (item["slotIndex"] as? Number)?.toInt() ?: (idx + 1)
-            val label = item["label"]?.toString()?.ifBlank { "Roblox $slot" } ?: "Roblox $slot"
+            if (displayId == null || displayId <= 0 || !LiveDashboard.hosting(pkg)) continue
+            val slot = (item["slotNumber"] as? Number)?.toInt() ?: (idx + 1)
+            val label = item["label"]?.toString()?.trim()?.take(80)?.ifBlank { "Roblox $slot" } ?: "Roblox $slot"
             val acct = runCatching { RobloxAccountChecker.getCached(pkg) }.getOrNull()
-            val username = acct?.username?.takeIf { it.isNotBlank() }.orEmpty()
+            val username = acct?.username?.trim()?.take(80).orEmpty()
             val status = when (acct?.state) {
                 RobloxAccountChecker.LoginState.LOGGED_OUT -> "LOGGED OUT"
                 else -> "LIVE"
             }
-            list.add(CloneMeta(pkg = pkg, slot = slot, label = label, username = username, status = status))
+            list.add(CloneMeta(pkg = pkg, displayId = displayId, slot = slot, label = label, username = username, status = status))
         }
-        return list.sortedBy { it.slot }
+        return list.sortedBy { it.slot }.take(9)
     }
 
-    private fun sendCloneMetadata(ws: WebSocket) {
-        val ctx = appCtx ?: return
-        val clones = buildCloneInfoList(ctx)
+    private fun metadata(clones: List<CloneMeta>): JSONArray {
         val arr = JSONArray()
         for (c in clones) {
             arr.put(
@@ -249,124 +329,185 @@ object LiveRelayStreamer {
                 },
             )
         }
+        return arr
+    }
+
+    private fun sendCloneMetadata(watch: Watch, clones: List<CloneMeta>) {
         val payload = JSONObject().apply {
             put("type", "clones")
-            put("deviceLabel", deviceLabel)
-            put("clones", arr)
+            put("deviceLabel", grant?.label)
+            put("clones", metadata(clones))
         }
-        runCatching { ws.send(payload.toString()) }
-    }
-
-    private fun ensureCaptureLoop() {
-        if (!captureRunning.compareAndSet(false, true)) return
-        captureExec.execute {
-            try {
-                var rrIndex = 0
-                var lastMetaMs = 0L
-                while (streaming && socket != null && LicenseManager.isLicensedInSession()) {
-                    val ws = socket ?: break
-                    val ctx = appCtx ?: break
-
-                    if (ws.queueSize() > MAX_OUTBOUND_QUEUE_BYTES) {
-                        Thread.sleep(150L)
-                        continue
-                    }
-
-                    val now = System.currentTimeMillis()
-                    if (now - lastMetaMs >= 6000L) {
-                        sendCloneMetadata(ws)
-                        lastMetaMs = now
-                    }
-
-                    val activeClones = buildCloneInfoList(ctx)
-                    val targetFocus = focusPkg
-                    if (activeClones.isEmpty()) {
-                        // No virtual clones open yet -> stream main device screen at ~2 FPS
-                        val bmp = captureMainScreen(ctx)
-                        if (bmp != null) {
-                            sendBitmapFrame(
-                                ws = ws,
-                                bmp = bmp,
-                                maxWidth = 420,
-                                quality = 55,
-                                meta = CloneMeta(
-                                    pkg = "main_screen",
-                                    slot = 0,
-                                    label = deviceLabel,
-                                    username = "",
-                                    status = "DEVICE SCREEN",
-                                ),
-                            )
-                        }
-                        Thread.sleep(450L)
-                        continue
-                    }
-
-                    val focusedClone = targetFocus.takeIf { it.isNotBlank() }?.let { fp ->
-                        activeClones.firstOrNull { it.pkg == fp }
-                    }
-                    if (focusedClone != null) {
-                        val t0 = System.currentTimeMillis()
-                        val bmp = RootDisplayClient.captureLiveFrame(ctx, focusedClone.pkg)
-                        if (bmp != null) {
-                            sendBitmapFrame(ws, bmp, maxWidth = 640, quality = 66, meta = focusedClone)
-                        }
-                        val elapsed = System.currentTimeMillis() - t0
-                        val sleepMs = (150L - elapsed).coerceIn(35L, 180L)
-                        Thread.sleep(sleepMs)
-                    } else {
-                        val clone = activeClones[rrIndex % activeClones.size]
-                        rrIndex = (rrIndex + 1) % activeClones.size
-                        val t0 = System.currentTimeMillis()
-                        val bmp = RootDisplayClient.captureLiveFrame(ctx, clone.pkg)
-                        if (bmp != null) {
-                            sendBitmapFrame(ws, bmp, maxWidth = 380, quality = 56, meta = clone)
-                        }
-                        val elapsed = System.currentTimeMillis() - t0
-                        val targetInterval = if (activeClones.size <= 2) 220L else 170L
-                        val sleepMs = (targetInterval - elapsed).coerceIn(30L, 260L)
-                        Thread.sleep(sleepMs)
-                    }
-                }
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-            } catch (_: Throwable) {
-                // Keep app resilient
-            } finally {
-                captureRunning.set(false)
-            }
+        synchronized(this) {
+            if (current(watch) && clones.all(::stillHosted)) watch.socket.send(payload.toString())
         }
     }
 
-    private fun captureMainScreen(ctx: Context): Bitmap? {
-        if (!RobloxInspector.isRootAvailable()) return null
-        val tmp = File(ctx.cacheDir, "relife_maincap.png")
+    /** The website grants one short viewer lease. Polling alone never asks
+     * Android for a bitmap. Every response replaces the preceding lease. */
+    internal class HttpsSession(val grant: Grant) {
+        var call: Call? = null
+        var id = ""
+            private set
+        var focusPkg = ""
+            private set
+        private var roundRobin = 0
+        private var lastReply = 0L
+        private var failures = 0
+
+        fun watching(now: Long) = id.isNotEmpty() && now - lastReply in 0L..8000L
+
+        fun update(viewer: String, focus: String, now: Long, sentFrame: Boolean): Long {
+            failures = 0
+            lastReply = now
+            val next = viewer.takeIf { it.matches(Regex("[a-fA-F0-9]{32}")) }.orEmpty()
+            if (next != id) roundRobin = 0
+            id = next
+            focusPkg = if (next.isEmpty()) "" else focus
+            return if (next.isEmpty()) 6000L else if (sentFrame) 2000L else 0L
+        }
+
+        fun nextIndex(packages: List<String>): Int? {
+            if (id.isEmpty() || packages.isEmpty()) return null
+            if (focusPkg.isNotEmpty()) return packages.indexOf(focusPkg).takeIf { it >= 0 }
+            val index = roundRobin % packages.size
+            roundRobin = (index + 1) % packages.size
+            return index
+        }
+
+        fun failed(): Long {
+            id = ""
+            focusPkg = ""
+            failures = (failures + 1).coerceAtMost(4)
+            return (6000L shl (failures - 1)).coerceAtMost(30_000L)
+        }
+    }
+
+    private fun current(session: HttpsSession) =
+        httpsWorker.current === session && available() && grant?.token == session.grant.token
+
+    private fun httpsNext(session: HttpsSession): Long {
+        if (!current(session)) return 6000L
         return try {
-            RobloxInspector.execRoot("screencap -p '${tmp.absolutePath}'", timeoutSec = 3L)
-            if (tmp.exists() && tmp.length() > 512L) {
-                BitmapFactory.decodeFile(tmp.absolutePath)
-            } else {
-                null
+            val now = android.os.SystemClock.elapsedRealtime()
+            val frame = session.watching(now)
+            if (frame && now < earliestFrameMs) return earliestFrameMs - now
+            val body = if (frame) frameRequest(session) else JSONObject().put("action", "poll")
+            val request = Request.Builder().url(session.grant.url)
+                .header("Authorization", "Bearer ${session.grant.token}")
+                .post(body.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            val call = httpsClient.newCall(request)
+            synchronized(this) {
+                if (!current(session)) return 6000L
+                if (frame) earliestFrameMs = android.os.SystemClock.elapsedRealtime() + 2000L
+                session.call = call
             }
-        } catch (_: Throwable) {
-            null
+            call.execute().use { response ->
+                if (response.code == 401 || response.code == 403) {
+                    synchronized(this) { if (current(session)) stop() }
+                    return 6000L
+                }
+                if (!response.isSuccessful) return session.failed()
+                val data = JSONObject(response.body?.string().orEmpty())
+                if (!current(session) || !data.optBoolean("ok")) return session.failed()
+                val watch = data.optJSONObject("watch")
+                session.update(watch?.optString("id").orEmpty(), watch?.optString("focusPkg").orEmpty(),
+                    android.os.SystemClock.elapsedRealtime(), frame)
+            }
+        } catch (_: Exception) {
+            session.failed()
         } finally {
-            runCatching { tmp.delete() }
+            synchronized(this) { session.call = null }
         }
     }
 
-    private fun sendBitmapFrame(
-        ws: WebSocket,
+    private fun frameRequest(session: HttpsSession): JSONObject {
+        val clones = appCtx?.let(::buildCloneInfoList).orEmpty()
+        val clone = session.nextIndex(clones.map { it.pkg })?.let { clones[it] }
+        var packet = ""
+        val ctx = appCtx
+        if (ctx != null && clone != null && current(session) && stillHosted(clone) &&
+            session.watching(android.os.SystemClock.elapsedRealtime())) {
+            val bmp = RootDisplayClient.captureLiveFrame(ctx, clone.pkg)
+            if (bmp != null) {
+                val focused = session.focusPkg.isNotEmpty()
+                val bytes = encodeFrame(bmp, if (focused) 480 else 320, 52, clone, MAX_PACKET_BYTES)
+                if (bytes != null && current(session) && stillHosted(clone)) {
+                    packet = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                }
+            }
+        }
+        val active = clones.filter(::stillHosted)
+        return JSONObject().apply {
+            put("action", "frame")
+            put("id", session.id)
+            put("clones", metadata(active))
+            put("packet", if (clone != null && clone in active) packet else "")
+        }
+    }
+
+    private class Watch(val socket: WebSocket, val focusPkg: String) {
+        var roundRobin = 0
+        var announced: List<CloneMeta>? = null
+        var lastMetadata = 0L
+    }
+
+    private fun current(watch: Watch) =
+        watch === captureWorker.current && watch.socket === socket && available()
+
+    private fun stillHosted(clone: CloneMeta) =
+        clone.displayId > 0 && LiveDashboard.hosting(clone.pkg) &&
+            RootDisplayClient.displayIds[clone.pkg] == clone.displayId
+
+    // The final eligibility check and enqueue share a lock with stop, focus,
+    // license changes and socket replacement. Never hold it during a capture.
+    @Synchronized
+    private fun emit(watch: Watch, clone: CloneMeta, packet: ByteArray) {
+        if (current(watch) && stillHosted(clone)) watch.socket.send(packet.toByteString())
+    }
+
+    private fun captureNext(watch: Watch): Long {
+        if (!current(watch)) return 1000L
+        val ctx = appCtx ?: return 1000L
+        if (watch.socket.queueSize() > MAX_OUTBOUND_QUEUE_BYTES) return 150L
+        val started = android.os.SystemClock.elapsedRealtime()
+        val clones = buildCloneInfoList(ctx)
+        if (clones != watch.announced || started - watch.lastMetadata >= 6000L) {
+            sendCloneMetadata(watch, clones)
+            watch.announced = clones
+            watch.lastMetadata = started
+        }
+        // A viewer can wait for a clone to open. Never substitute the phone screen.
+        if (clones.isEmpty()) return 1000L
+        val focus = clones.firstOrNull { it.pkg == watch.focusPkg }
+        val clone = focus ?: clones[watch.roundRobin % clones.size]
+        if (focus == null) watch.roundRobin = (watch.roundRobin + 1) % clones.size
+        if (!current(watch) || !stillHosted(clone)) return 250L
+        val bmp = RootDisplayClient.captureLiveFrame(ctx, clone.pkg)
+        if (bmp != null) {
+            val packet = if (focus != null) encodeFrame(bmp, 640, 66, clone)
+                else encodeFrame(bmp, 380, 56, clone)
+            if (packet != null) emit(watch, clone, packet)
+        }
+        val elapsed = android.os.SystemClock.elapsedRealtime() - started
+        val interval = if (focus != null) 150L else if (clones.size <= 2) 220L else 170L
+        return (interval - elapsed).coerceAtLeast(35L)
+    }
+
+    private fun encodeFrame(
         bmp: Bitmap,
         maxWidth: Int,
         quality: Int,
         meta: CloneMeta,
-    ) {
+        maxBytes: Int = 480_000,
+    ): ByteArray? {
         var scaled: Bitmap? = null
         try {
+            if (!available() || !stillHosted(meta)) return null
             val srcW = bmp.width
             val srcH = bmp.height
-            if (srcW <= 0 || srcH <= 0) return
+            if (srcW <= 0 || srcH <= 0) return null
             val targetBmp = if (srcW > maxWidth) {
                 val targetH = ((srcH.toLong() * maxWidth) / srcW).toInt().coerceAtLeast(1)
                 Bitmap.createScaledBitmap(bmp, maxWidth, targetH, true).also { scaled = it }
@@ -374,9 +515,9 @@ object LiveRelayStreamer {
                 bmp
             }
             val jpegOut = ByteArrayOutputStream(28_000)
-            targetBmp.compress(Bitmap.CompressFormat.JPEG, quality, jpegOut)
+            if (!targetBmp.compress(Bitmap.CompressFormat.JPEG, quality, jpegOut)) return null
             val jpegBytes = jpegOut.toByteArray()
-            if (jpegBytes.isEmpty() || jpegBytes.size > 480_000) return
+            if (jpegBytes.isEmpty()) return null
 
             val headerJson = JSONObject().apply {
                 put("pkg", meta.pkg)
@@ -388,14 +529,16 @@ object LiveRelayStreamer {
                 put("h", targetBmp.height)
             }.toString().toByteArray(Charsets.UTF_8)
 
+            if (4 + headerJson.size + jpegBytes.size > maxBytes) return null
             val packet = ByteArray(4 + headerJson.size + jpegBytes.size)
             ByteBuffer.wrap(packet, 0, 4).putInt(headerJson.size)
             System.arraycopy(headerJson, 0, packet, 4, headerJson.size)
             System.arraycopy(jpegBytes, 0, packet, 4 + headerJson.size, jpegBytes.size)
 
-            ws.send(packet.toByteString(0, packet.size))
+            return packet
         } catch (_: Throwable) {
             // Ignore transient frame encoding failures
+            return null
         } finally {
             if (scaled != null && scaled !== bmp) runCatching { scaled?.recycle() }
             runCatching { bmp.recycle() }
@@ -404,6 +547,7 @@ object LiveRelayStreamer {
 
     private data class CloneMeta(
         val pkg: String,
+        val displayId: Int,
         val slot: Int,
         val label: String,
         val username: String,

@@ -45,6 +45,12 @@ class LiveBridge extends ValueNotifier<LiveState> {
     if (_owner && !_closed) await _request('mode', enabled);
   }
 
+  Future<bool> setWebPreview(bool enabled) async {
+    if (_closed || !_owner || !value.enabled) return false;
+    await _request('webPreview', enabled);
+    return value.webPreview;
+  }
+
   Future<void> upgrade(List<String> packages) async {
     if (_closed || !_owner || !value.enabled || value.updating || packages.isEmpty) return;
     await _channel.invokeMethod<void>('upgrade', {'packages': packages});

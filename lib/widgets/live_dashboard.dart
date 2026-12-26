@@ -55,6 +55,7 @@ class DashboardModeControl extends StatelessWidget {
     this.onMute,
     this.onMuteAll,
     this.onToggleEco,
+    this.onWebPreview,
   });
 
   final bool isOwner;
@@ -69,6 +70,7 @@ class DashboardModeControl extends StatelessWidget {
   final LiveMute? onMute;
   final LiveMuteAll? onMuteAll;
   final ValueChanged<bool>? onToggleEco;
+  final ValueChanged<bool>? onWebPreview;
 
   Future<void> _confirmUpdate(BuildContext context) async {
     final packages = mode.pendingUpdates;
@@ -502,6 +504,20 @@ class DashboardModeControl extends StatelessWidget {
                 ],
               ],
             ),
+            if (active && onWebPreview != null)
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: const Text('Web preview', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                subtitle: Text(
+                  mode.webPreview
+                      ? 'Sharing active clones with your linked account'
+                      : 'Allow your linked account to view active clones',
+                  style: TextStyle(fontSize: 11, color: mode.webPreview ? CyberColors.emerald : CyberColors.textSecondary),
+                ),
+                value: mode.webPreview,
+                onChanged: onWebPreview,
+              ),
             if (active && (mode.scanning || mode.updating))
               const Padding(
                 padding: EdgeInsets.only(top: 10, bottom: 2),

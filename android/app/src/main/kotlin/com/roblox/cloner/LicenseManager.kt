@@ -61,12 +61,30 @@ object LicenseManager {
         val verifiedAtMs: Long
     )
 
+    // The splash screen can finish verification before Flutter attaches. Keep
+    // the grant only for this verified session, never in preferences or the vault.
+    private val previewLock = Any()
+    private var previewGrant: LiveRelayStreamer.Grant? = null
+
     @Volatile
     private var activeSession: VerifiedLicense? = null
         set(value) {
-            field = value
+            synchronized(previewLock) {
+                if (value == null || value.key != field?.key || !isLicensedInSession()) {
+                    LiveRelayStreamer.stop()
+                }
+                previewGrant = null
+                field = value
+            }
             if (!isLicensedInSession()) LiveDashboard.revoke()
         }
+
+    internal fun resumeLivePreview(ctx: Context) = synchronized(previewLock) {
+        if (!isLicensedInSession()) previewGrant = null
+        val grant = previewGrant
+        if (grant == null) LiveRelayStreamer.stop()
+        else LiveRelayStreamer.configure(ctx.applicationContext, grant)
+    }
 
     fun getSavedKey(ctx: Context): String {
         val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -108,7 +126,6 @@ object LicenseManager {
 
     fun clearSession(ctx: Context) {
         activeSession = null
-        LiveRelayStreamer.stop()
         DeltaCloneStorage.clearKey(ctx)
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit().remove(KEY_SAVED_LICENSE).apply()
@@ -922,9 +939,10 @@ object LicenseManager {
                 appKillSwitch = ownerAppCfg?.optBoolean("appKillSwitch", false) == true,
                 verifiedAtMs = System.currentTimeMillis()
             )
-            activeSession = verified
-            if (liveRelayUrl.isNotBlank() && liveDeviceToken.isNotBlank()) {
-                LiveRelayStreamer.configure(ctx.applicationContext, liveRelayUrl, liveDeviceToken, boundLabel)
+            synchronized(previewLock) {
+                activeSession = verified
+                previewGrant = LiveRelayStreamer.Grant.from(liveRelayUrl, liveDeviceToken, boundLabel, baseUrl)
+                resumeLivePreview(ctx)
             }
             // Run Delta storage sync asynchronously so opening ReLife never blocks waiting on root I/O!
             if (pendingDeltaKey.isNotEmpty() || !RejoinerEngine.isRunning()) {

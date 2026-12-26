@@ -50,6 +50,7 @@ Widget _app({
   LiveTouch? touch,
   LiveAutoClickController? tools,
   LiveAutoTap? autoTap,
+  ValueChanged<bool>? webPreview,
   LiveResize? resize,
   LiveSendText? sendText,
 }) {
@@ -75,6 +76,7 @@ Widget _app({
         onLiveTouch: touch,
         autoClick: tools,
         onAutoTap: autoTap,
+        onWebPreview: webPreview,
         onResizeLive: resize,
         onSendTextLive: sendText,
         onTogglePause: () => fail('Unexpected pause'),
@@ -98,6 +100,25 @@ Future<void> _openEditor(WidgetTester tester, LiveSendText sendText) async {
 }
 
 void main() {
+  testWidgets('Web preview is opt-in and reflects confirmed sharing state', (tester) async {
+    await _phone(tester);
+    final toggles = <bool>[];
+    final state = ValueNotifier(_active);
+    addTearDown(state.dispose);
+    await tester.pumpWidget(_app(updates: state, webPreview: toggles.add));
+    expect(tester.widget<Switch>(find.byType(Switch).first).value, isFalse);
+    await tester.tap(find.text('Web preview'));
+    await tester.pumpAndSettle();
+    expect(toggles, [true]);
+    state.value = LiveState.fromMap({'enabled': true, 'webPreview': true});
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Sharing active clones'), findsOneWidget);
+    await tester.tap(find.text('Web preview'));
+    await tester.pumpAndSettle();
+    expect(toggles, [true, false]);
+    expect(LiveState.fromMap({'enabled': false, 'webPreview': true}).webPreview, isFalse);
+  });
+
   testWidgets('Tools selects only Normal clones and the marker never expands a card', (tester) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await _phone(tester);

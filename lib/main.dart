@@ -389,6 +389,16 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         onSendTextLive: _live.sendText,
         onSendKeyLive: _live.sendKey,
         onFocusLive: _live.setFocus,
+        onWebPreview: (enable) async {
+          try {
+            final active = await _live.setWebPreview(enable);
+            if (mounted && active != enable) {
+              _snack('Web preview is unavailable. Refresh the Cloner and try again.', error: true);
+            }
+          } catch (_) {
+            if (mounted) _snack('Could not change Web preview. Please retry.', error: true);
+          }
+        },
         onToggleEco: (enable) async {
           await _live.setEcoMode(enable);
           if (mounted) {

@@ -105,6 +105,7 @@ class MainActivity : FlutterActivity() {
         LiveDashboard.attach(applicationContext, flutterEngine) {
             resumed && hasWindowFocus() && !isFinishing && !isDestroyed
         }
+        LicenseManager.resumeLivePreview(applicationContext)
 
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, PROGRESS_CHANNEL).setStreamHandler(
             object : EventChannel.StreamHandler {
@@ -125,8 +126,8 @@ class MainActivity : FlutterActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         LiveDashboard.detach(flutterEngine)
+        if (!LiveDashboard.attached()) LiveRelayStreamer.stop()
         if (isFinishing && !RejoinerEngine.isRunning()) {
-            LiveRelayStreamer.stop()
             DeltaCloneStorage.cancelLaunchChecks()
         }
         super.cleanUpFlutterEngine(flutterEngine)

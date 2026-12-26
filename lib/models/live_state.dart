@@ -50,6 +50,7 @@ class LiveState {
   final bool updating;
   final bool scanning;
   final bool ecoMode;
+  final bool webPreview;
   List<String> get pendingUpdates => [
     for (final entry in feeds.entries)
       if (entry.value.needsUpdate) entry.key,
@@ -63,6 +64,7 @@ class LiveState {
     this.updating = false,
     this.scanning = false,
     this.ecoMode = false,
+    this.webPreview = false,
     this.message = '',
     this.feeds = const {},
     this.muted = const {},
@@ -77,6 +79,7 @@ class LiveState {
       scanning: active && data['scanning'] == true,
       updating: active && data['updating'] == true,
       ecoMode: data['ecoMode'] == true,
+      webPreview: active && data['webPreview'] == true,
       message: data['message']?.toString() ?? '',
       feeds: {
         if (active && incoming is Map)

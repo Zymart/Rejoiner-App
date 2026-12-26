@@ -1,6 +1,7 @@
-## ReLife Update — v1.0.164
+## ReLife Update — v1.0.165
 
-- Live Dashboard stays portrait. Open a clone to follow Roblox’s orientation and press Back to return to portrait. Live now waits for rotation to settle before changing resolution to prevent a tiny game image in the corner.
-- Open Tools below Start Rejoiner to set up Auto click for Normal Roblox. Select a clone or All, pick an interval, then choose Place paused or Start. Drag each target to move it and tap it to pause or resume.
-- Only visible targets in Live can tap. Opening a clone pauses the other previews. Leaving Live or covering it with a menu suspends taps. Targets are kept for the current app session.
-- On Delta, ReLife Anti-Lag starts as soon as the script runs, including during loading. It hides static scenery and floors locally and reduces common effects as they appear. Collisions stay active. Terrain, moving objects and some effects can still show.
+- Fixed a startup issue that could leave the website waiting for a device that was already signed in. Turn sharing back on after closing and reopening the Cloner.
+- Website previews now show only active Roblox clones in Live Dashboard. When no clone is open, the phone screen stays private.
+- Live Preview recovers after interrupted frames and uses the correct slot number. Closing the viewer stops preview capture.
+- Turn on Web preview in Live Dashboard, then open My Device on the website and choose Watch Live Preview for the linked key. Sharing is off by default. The separate Dashboard APK is no longer needed.
+- If no streaming relay is configured, the website can request lower-rate previews over HTTPS. No frames are sent until a viewer connects.
