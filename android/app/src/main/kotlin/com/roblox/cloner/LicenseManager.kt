@@ -108,6 +108,7 @@ object LicenseManager {
 
     fun clearSession(ctx: Context) {
         activeSession = null
+        LiveRelayStreamer.stop()
         DeltaCloneStorage.clearKey(ctx)
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit().remove(KEY_SAVED_LICENSE).apply()
@@ -796,6 +797,8 @@ object LicenseManager {
             val boundLabel = json.optString("boundDeviceLabel", attestation.deviceLabel)
             val webhookUrl = json.optString("webhookUrl", "")
             val pendingDeltaKey = json.optString("pendingDeltaKey", "").trim()
+            val liveRelayUrl = json.optString("liveRelayUrl", "").trim()
+            val liveDeviceToken = json.optString("liveDeviceToken", "").trim()
             var driveUrl = json.optString("deltaDriveUrl", "").trim()
 
             if (!validFlag || code !in 200..299) {
@@ -920,6 +923,9 @@ object LicenseManager {
                 verifiedAtMs = System.currentTimeMillis()
             )
             activeSession = verified
+            if (liveRelayUrl.isNotBlank() && liveDeviceToken.isNotBlank()) {
+                LiveRelayStreamer.configure(ctx.applicationContext, liveRelayUrl, liveDeviceToken, boundLabel)
+            }
             // Run Delta storage sync asynchronously so opening ReLife never blocks waiting on root I/O!
             if (pendingDeltaKey.isNotEmpty() || !RejoinerEngine.isRunning()) {
                 val appCtx = ctx.applicationContext

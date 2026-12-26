@@ -366,6 +366,55 @@ object RootDisplayClient {
         }
     }
 
+    /**
+     * Captures a live frame from any active virtual display (including focused clones)
+     * for the on-demand remote Live Preview streamer. Runs strictly off the main thread.
+     */
+    fun captureLiveFrame(ctx: Context, pkg: String): Bitmap? {
+        if (Looper.myLooper() == Looper.getMainLooper()) return null
+        val target = daemon ?: return null
+        val displayId = displayIds[pkg]?.takeIf { it > 0 } ?: return null
+        val latch = CountDownLatch(1)
+        if (snapshotLatches.putIfAbsent(pkg, latch) != null) return null
+        var file: File? = null
+        return try {
+            val ok = AtomicBoolean(false)
+            val response = Messenger(Handler(Looper.getMainLooper()) { result ->
+                if (result.what == RootDisplayDaemon.EV_SNAPSHOT && result.data.getString("pkg") == pkg) {
+                    ok.set(result.data.getBoolean("ok", false))
+                    latch.countDown()
+                }
+                true
+            })
+            val outFile = File.createTempFile("lframe_", ".png", ctx.cacheDir)
+            file = outFile
+            ParcelFileDescriptor.open(outFile, ParcelFileDescriptor.MODE_WRITE_ONLY).use { pfd ->
+                if (daemon !== target || displayIds[pkg] != displayId) return null
+                val msg = Message.obtain(null, RootDisplayDaemon.CMD_SNAPSHOT).apply {
+                    replyTo = response
+                    data = Bundle().apply {
+                        putString("pkg", pkg)
+                        putInt("displayId", displayId)
+                        putParcelable("pfd", pfd)
+                    }
+                }
+                target.send(msg)
+            }
+            if (!latch.await(1500L, TimeUnit.MILLISECONDS) || !ok.get() || outFile.length() <= 512L) {
+                return null
+            }
+            BitmapFactory.decodeFile(outFile.absolutePath)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { file?.delete() }
+            snapshotLatches.remove(pkg, latch)
+        }
+    }
+
     fun close(pkg: String, killApp: Boolean) {
         displayIds.remove(pkg)
         val target = daemon ?: return
