@@ -5,125 +5,138 @@ public final class ScriptLoader {
     private ScriptLoader() {}
 
     /**
-     * ReLife Anti-Lag (`00_relife_antilag.lua`) runs 1st alphabetically in Delta Autoexecute.
-     * - Wrapped in `task.spawn` + `pcall` so it returns immediately (<1ms) and NEVER blocks or
-     *   interferes with other Autoexecute scripts (Nousigi, Buang, BigFroot, HinaHub, custom).
-     * - Strictly visual-only (NEVER calls `:Destroy()` on map parts/colliders) so raycasts,
-     *   unit placement, waypoints, and auto-farm scripts keep working 100% normally while cutting
-     *   GPU/RAM lag dramatically on cloud phones.
+     * Use local visual overrides only. A game can stream a rig's parts before
+     * its Humanoid, so keep the old visibility until its role is known.
      */
-    private static final String ANTILAG_LUA =
-        "-- ReLife Priority #1 Anti-Lag & VFX Stripper (00_relife_antilag.lua)\n" +
-        "-- Non-blocking, visual-only (preserves all map collisions, raycasts & other Autoexecute scripts)\n" +
-        "pcall(function()\n" +
-        "    local env = (type(getgenv) == \"function\" and getgenv()) or _G\n" +
-        "    if env._RELIFE_ANTILAG_ACTIVE then return end\n" +
-        "    env._RELIFE_ANTILAG_ACTIVE = true\n" +
-        "\n" +
-        "    task.spawn(function()\n" +
-        "        pcall(function()\n" +
-        "            if not game:IsLoaded() then game.Loaded:Wait() end\n" +
-        "            local Players = game:GetService(\"Players\")\n" +
-        "            local Lighting = game:GetService(\"Lighting\")\n" +
-        "            local Workspace = game:GetService(\"Workspace\")\n" +
-        "\n" +
-        "            -- 1. Force lowest rendering quality & disable heavy lighting/shadows/post-FX\n" +
-        "            pcall(function()\n" +
-        "                settings().Rendering.QualityLevel = Enum.QualityLevel.Level01\n" +
-        "            end)\n" +
-        "            pcall(function()\n" +
-        "                Lighting.GlobalShadows = false\n" +
-        "                Lighting.FogEnd = 9e9\n" +
-        "                Lighting.FogStart = 9e9\n" +
-        "                Lighting.EnvironmentDiffuseScale = 0\n" +
-        "                Lighting.EnvironmentSpecularScale = 0\n" +
-        "            end)\n" +
-        "            for _, fx in ipairs(Lighting:GetChildren()) do\n" +
-        "                pcall(function()\n" +
-        "                    if fx:IsA(\"PostEffect\") then\n" +
-        "                        fx.Enabled = false\n" +
-        "                    elseif fx:IsA(\"Atmosphere\") then\n" +
-        "                        fx.Density = 0\n" +
-        "                        fx.Glare = 0\n" +
-        "                        fx.Haze = 0\n" +
-        "                    elseif fx:IsA(\"Clouds\") then\n" +
-        "                        fx.Enabled = false\n" +
-        "                    elseif fx:IsA(\"Sky\") then\n" +
-        "                        fx.StarCount = 0\n" +
-        "                        fx.CelestialBodiesShown = false\n" +
-        "                    end\n" +
-        "                end)\n" +
-        "            end\n" +
-        "\n" +
-        "            -- 2. Strip Terrain water animation & grass decoration\n" +
-        "            pcall(function()\n" +
-        "                local t = Workspace:FindFirstChildOfClass(\"Terrain\")\n" +
-        "                if t then\n" +
-        "                    t.WaterWaveSize = 0\n" +
-        "                    t.WaterWaveSpeed = 0\n" +
-        "                    t.WaterReflectance = 0\n" +
-        "                    t.WaterTransparency = 0\n" +
-        "                    pcall(function() t.Decoration = false end)\n" +
-        "                end\n" +
-        "            end)\n" +
-        "\n" +
-        "            local function isCharacterPart(inst)\n" +
-        "                local p = inst.Parent\n" +
-        "                while p and p ~= Workspace do\n" +
-        "                    if p:FindFirstChildOfClass(\"Humanoid\") then return true end\n" +
-        "                    if Players:GetPlayerFromCharacter(p) then return true end\n" +
-        "                    p = p.Parent\n" +
-        "                end\n" +
-        "                return false\n" +
-        "            end\n" +
-        "\n" +
-        "            local function stripVisual(obj)\n" +
-        "                if not obj or not obj.Parent then return end\n" +
-        "                local ok, cls = pcall(function() return obj.ClassName end)\n" +
-        "                if not ok then return end\n" +
-        "                -- Disable ALL combat/skill/ambient VFX\n" +
-        "                if cls == \"ParticleEmitter\" or cls == \"Trail\" or cls == \"Beam\"\n" +
-        "                    or cls == \"Fire\" or cls == \"Smoke\" or cls == \"Sparkles\"\n" +
-        "                    or cls == \"Highlight\" then\n" +
-        "                    pcall(function() obj.Enabled = false end)\n" +
-        "                elseif cls == \"Explosion\" then\n" +
-        "                    pcall(function() obj.Visible = false end)\n" +
-        "                elseif cls == \"PointLight\" or cls == \"SpotLight\" or cls == \"SurfaceLight\" then\n" +
-        "                    pcall(function() obj.Enabled = false end)\n" +
-        "                elseif cls == \"Decal\" or cls == \"Texture\" then\n" +
-        "                    pcall(function() obj.Transparency = 1 end)\n" +
-        "                elseif cls == \"SpecialMesh\" then\n" +
-        "                    pcall(function() obj.TextureId = \"\" end)\n" +
-        "                elseif obj:IsA(\"BasePart\") then\n" +
-        "                    pcall(function()\n" +
-        "                        obj.CastShadow = false\n" +
-        "                        obj.Material = Enum.Material.SmoothPlastic\n" +
-        "                        obj.Reflectance = 0\n" +
-        "                        if obj:IsA(\"MeshPart\") then\n" +
-        "                            obj.TextureID = \"\"\n" +
-        "                        end\n" +
-        "                        -- Hide non-collidable background map props visually without breaking physics/raycasts\n" +
-        "                        if not obj.CanCollide and obj.Transparency < 1 and not isCharacterPart(obj) then\n" +
-        "                            obj.LocalTransparencyModifier = 1\n" +
-        "                        end\n" +
-        "                    end)\n" +
-        "                end\n" +
-        "            end\n" +
-        "\n" +
-        "            -- 3. Batched initial sweep (never freezes game loading)\n" +
-        "            local list = Workspace:GetDescendants()\n" +
-        "            for i = 1, #list do\n" +
-        "                stripVisual(list[i])\n" +
-        "                if i % 250 == 0 then task.wait() end\n" +
-        "            end\n" +
-        "\n" +
-        "            -- 4. Real-time VFX stripper for newly spawned unit skills & wave effects\n" +
-        "            Workspace.DescendantAdded:Connect(function(obj)\n" +
-        "                task.defer(stripVisual, obj)\n" +
-        "            end)\n" +
-        "        end)\n" +
-        "    end)\n" +
-        "end)\n";
+    private static final String ANTILAG_LUA = """
+        -- ReLife Anti-Lag (00_relife_antilag.lua)
+        pcall(function()
+            local env = (type(getgenv) == "function" and getgenv()) or _G
+            if env._RELIFE_ANTILAG_ACTIVE then return end
+            local Players = game:GetService("Players")
+            local Lighting = game:GetService("Lighting")
+            local Workspace = game:GetService("Workspace")
+            local hidden = setmetatable({}, {__mode = "k"})
+
+            local function isScenery(part, rigs)
+                if not part or not part:IsA("BasePart") or not part.Anchored then return false end
+                local parent = part.Parent
+                while parent and parent ~= Workspace do
+                    if parent:IsA("Camera") or parent:IsA("Tool") or parent:IsA("Accessory")
+                        or parent:IsA("LayerCollector") then return false end
+                    if parent:IsA("Model") then
+                        if rigs[parent] == nil then
+                            rigs[parent] = (parent:FindFirstChildOfClass("Humanoid")
+                                or parent:FindFirstChildOfClass("AnimationController")
+                                or Players:GetPlayerFromCharacter(parent)) ~= nil
+                        end
+                        if rigs[parent] then return false end
+                    end
+                    parent = parent.Parent
+                end
+                return parent == Workspace
+            end
+
+            local function filter(obj, rigs)
+                if not (obj:IsDescendantOf(Workspace) or obj:IsDescendantOf(Lighting)) then return end
+                local cls = obj.ClassName
+                if cls == "Terrain" then
+                    obj.WaterWaveSize = 0
+                    obj.WaterWaveSpeed = 0
+                    obj.WaterReflectance = 0
+                    obj.WaterTransparency = 1
+                elseif obj:IsA("BasePart") or obj:IsA("Decal") then
+                    local part = obj:IsA("Decal") and obj.Parent or obj
+                    if isScenery(part, rigs) then
+                        if hidden[obj] == nil then hidden[obj] = obj.LocalTransparencyModifier end
+                        obj.LocalTransparencyModifier = 1
+                    elseif hidden[obj] ~= nil then
+                        if obj.LocalTransparencyModifier == 1 then obj.LocalTransparencyModifier = hidden[obj] end
+                        hidden[obj] = nil
+                    end
+                elseif obj:FindFirstAncestorWhichIsA("LayerCollector") then
+                    return
+                elseif cls == "ParticleEmitter" or cls == "Trail" or cls == "Beam" then
+                    obj.Enabled = false
+                    obj.LocalTransparencyModifier = 1
+                elseif cls == "Fire" or cls == "Smoke" or cls == "Sparkles" or cls == "Highlight"
+                    or cls == "Clouds" or obj:IsA("Light") or obj:IsA("PostEffect") then
+                    obj.Enabled = false
+                elseif cls == "Explosion" then
+                    obj.Visible = false
+                elseif cls == "Atmosphere" then
+                    obj.Density = 0
+                    obj.Glare = 0
+                    obj.Haze = 0
+                elseif cls == "Sky" then
+                    obj.StarCount = 0
+                    obj.CelestialBodiesShown = false
+                end
+            end
+
+            -- Large map models only need one rig check per batch. Forget the
+            -- result after a yield because more children may have arrived.
+            local function worker()
+                local rigs, budget = {}, 128
+                return function(obj)
+                    pcall(filter, obj, rigs)
+                    budget = budget - 1
+                    if budget == 0 then
+                        table.clear(rigs)
+                        task.wait()
+                        budget = 128
+                    end
+                end
+            end
+
+            -- Walk one branch at a time, without a full GetDescendants snapshot.
+            local function scan(parent, process)
+                for _, obj in ipairs(parent:GetChildren()) do
+                    process(obj)
+                    if obj.Parent == parent and not obj:IsA("LayerCollector") then scan(obj, process) end
+                end
+            end
+
+            -- Bursts of streamed objects share one worker. Late rig markers
+            -- trigger a check of just that model, never the entire world.
+            local pending, queued, busy = {}, {}, false
+            local function drain()
+                local process = worker()
+                while #pending > 0 do
+                    local batch = pending
+                    pending = {}
+                    for _, obj in ipairs(batch) do
+                        queued[obj] = nil
+                        process(obj)
+                        if obj.Parent and (obj:IsA("Humanoid") or obj:IsA("AnimationController"))
+                            and obj.Parent:IsA("Model") then
+                            pcall(scan, obj.Parent, process)
+                        end
+                    end
+                end
+                queued, busy = {}, false
+            end
+            local function added(obj)
+                if queued[obj] then return end
+                queued[obj] = true
+                pending[#pending + 1] = obj
+                if not busy then
+                    busy = true
+                    task.defer(drain)
+                end
+            end
+
+            Workspace.DescendantAdded:Connect(added)
+            Lighting.DescendantAdded:Connect(added)
+            env._RELIFE_ANTILAG_ACTIVE = true
+            task.defer(function()
+                pcall(function() Lighting.GlobalShadows = false end)
+                local process = worker()
+                pcall(scan, Lighting, process)
+                pcall(scan, Workspace, process)
+            end)
+        end)
+        """;
 
     public static boolean acceptsKey(String id) {
         return "buang".equals(id) || "nousigi".equals(id);

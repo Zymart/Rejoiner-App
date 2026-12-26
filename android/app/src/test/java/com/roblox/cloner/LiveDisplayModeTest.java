@@ -83,6 +83,31 @@ public class LiveDisplayModeTest {
         assertTrue(LiveDisplayMode.FAST.render(true).matches(LiveDisplayMode.SD.render(true)));
     }
 
+    @Test public void lobbyToLandscapeWaitsForTheRotatedGameViewport() {
+        LiveDisplayMode lite = LiveDisplayMode.automatic(false, true, 420, null, 1, true);
+        for (int angle : new int[]{1, 3}) {
+            assertFalse(lite.matchesViewport(angle, 1080, 1920));
+            assertFalse(lite.matchesViewport(angle, 1920, 1080));
+            assertFalse(lite.matchesViewport(angle, 288, 512));
+            assertFalse(lite.matchesViewport(angle, 320, 180));
+            assertTrue(lite.matchesViewport(angle, 512, 288));
+        }
+    }
+
+    @Test public void viewportMatchingCoversEcoLobbyAndPortraitExperiences() {
+        LiveDisplayMode portraitGame = LiveDisplayMode.automatic(true, true, 420, null, 0, true);
+        LiveDisplayMode eco = portraitGame.render(true);
+        assertTrue(eco.matchesViewport(3, 320, 180));
+        assertFalse(eco.matchesViewport(3, 512, 288));
+        for (int angle : new int[]{0, 2}) {
+            assertTrue(eco.matchesViewport(angle, 180, 320));
+            assertTrue(portraitGame.matchesViewport(angle, 288, 512));
+            assertFalse(portraitGame.matchesViewport(angle, 512, 288));
+            assertFalse(LiveDisplayMode.HOME.matchesViewport(angle, 288, 512));
+            assertTrue(LiveDisplayMode.HOME.matchesViewport(angle, 1080, 1920));
+        }
+    }
+
     @Test public void lowRamProfileUsesTheAndroidFlagOrKnownMemoryUpToFourGiB() {
         long fourGiB = 4L * 1024 * 1024 * 1024;
         assertTrue(LiveDisplayMode.lowRamDevice(false, fourGiB));

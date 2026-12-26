@@ -6,8 +6,10 @@ import 'package:flutter/services.dart'
 import '../models/clone_models.dart';
 import '../models/live_state.dart';
 import '../theme/cyber_theme.dart';
+import 'live_auto_click.dart';
 
 typedef LiveTouch = void Function(String pkg, String action, int pointer, double x, double y);
+typedef LiveAutoTap = void Function(String pkg, LiveFeed feed, Offset point, bool expanded);
 typedef LiveResize = void Function(String pkg, int width, int height, int dpi);
 typedef LiveSendText = Future<String> Function(String pkg, String text, {bool enter});
 typedef LiveSendKey = void Function(String pkg, int keyCode);
@@ -558,6 +560,8 @@ class LiveDashboard extends StatefulWidget {
     this.ecoMode = false,
     this.onLaunch,
     this.onTouch,
+    this.autoClick,
+    this.onAutoTap,
     this.onRestart,
     this.onStop,
     this.onMute,
@@ -573,6 +577,8 @@ class LiveDashboard extends StatefulWidget {
   final bool ecoMode;
   final ValueChanged<String>? onLaunch;
   final LiveTouch? onTouch;
+  final LiveAutoClickController? autoClick;
+  final LiveAutoTap? onAutoTap;
   final ValueChanged<String>? onRestart;
   final ValueChanged<String>? onStop;
   final LiveMute? onMute;
@@ -585,7 +591,7 @@ class LiveDashboard extends StatefulWidget {
   State<LiveDashboard> createState() => _LiveDashboardState();
 }
 
-class _LiveDashboardState extends State<LiveDashboard> {
+class _LiveDashboardState extends State<LiveDashboard> with AutomaticKeepAliveClientMixin {
   static const _liveChannel = MethodChannel('com.roblox.cloner/live');
   final _portal = OverlayPortalController();
   final _kbFocus = FocusNode();
@@ -599,6 +605,17 @@ class _LiveDashboardState extends State<LiveDashboard> {
   bool? _requestedLandscape;
   bool _topBarCollapsed = false;
   bool _fillScreen = false;
+
+  // The grid is a lazy ListView child. Rotating into a short landscape
+  // viewport must not dispose the portal that owns the expanded view.
+  @override
+  bool get wantKeepAlive => _expanded != null;
+
+  @override
+  void initState() {
+    super.initState();
+    _requestOrientation(false);
+  }
 
   void _requestOrientation(bool landscape) {
     if (_requestedLandscape == landscape) return;
@@ -632,7 +649,17 @@ class _LiveDashboardState extends State<LiveDashboard> {
       if (previous?.textureId != current?.textureId || current?.ready != true) {
         _resetInput();
       }
-      _syncExpandedOrientation();
+      if (current == null || !widget.clones.any((clone) => clone.pkg == _expanded)) {
+        final lost = _expanded;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _expanded == lost &&
+              (widget.feeds[lost] == null || !widget.clones.any((c) => c.pkg == lost))) {
+            _collapse();
+          }
+        });
+      } else {
+        _syncExpandedOrientation();
+      }
     }
   }
 
@@ -731,11 +758,16 @@ class _LiveDashboardState extends State<LiveDashboard> {
       _fillScreen = false;
     });
     widget.onFocusChanged?.call(pkg);
+    updateKeepAlive();
     _syncExpandedOrientation();
     _portal.show();
   }
 
   void _collapse() {
+    final previous = _expanded;
+    if (previous != null && widget.feeds[previous]?.orientationLocked == true) {
+      widget.onResize?.call(previous, 0, 0, 0);
+    }
     _resetInput();
     _portal.hide();
     widget.onFocusChanged?.call(null);
@@ -745,6 +777,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
       _topBarCollapsed = false;
       _fillScreen = false;
     });
+    updateKeepAlive();
     _requestOrientation(false);
   }
 
@@ -939,6 +972,8 @@ class _LiveDashboardState extends State<LiveDashboard> {
                               feed: feed,
                               fill: _fillScreen,
                               onTouch: widget.onTouch,
+                              autoClick: clone.isNormalClone ? widget.autoClick : null,
+                              onAutoTap: _kbOpen || _sending || feed.isEco ? null : widget.onAutoTap,
                             ),
                           ),
                         )
@@ -1026,6 +1061,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     return PopScope(
       canPop: _expanded == null,
       onPopInvokedWithResult: (didPop, _) {
@@ -1047,7 +1083,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
                 SizedBox(
                   key: ValueKey(clone.pkg),
                   width: cardWidth,
-                  child: _card(clone, widget.feeds[clone.pkg]),
+                  child: _previewCard(clone, widget.feeds[clone.pkg]),
                 ),
             ],
           );
@@ -1056,8 +1092,19 @@ class _LiveDashboardState extends State<LiveDashboard> {
     );
   }
 
+  Widget _previewCard(RejoinerCloneStatus clone, LiveFeed? feed) {
+    final tools = widget.autoClick;
+    if (tools == null || !clone.isNormalClone || !(widget.ecoMode || feed?.isEco == true)) {
+      return _card(clone, feed);
+    }
+    // A selected preview needs a clear view of its target even at Eco resolution.
+    return ListenableBuilder(listenable: tools, builder: (_, __) => _card(clone, feed));
+  }
+
   Widget _card(RejoinerCloneStatus clone, LiveFeed? feed) {
     final ready = _hasFrame(feed);
+    final tools = clone.isNormalClone ? widget.autoClick : null;
+    final covered = (widget.ecoMode || feed?.isEco == true) && tools?.selected(clone.pkg) != true;
     final starting = !ready && feed != null && (feed.textureId >= 0 || feed.restarting);
     final blocked = feed?.blocked == true || feed?.needsUpdate == true;
     final canLaunch = !blocked && !starting && widget.onLaunch != null;
@@ -1173,6 +1220,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
             ),
           ),
           _ScrollSafeTap(
+            controller: tools,
             onTap: ready
                 ? () => _expand(clone.pkg)
                 : canLaunch
@@ -1188,7 +1236,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
                       child: ready && feed != null
                           ? (_expanded != null
                               ? null
-                              : (widget.ecoMode || feed.isEco)
+                              : covered
                                   ? RepaintBoundary(
                                       child: Stack(
                                         fit: StackFit.expand,
@@ -1283,7 +1331,11 @@ class _LiveDashboardState extends State<LiveDashboard> {
                                   : RepaintBoundary(
                                       child: AspectRatio(
                                         aspectRatio: feed.width / feed.height,
-                                        child: _uprightTexture(feed, FilterQuality.none),
+                                        child: _withTarget(
+                                          clone.pkg, feed, tools, widget.onAutoTap,
+                                          expanded: false,
+                                          child: _uprightTexture(feed, FilterQuality.none),
+                                        ),
                                       ),
                                     ))
                           : Padding(
@@ -1328,7 +1380,8 @@ class _LiveDashboardState extends State<LiveDashboard> {
 }
 
 class _ScrollSafeTap extends StatefulWidget {
-  const _ScrollSafeTap({required this.child, this.onTap});
+  const _ScrollSafeTap({required this.child, this.onTap, this.controller});
+  final LiveAutoClickController? controller;
   final Widget child;
   final VoidCallback? onTap;
 
@@ -1358,7 +1411,7 @@ class _ScrollSafeTapState extends State<_ScrollSafeTap> {
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: (e) {
-        if (_pointer != null) return;
+        if (_pointer != null || widget.controller?.isHandlePointer(e.pointer) == true) return;
         final scrollable = Scrollable.maybeOf(context);
         if (scrollable != null && scrollable.position.isScrollingNotifier.value) {
           return;
@@ -1395,18 +1448,42 @@ class _ScrollSafeTapState extends State<_ScrollSafeTap> {
   }
 }
 
+Widget _withTarget(
+  String pkg,
+  LiveFeed feed,
+  LiveAutoClickController? controller,
+  LiveAutoTap? send, {
+  required bool expanded,
+  required Widget child,
+}) {
+  if (controller == null) return child;
+  return LiveAutoClickTarget(
+    // Drop any drag or pending tick when a frame changes its coordinate space.
+    key: ValueKey((pkg, feed.textureId, feed.width, feed.height, feed.textureTurns)),
+    controller: controller,
+    pkg: pkg,
+    enabled: _hasFrame(feed) && !feed.blocked && !feed.restarting && !feed.needsUpdate,
+    onTap: send == null ? null : (point) => send(pkg, feed, point, expanded),
+    child: child,
+  );
+}
+
 class _InteractiveFeed extends StatefulWidget {
   const _InteractiveFeed({
     super.key,
     required this.pkg,
     required this.feed,
     required this.onTouch,
+    required this.autoClick,
+    required this.onAutoTap,
     this.fill = false,
   });
 
   final String pkg;
   final LiveFeed feed;
   final LiveTouch? onTouch;
+  final LiveAutoClickController? autoClick;
+  final LiveAutoTap? onAutoTap;
   final bool fill;
 
   @override
@@ -1498,13 +1575,21 @@ class _InteractiveFeedState extends State<_InteractiveFeed> with WidgetsBindingO
         widget.onTouch!(widget.pkg, action, event.pointer, x, y);
       }
 
-      return Listener(
-        behavior: HitTestBehavior.opaque,
-        onPointerDown: (e) => send('down', e),
-        onPointerMove: (e) => send('move', e),
-        onPointerUp: (e) => send('up', e),
-        onPointerCancel: (e) => send('cancel', e),
-        child: _uprightTexture(widget.feed, FilterQuality.low),
+      final autoTap = widget.onAutoTap;
+      return _withTarget(
+        widget.pkg, widget.feed, widget.autoClick,
+        autoTap == null ? null : (pkg, feed, point, expanded) {
+          if (_pointers.isEmpty) autoTap(pkg, feed, point, expanded);
+        },
+        expanded: true,
+        child: Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (e) => send('down', e),
+          onPointerMove: (e) => send('move', e),
+          onPointerUp: (e) => send('up', e),
+          onPointerCancel: (e) => send('cancel', e),
+          child: _uprightTexture(widget.feed, FilterQuality.low),
+        ),
       );
     });
     if (widget.fill) {

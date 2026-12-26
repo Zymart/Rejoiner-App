@@ -102,7 +102,9 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        LiveDashboard.attach(applicationContext, flutterEngine)
+        LiveDashboard.attach(applicationContext, flutterEngine) {
+            resumed && hasWindowFocus() && !isFinishing && !isDestroyed
+        }
 
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, PROGRESS_CHANNEL).setStreamHandler(
             object : EventChannel.StreamHandler {

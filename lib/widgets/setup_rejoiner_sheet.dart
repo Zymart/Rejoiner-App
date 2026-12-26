@@ -69,7 +69,7 @@ const List<_ScriptChoice> kScriptChoices = [
     badge: 'VISUAL EFFECTS',
     accent: Color(0xFF22D3EE),
     description:
-        'After loading, tries to hide effects, textures and some non-colliding scenery. Map objects and collision settings stay in place.',
+        'Starts as soon as the script runs. Hides static map parts, including floors, and reduces common effects. Collisions stay active. Terrain and some effects may remain.',
     supportsAutoExecute: true,
     loader: '',
   ),

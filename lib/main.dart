@@ -7,6 +7,7 @@ import 'theme/cyber_theme.dart';
 import 'widgets/configure_tab.dart';
 import 'widgets/cyber_chrome.dart';
 import 'widgets/delta_file_manager_screen.dart';
+import 'widgets/live_auto_click.dart';
 import 'widgets/owner_tab.dart';
 import 'widgets/rejoiner_tab.dart';
 
@@ -38,6 +39,7 @@ class ClonerHomeScreen extends StatefulWidget {
 
 class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBindingObserver {
   final _live = LiveBridge();
+  final _autoClick = LiveAutoClickController();
   bool _loading = true;
   bool _cloning = false;
   bool _downloading = false;
@@ -152,6 +154,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     _autoCheckTimer?.cancel();
     _otaPollTimer?.cancel();
     _rejoinerPollTimer?.cancel();
+    _autoClick.dispose();
     _live.dispose();
     super.dispose();
   }
@@ -334,6 +337,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
         onTogglePause: _togglePauseRejoiner,
         isOwner: isOwner,
         liveUpdates: _live,
+        autoClick: _autoClick,
+        onAutoTap: _live.autoTap,
         onModeChanged: null,
         onUpgrade: !_cloning && !_downloading ? (packages) async {
           try {
@@ -399,7 +404,10 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     _pollingStatus = true;
     try {
       final st = await ClonerBridge.getRejoinerStatus().timeout(const Duration(seconds: 6));
-      if (mounted && _foreground && !_togglingRejoiner) setState(() => _rejoinerStatus = st);
+      if (mounted && _foreground && !_togglingRejoiner) {
+        _updateClickTargets(st);
+        setState(() => _rejoinerStatus = st);
+      }
     } catch (_) {
       // Keep the previous status when Android is busy launching a game.
     } finally {
@@ -407,9 +415,14 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
     }
   }
 
+  void _updateClickTargets(RejoinerStatusInfo status) {
+    _autoClick.retainOnly({for (final c in status.clones) if (c.isNormalClone) c.pkg});
+  }
+
   Future<void> _toggleRejoiner() async {
     if (_togglingRejoiner) return;
     final wasRunning = _rejoinerStatus.running;
+    if (wasRunning) _autoClick.pause();
     // Instant optimistic UI transition so Start/Stop feels snappy with zero stutter!
     setState(() {
       _togglingRejoiner = true;
@@ -567,6 +580,7 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
       final results = await localFuture;
       if (!mounted) return;
       var loadedCfg = results[3] as RejoinerConfig;
+      _updateClickTargets(results[4] as RejoinerStatusInfo);
       if (loadedCfg.webhookUrl.isEmpty && lic.webhookUrl.isNotEmpty) {
         loadedCfg = loadedCfg.copyWith(webhookUrl: lic.webhookUrl);
       }

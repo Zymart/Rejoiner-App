@@ -286,6 +286,11 @@ object RobloxInspector {
     )
 
     private val cloneMetaCache = java.util.concurrent.ConcurrentHashMap<String, CachedCloneMeta>()
+
+    // Use the installed-clone scan. Never reopen a large APK on the input thread.
+    fun isNormalClone(pkg: String): Boolean =
+        cloneMetaCache[pkg]?.let { it.isClonedByUs && !it.isDelta } == true
+
     private val cloneScanLock = Any()
     @Volatile
     private var lastLiveMemMap: Map<String, Int> = emptyMap()

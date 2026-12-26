@@ -27,10 +27,29 @@ public class ScriptLoaderTest {
         check(ScriptLoader.buildCustom(false, "print('ok')") == null);
         check(ScriptLoader.buildCustom(true, "   \n  ") == null);
         check(ScriptLoader.buildCustom(true, "a\0b") == null);
-        // Priority #1 Anti-Lag script: runs as 00_relife_antilag.lua, non-blocking, visual-only (zero :Destroy)
+        // Watch streaming objects before scheduling either initial scan.
         String antilag = ScriptLoader.build("antilag", true, "");
-        check(antilag != null && antilag.contains("task.spawn") && antilag.contains("ParticleEmitter"));
-        check(antilag.contains("CastShadow") && !antilag.contains(":Destroy("));
+        check(antilag != null && !antilag.contains("game.Loaded") && !antilag.contains("game:IsLoaded"));
+        int initialScan = antilag.indexOf("pcall(scan, Lighting,");
+        for (String root : new String[]{"Workspace", "Lighting"}) {
+            int watch = antilag.indexOf(root + ".DescendantAdded:Connect");
+            check(watch >= 0 && watch < initialScan);
+            check(antilag.contains("pcall(scan, " + root + ","));
+        }
+        check(antilag.contains("task.defer") && antilag.contains("task.wait()"));
+        check(!antilag.contains(":GetDescendants()") && !antilag.contains("RenderStepped"));
+        for (String kind : new String[]{"ParticleEmitter", "Trail", "Beam", "PostEffect", "Explosion",
+                "Humanoid", "AnimationController", "Camera", "LayerCollector", "Terrain"}) {
+            check(antilag.contains("\"" + kind + "\""));
+        }
+        check(antilag.contains("LocalTransparencyModifier = 1") && antilag.contains("part.Anchored"));
+        check(antilag.contains("LocalTransparencyModifier = hidden[obj]"));
+        // Keep geometry, scripts, asset references, physics and normal raycasts intact.
+        for (String forbidden : new String[]{":Destroy(", ":Remove(", ":Clear(", ":ClearAllChildren(",
+                ".CanCollide", ".CanTouch", ".CanQuery", ".Material =", ".TextureID =", ".TextureId =",
+                ".Transparency =", ".Parent = nil", ".CFrame =", ".Anchored =", "settings()"}) {
+            check(!antilag.contains(forbidden));
+        }
         check("00_relife_antilag.lua".equals(ScriptLoader.fileName("antilag")));
         check("relife_buang.lua".equals(ScriptLoader.fileName("buang")));
         check(ScriptLoader.build("antilag", false, "") == null);

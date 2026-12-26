@@ -89,4 +89,10 @@ final class LiveDisplayMode {
     int logicalHeight(int rotation) {
         return swapsAxes(rotation) ? width : height;
     }
+
+    // VirtualDisplay.resize uses natural buffer dimensions, while Display
+    // reports the logical viewport after applying the current rotation.
+    boolean matchesViewport(int rotation, int logicalWidth, int logicalHeight) {
+        return logicalWidth(rotation) == logicalWidth && logicalHeight(rotation) == logicalHeight;
+    }
 }

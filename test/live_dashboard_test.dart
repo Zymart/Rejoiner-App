@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:delta_cloner/models/clone_models.dart';
 import 'package:delta_cloner/models/live_state.dart';
 import 'package:delta_cloner/theme/cyber_theme.dart';
+import 'package:delta_cloner/widgets/live_auto_click.dart';
 import 'package:delta_cloner/widgets/live_dashboard.dart';
 import 'package:delta_cloner/widgets/rejoiner_tab.dart';
 import 'package:flutter/material.dart';
@@ -47,6 +48,8 @@ Widget _app({
   ValueChanged<List<String>>? stopAll,
   ValueChanged<String>? launch,
   LiveTouch? touch,
+  LiveAutoClickController? tools,
+  LiveAutoTap? autoTap,
   LiveResize? resize,
   LiveSendText? sendText,
 }) {
@@ -60,7 +63,7 @@ Widget _app({
         status: RejoinerStatusInfo.fromMap({
           'running': running,
           'clones': [
-            {'pkg': _one, 'label': 'Roblox 1', 'slotNumber': 1},
+            {'pkg': _one, 'label': 'Roblox 1', 'slotNumber': 1, 'isNormalClone': true},
             {'pkg': _two, 'label': 'Roblox 2', 'slotNumber': 2},
           ],
         }),
@@ -70,6 +73,8 @@ Widget _app({
         onStopAllLive: stopAll,
         onLaunchLive: launch,
         onLiveTouch: touch,
+        autoClick: tools,
+        onAutoTap: autoTap,
         onResizeLive: resize,
         onSendTextLive: sendText,
         onTogglePause: () => fail('Unexpected pause'),
@@ -93,6 +98,92 @@ Future<void> _openEditor(WidgetTester tester, LiveSendText sendText) async {
 }
 
 void main() {
+  testWidgets('Tools selects only Normal clones and the marker never expands a card', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await _phone(tester);
+    final tools = LiveAutoClickController();
+    addTearDown(tools.dispose);
+    final taps = <(String, Offset, bool)>[];
+    final manual = <String>[];
+    await tester.pumpWidget(_app(
+      running: false,
+      live: _active,
+      tools: tools,
+      autoTap: (pkg, feed, point, expanded) => taps.add((pkg, point, expanded)),
+      touch: (_, action, pointer, x, y) => manual.add(action),
+    ));
+    expect(tester.getCenter(find.text('Tools')).dy,
+        greaterThan(tester.getCenter(find.text('START REJOINER')).dy));
+    await tester.tap(find.text('Tools'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Place paused'));
+    await tester.pumpAndSettle();
+    expect(tools.selected(_one), isTrue);
+    expect(tools.selected(_two), isFalse);
+
+    final preview = tester.getRect(_texture(7));
+    await tester.tapAt(preview.center);
+    await tester.pump();
+    expect(find.byTooltip('Back to dashboard'), findsNothing);
+    await tester.pump(const Duration(seconds: 1));
+    expect(taps, [(_one, const Offset(.5, .5), false)]);
+    await tester.dragFrom(preview.center, Offset(preview.width * .2, 0));
+    await tester.pump();
+    final point = tools.positionOf(_one)!;
+    expect(point.dx, closeTo(.7, .001));
+    expect(find.byTooltip('Back to dashboard'), findsNothing);
+    await tester.tap(find.text('Roblox 1'));
+    await tester.binding.setSurfaceSize(const Size(820, 390));
+    await tester.pumpAndSettle();
+    final game = tester.getRect(_texture(7));
+    expect(game.width, greaterThan(600));
+    taps.clear();
+    await tester.pump(const Duration(seconds: 1));
+    expect(taps, [(_one, point, true)]);
+    final finger = await tester.startGesture(game.center);
+    await tester.pump(const Duration(seconds: 1));
+    expect(taps.length, 1);
+    await finger.up();
+    await tester.tapAt(game.topLeft + Offset(game.width * point.dx, game.height * point.dy));
+    await tester.pump();
+    expect(manual, ['down', 'up']);
+    expect(tools.running(_one), isFalse);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Back to dashboard'), findsNothing);
+  });
+
+  testWidgets('Live keeps a full frame while the lobby rotates, resizes and disappears', (tester) async {
+    await _phone(tester);
+    final requests = _orientationRequests(tester);
+    final mode = ValueNotifier(const LiveState(enabled: true, feeds: {
+      _one: LiveFeed(textureId: 7, ready: true, width: 1080, height: 1920),
+    }));
+    addTearDown(mode.dispose);
+    await tester.pumpWidget(_app(updates: mode));
+    await tester.tap(find.text('Roblox 1'));
+    await tester.pumpAndSettle();
+    expect(requests, [_portrait]);
+    for (final (id, width, height) in [(7, 1920, 1080), (10, 512, 288), (11, 640, 360)]) {
+      mode.value = LiveState(enabled: true, feeds: {
+        _one: LiveFeed(textureId: id, ready: true, width: width, height: height, textureTurns: 3),
+      });
+      await tester.pump();
+      await tester.binding.setSurfaceSize(const Size(820, 390));
+      await tester.pumpAndSettle();
+      final frame = tester.getSize(find.byWidgetPredicate((w) => w is RotatedBox && w.child is Texture));
+      expect(frame.height, closeTo(350, .01));
+      expect(frame.aspectRatio, closeTo(16 / 9, .001));
+      expect(requests, [_portrait, _landscape]);
+    }
+    mode.value = const LiveState(enabled: true);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Back to dashboard'), findsNothing);
+    expect(requests, [_portrait, _landscape, _portrait]);
+  });
+
   testWidgets('All licensed users see Live Dashboard with no Floating mode switcher', (tester) async {
     await _phone(tester);
     await tester.pumpWidget(_app(
@@ -255,7 +346,7 @@ void main() {
     ));
     final corrected = find.byWidgetPredicate((w) => w is RotatedBox && w.child is Texture);
     expect(tester.widget<RotatedBox>(corrected).quarterTurns, 1);
-    expect(requests, isEmpty);
+    expect(requests, [_portrait]);
     await tester.tapAt(tester.getCenter(_texture(7)));
     await tester.pumpAndSettle();
     expect(requests, [_portrait]);
@@ -298,13 +389,13 @@ void main() {
     await tester.pumpAndSettle();
     mode.value = const LiveState(enabled: true, feeds: {_one: LiveFeed(textureId: 7)});
     await tester.pumpAndSettle();
-    expect(requests, isEmpty);
+    expect(requests, [_portrait]);
     mode.value = _active;
     await tester.pumpAndSettle();
-    expect(requests, [_landscape]);
+    expect(requests, [_portrait, _landscape]);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(requests, [_landscape, _portrait]);
+    expect(requests, [_portrait, _landscape, _portrait]);
   });
 
   testWidgets('Landscape quality cycles through LITE, FAST, SD and HD', (tester) async {

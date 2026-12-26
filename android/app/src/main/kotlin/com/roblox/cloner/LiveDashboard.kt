@@ -117,7 +117,7 @@ object LiveDashboard {
         }
     }
 
-    fun attach(ctx: Context, flutter: FlutterEngine) {
+    fun attach(ctx: Context, flutter: FlutterEngine, hostVisible: () -> Boolean) {
         engine?.let { detach(it) }
         app = ctx.applicationContext
         engine = flutter
@@ -143,7 +143,7 @@ object LiveDashboard {
                 if (!LicenseManager.isLicensedInSession()) {
                     if (selected) disable(false)
                     when (call.method) {
-                        "touch", "sendKey", "typing", "focus" -> result.success(null)
+                        "touch", "autoTap", "sendKey", "typing", "focus" -> result.success(null)
                         "sendText" -> result.success("unavailable")
                         else -> result.success(snapshot())
                     }
@@ -172,6 +172,16 @@ object LiveDashboard {
                         if (enabled()) {
                             val pkg = call.argument<String>("pkg")
                             if (pkg != null && pkg == focusedPkg) sessions[pkg]?.touch(call.arguments as? Map<*, *>)
+                        }
+                        result.success(null)
+                    }
+                    "autoTap" -> {
+                        val pkg = call.argument<String>("pkg")
+                        val expanded = call.argument<Boolean>("expanded")
+                        if (pkg != null && expanded != null && enabled() && hostVisible() &&
+                            !updating && !typingBarOpen && focusedPkg == (if (expanded) pkg else null) &&
+                            RobloxInspector.isNormalClone(pkg)) {
+                            sessions[pkg]?.autoTap(call.arguments as? Map<*, *>)
                         }
                         result.success(null)
                     }
@@ -868,6 +878,11 @@ object LiveDashboard {
         private var released = false
         private var shouldLaunch = true
         private val timeout = Runnable { failed("Live view timed out.") }
+        private val settleRotation = Runnable {
+            if (!released && sessions[pkg] === this && ready && !mode.matches(fullMode.render(isEco))) {
+                applyResize()
+            }
+        }
         private val reply = Messenger(Handler(Looper.getMainLooper()) { event ->
             if (event.sendingUid == uid && !released) {
                 if (event.what == RESTORED && sessions[pkg] !== this) release()
@@ -991,9 +1006,16 @@ object LiveDashboard {
             if (sessions[pkg] !== this || released || !ready || rotation == next ||
                 RootDisplayClient.displayIds[pkg] != displayId) return
             rotation = next
-            // A 90 -> 270 change still needs a new texture transform even though
-            // no Surface resize occurs. Eco sessions also track the latest angle.
-            applyResize()
+            nextAutoTapMs = android.os.SystemClock.uptimeMillis() + 400L
+            // Rotate the existing full-frame buffer immediately. Changing density
+            // and replacing the producer during Android's rotation transaction
+            // can leave a small game surface inside the old lobby viewport.
+            main.removeCallbacks(settleRotation)
+            publish()
+            if (!mode.matches(fullMode.render(isEco))) {
+                // Coalesce intermediate angles while the new activity opens.
+                main.postDelayed(settleRotation, 600L)
+            }
         }
 
         fun enterEco() {
@@ -1065,6 +1087,7 @@ object LiveDashboard {
         }
 
         private fun applySurface(): Boolean {
+            main.removeCallbacks(settleRotation)
             val next = fullMode.render(isEco)
             if (mode.matches(next)) return false
             val freshSurface = surfaceFor(next.width, next.height) ?: run {
@@ -1072,6 +1095,7 @@ object LiveDashboard {
                 return false
             }
             mode = next
+            nextAutoTapMs = android.os.SystemClock.uptimeMillis() + 400L
             RootDisplayClient.resize(pkg, width, height, dpi, freshSurface)
             return true
         }
@@ -1103,6 +1127,7 @@ object LiveDashboard {
         }
 
         fun startRoot(launch: Boolean) {
+            main.removeCallbacks(settleRotation)
             ready = false
             shouldLaunch = launch
             mode = fullMode.render(isEco)
@@ -1200,6 +1225,26 @@ object LiveDashboard {
             if (!sent) failed("Display connection failed.")
         }
 
+        private var nextAutoTapMs = 0L
+
+        // No native timer. One visible marker requests one complete tap on its
+        // current private display. Drop old requests across rotation or restart.
+        fun autoTap(args: Map<*, *>?) {
+            if (!ready || released || !rootMode || args == null ||
+                (RootDisplayClient.displayIds[pkg] ?: -1) <= 0 ||
+                (args["textureId"] as? Number)?.toLong() != texture.id() ||
+                args["textureTurns"] != textureTurns ||
+                args["width"] != logicalWidth || args["height"] != logicalHeight) return
+            val x = (args["x"] as? Number)?.toFloat() ?: return
+            val y = (args["y"] as? Number)?.toFloat() ?: return
+            if (x !in 0f..1f || y !in 0f..1f) return
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now < nextAutoTapMs) return
+            nextAutoTapMs = now + 250L
+            RootDisplayClient.touch(pkg, "down", Int.MAX_VALUE, x, y)
+            RootDisplayClient.touch(pkg, "up", Int.MAX_VALUE, x, y)
+        }
+
         fun touch(args: Map<*, *>?) {
             if (!ready || args == null) return
             val action = args["action"] as? String ?: return
@@ -1249,6 +1294,7 @@ object LiveDashboard {
         private fun release() {
             if (released) return
             released = true
+            main.removeCallbacks(settleRotation)
             if (bound) runCatching { app.unbindService(this) }
             remote = null
             texture.release()

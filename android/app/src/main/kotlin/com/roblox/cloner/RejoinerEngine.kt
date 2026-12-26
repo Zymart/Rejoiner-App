@@ -1712,6 +1712,7 @@ object RejoinerEngine {
                 "pingMs" to (st?.pingMs ?: 0),
                 "isRunning" to (live && !loggedOut),
                 "isLoggedOut" to loggedOut,
+                "isNormalClone" to RobloxInspector.isNormalClone(pkg),
                 "isHeadless" to (c["isHeadless"] == true || pkg.startsWith("com.roblox.live")),
                 "state" to effectiveState,
                 "detail" to effectiveDetail,

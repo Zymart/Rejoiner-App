@@ -4,6 +4,7 @@ import '../models/clone_models.dart';
 import '../models/live_state.dart';
 import '../theme/cyber_theme.dart';
 import 'cyber_chrome.dart';
+import 'live_auto_click.dart';
 import 'live_dashboard.dart';
 
 /// Keep the original account cards unless the owner switches to live previews.
@@ -19,6 +20,8 @@ class RejoinerTab extends StatelessWidget {
   final ValueChanged<List<String>>? onUpgrade;
   final ValueChanged<String>? onLaunchLive;
   final LiveTouch? onLiveTouch;
+  final LiveAutoClickController? autoClick;
+  final LiveAutoTap? onAutoTap;
   final ValueChanged<String>? onRestartLive;
   final ValueChanged<String>? onStopLive;
   final ValueChanged<List<String>>? onRestartAllLive;
@@ -44,6 +47,8 @@ class RejoinerTab extends StatelessWidget {
     this.onUpgrade,
     this.onLaunchLive,
     this.onLiveTouch,
+    this.autoClick,
+    this.onAutoTap,
     this.onRestartLive,
     this.onStopLive,
     this.onRestartAllLive,
@@ -71,6 +76,8 @@ class RejoinerTab extends StatelessWidget {
     final running = status.running;
     final paused = status.paused;
     final clones = status.clones;
+    final normal = clones.where((c) => c.isNormalClone).toList();
+    final tools = autoClick;
     final onlineCount = clones.where((c) => c.isRunning).length;
 
     return ListView(
@@ -137,6 +144,10 @@ class RejoinerTab extends StatelessWidget {
             ],
           ),
         ],
+        if (tools != null && mode.enabled && onAutoTap != null) ...[
+          const SizedBox(height: 12),
+          LiveAutoClickTools(controller: tools, clones: normal),
+        ],
         const SizedBox(height: 12),
         DashboardModeControl(
           key: ValueKey(isOwner),
@@ -197,6 +208,8 @@ class RejoinerTab extends StatelessWidget {
             ecoMode: mode.ecoMode,
             onLaunch: busy || mode.scanning ? null : onLaunchLive,
             onTouch: onLiveTouch,
+            autoClick: tools,
+            onAutoTap: busy || !mode.enabled || mode.updating ? null : onAutoTap,
             onRestart: busy ? null : onRestartLive,
             onStop: busy ? null : onStopLive,
             onMute: busy ? null : onMuteLive,

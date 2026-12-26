@@ -800,6 +800,7 @@ class RejoinerCloneStatus {
   final int pingMs;
   final bool isRunning;
   final bool isLoggedOut;
+  final bool isNormalClone;
   final bool isHeadless;
   final String state; // RUNNING | STARTING | FROZEN | LOGGED OUT | PAUSED | STOPPED
   final String detail;
@@ -820,6 +821,7 @@ class RejoinerCloneStatus {
     this.pingMs = 0,
     required this.isRunning,
     this.isLoggedOut = false,
+    this.isNormalClone = false,
     this.isHeadless = false,
     required this.state,
     required this.detail,
@@ -843,6 +845,7 @@ class RejoinerCloneStatus {
       pingMs: (m['pingMs'] as num?)?.toInt() ?? 0,
       isRunning: m['isRunning'] == true,
       isLoggedOut: m['isLoggedOut'] == true,
+      isNormalClone: m['isNormalClone'] == true,
       isHeadless: m['isHeadless'] == true || (m['pkg']?.toString().startsWith('com.roblox.live') ?? false),
       state: m['state']?.toString() ?? 'STOPPED',
       detail: m['detail']?.toString() ?? 'Not running',

@@ -74,6 +74,7 @@ public final class RootDisplayDaemon {
         int publishedRotation = -1;
         boolean capturing = false;
         Surface surface;
+        Surface pendingSurface;
         Messenger replyTo;
         long downTime = 0L;
         long lastEventTime = 0L;
@@ -444,6 +445,7 @@ public final class RootDisplayDaemon {
         if (existing != null && existing.vd != null) {
             try {
                 cancelGesture(existing);
+                discardPendingSurface(existing);
                 if (existing.width != width || existing.height != height) {
                     existing.vd.resize(width, height, dpi);
                     existing.width = width;
@@ -691,6 +693,7 @@ public final class RootDisplayDaemon {
         Surface s = b.getParcelable("surface");
         if (e == null || s == null || !s.isValid()) return;
         try {
+            discardPendingSurface(e);
             e.vd.setSurface(s);
             if (e.surface != null && e.surface != s) e.surface.release();
             e.surface = s;
@@ -701,33 +704,71 @@ public final class RootDisplayDaemon {
     @SuppressWarnings("deprecation")
     private void resizeDisplay(String pkg, Bundle b) {
         Entry e = entries.get(pkg);
-        if (e == null || e.vd == null) return;
+        Surface newSurface = b.getParcelable("surface");
+        if (e == null || e.vd == null) {
+            if (newSurface != null) newSurface.release();
+            return;
+        }
         int w = Math.max(160, b.getInt("width", e.width));
         int h = Math.max(160, b.getInt("height", e.height));
         int dpi = Math.max(80, Math.min(480, b.getInt("dpi", 180)));
-        Surface newSurface = b.getParcelable("surface");
         try {
             cancelGesture(e);
-            // Detach -> resize -> re-attach fresh Surface so BufferQueue matches new (w, h) with ZERO stretching!
-            e.vd.setSurface(null);
+            discardPendingSurface(e);
+            // A null surface powers down the virtual display. Keep the old producer
+            // attached while WindowManager adopts the new size and density.
             e.vd.resize(w, h, dpi);
             e.width = w;
             e.height = h;
             if (newSurface != null && newSurface.isValid()) {
-                e.vd.setSurface(newSurface);
-                if (e.surface != null && e.surface != newSurface) {
-                    try { e.surface.release(); } catch (Throwable ignored) {}
-                }
-                e.surface = newSurface;
-            } else if (e.surface != null && e.surface.isValid()) {
-                e.vd.setSurface(e.surface);
+                e.pendingSurface = newSurface;
+                LiveDisplayMode target = new LiveDisplayMode(w, h, dpi);
+                long deadline = SystemClock.uptimeMillis() + 320L;
+                handler.postDelayed(() -> attachResizedSurface(e, newSurface, target, deadline), 24L);
+            } else if (newSurface != null) {
+                newSurface.release();
             }
-            System.err.println(TAG + " resized+reattached " + pkg + " -> " + w + "x" + h + "@" + dpi);
         } catch (Throwable t) {
-            try {
-                if (e.surface != null && e.surface.isValid()) e.vd.setSurface(e.surface);
-            } catch (Throwable ignored) {}
+            if (newSurface != null) newSurface.release();
+            e.pendingSurface = null;
             System.err.println(TAG + " resize failed: " + t);
+            sendEvent(e.replyTo, EV_ERROR, pkg, e.displayId, "Could not resize the Live display.");
+        }
+    }
+
+    private static void discardPendingSurface(Entry e) {
+        if (e.pendingSurface != null) {
+            e.pendingSurface.release();
+            e.pendingSurface = null;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void attachResizedSurface(Entry e, Surface next, LiveDisplayMode target, long deadline) {
+        // An Eco toggle, another quality change or a session restart can supersede this resize.
+        if (entries.get(e.pkg) != e || e.pendingSurface != next) return;
+        if (SystemClock.uptimeMillis() < deadline) {
+            try {
+                Display display = e.vd.getDisplay();
+                android.graphics.Point viewport = new android.graphics.Point();
+                display.getRealSize(viewport);
+                if (!target.matchesViewport(display.getRotation(), viewport.x, viewport.y)) {
+                    handler.postDelayed(() -> attachResizedSurface(e, next, target, deadline), 24L);
+                    return;
+                }
+            } catch (RuntimeException ignored) {
+                // Some hosts don't expose real metrics. Still attach the prepared surface.
+            }
+        }
+        try {
+            e.vd.setSurface(next);
+            Surface previous = e.surface;
+            e.surface = next;
+            e.pendingSurface = null;
+            if (previous != null && previous != next) previous.release();
+        } catch (RuntimeException failure) {
+            discardPendingSurface(e);
+            sendEvent(e.replyTo, EV_ERROR, e.pkg, e.displayId, "Could not attach the Live display.");
         }
     }
 
@@ -973,7 +1014,7 @@ public final class RootDisplayDaemon {
         final android.os.ParcelFileDescriptor pfd = b.getParcelable("pfd");
         if (e == null || e.vd == null || e.displayId != b.getInt("displayId", -1) ||
                 pfd == null || e.width <= 0 || e.height <= 0 || e.capturing ||
-                e.surface == null || !e.surface.isValid() || snapshotsInFlight >= 2) {
+                e.pendingSurface != null || e.surface == null || !e.surface.isValid() || snapshotsInFlight >= 2) {
             closeSnapshotResource(pfd);
             sendSnapshotResult(reply, pkg, false, 0, 0);
             return;
@@ -1094,6 +1135,7 @@ public final class RootDisplayDaemon {
         Entry e = entries.remove(pkg);
         if (e != null) {
             cancelGesture(e);
+            discardPendingSurface(e);
             try { e.vd.release(); } catch (Throwable ignored) {}
             try { if (e.surface != null) e.surface.release(); } catch (Throwable ignored) {}
             sendEvent(e.replyTo, EV_CLOSED, pkg, e.displayId, "");

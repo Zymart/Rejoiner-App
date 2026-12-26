@@ -1,3 +1,5 @@
+import 'dart:ui' show Offset;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import '../models/live_state.dart';
@@ -67,6 +69,25 @@ class LiveBridge extends ValueNotifier<LiveState> {
       });
     } on PlatformException {
       // The clone may have disconnected while a gesture was in flight.
+    } on MissingPluginException {
+      // The view is detaching.
+    }
+  }
+
+  Future<void> autoTap(String pkg, LiveFeed feed, Offset point, bool expanded) async {
+    final state = value;
+    if (_closed || !_owner || !state.enabled || state.updating ||
+        state.feeds[pkg] != feed || !feed.ready || feed.textureId < 0 ||
+        feed.blocked || feed.restarting || feed.needsUpdate || !point.isFinite ||
+        point.dx < 0 || point.dx > 1 || point.dy < 0 || point.dy > 1) return;
+    try {
+      await _channel.invokeMethod<void>('autoTap', {
+        'pkg': pkg, 'textureId': feed.textureId, 'textureTurns': feed.textureTurns,
+        'width': feed.width, 'height': feed.height, 'expanded': expanded,
+        'x': point.dx, 'y': point.dy,
+      });
+    } on PlatformException {
+      // Never replay a missed tap on a replacement display.
     } on MissingPluginException {
       // The view is detaching.
     }
