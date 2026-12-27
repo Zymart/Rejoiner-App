@@ -641,7 +641,7 @@ class RejoinerConfig {
     this.slimCloneApk = false,
     this.webhookEnabled = false,
     this.webhookUrl = '',
-    this.staggerDelaySec = 15,
+    this.staggerDelaySec = 45,
     this.startupGraceSec = 360,
     this.checkIntervalSec = 20,
   });
@@ -780,7 +780,7 @@ class RejoinerConfig {
       slimCloneApk: m['slimCloneApk'] == true,
       webhookEnabled: m['webhookEnabled'] == true,
       webhookUrl: m['webhookUrl']?.toString() ?? '',
-      staggerDelaySec: ((m['staggerDelaySec'] as num?)?.toInt() ?? 15).clamp(5, 60),
+      staggerDelaySec: ((m['staggerDelaySec'] as num?)?.toInt() ?? 45).clamp(10, 180),
       startupGraceSec: ((m['startupGraceSec'] as num?)?.toInt() ?? 360).clamp(45, 900),
       checkIntervalSec: ((m['checkIntervalSec'] as num?)?.toInt() ?? 20).clamp(10, 60),
     );

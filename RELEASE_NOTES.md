@@ -1,12 +1,13 @@
-## 🚀 ReLife Update — v1.0.166
+## 🚀 ReLife Update — v1.0.167
 
-### 🛠️ Loading-Screen Freeze, False Crash-Relaunch & White-Screen Recovery Fix
-- **Preserved Warm Roblox HTTP Asset Cache on Launch**:
-  - Pre-launch cleanup now trims stale `.log`/`.txt` files while keeping downloaded Roblox map assets in `cache/http` (only pruning if bloated over `180 MB`), so clones stop re-downloading heavy maps like Anime Adventures Neo-Tokyo from 0% on every launch!
-- **One-at-a-Time Heavy Load Gate (Stops 4-Clone Loading Freezes & OOM Crashes)**:
-  - Queues waiting clones cleanly while another clone is in its initial 55-second map-loading burst (or until it connects in-game), preventing 4+ clones from starving CPU/RAM and freezing simultaneously on the loading screen.
-- **Zero False "Closed / Crashed" Relaunches Under Heavy Load**:
-  - Added a completion sentinel to the root process query (`readBatchProcessStatsChecked`) so a momentarily busy `su` shell during map loading never falsely marks an active loading clone as dead and relaunches it after ~1 minute.
-- **Fast Pillarboxed White-Screen Detection & Auto-Recovery**:
-  - Upgraded the Live Dashboard blank-screen detector to catch **portrait pure-white screens inside black pillarbox bars** (not just 98% fullscreen white) and begin checking after **45 seconds** instead of waiting through the entire 6-minute startup grace period.
-- **Includes**: Opt-in website Live Previews (`v1.0.165`), auto-rotation & `00_relife_antilag.lua` visual filtering (`v1.0.164`), 6-minute slow-load startup grace (`v1.0.162`), Android 10 scaling (`v1.0.161`), and Normal Roblox Live slots (`v1.0.160`).
+### 🛡️ Wait-Until-Online Sequential Rejoin & Anti-Freeze Recovery
+- **Wait for Each Clone to Go Online Before Launching the Next**:
+  - Auto-Rejoiner now waits until the currently launching Roblox clone actually connects **online in-game** (heartbeat detected + **20s** map settle buffer) before launching or rejoining the next clone — stopping multiple clones from loading heavy maps simultaneously and starving cloud-phone RAM/CPU.
+  - Queued tiles clearly show **`Waiting for #1 online`** / **`Settling #1 (14s)`**, while terminal states (`LOGGED OUT`, `KEY NEEDED`, `CRASHED`) never block other clones.
+- **Increased Launch & Rejoin Cooldown (`15s → 45s`, up to `3m`)**:
+  - Raised the default **Launch Stagger Delay (Anti-Lag)** from `15s` to **`45s`** (auto-migrating older `15s` defaults while keeping custom values) and expanded the slider in **Configure** up to **`180s` (3 minutes)**.
+- **Always-Visible Loading Grace & Live RAM/Ping Telemetry on Live Tiles**:
+  - Fixed Live Dashboard tiles hiding loading grace and RAM details behind generic `Live view` text. Tiles now show live **`STARTING · Loading (Xs grace) • XXXMB`** while loading, **`STARTING · Settling (Xs) • XXXMB`** while map UI finishes, and **`ONLINE · XXms • XXXMB RAM`** once active so you can spot RAM pressure immediately.
+- **Faster Recovery for Frozen Loading & Post-Heartbeat Black Screens**:
+  - Added hard-frozen CPU detection during loading (only triggers after 5 consecutive 0-CPU-tick checks past 60s — never killing legitimately slow-loading clones) and post-heartbeat black-screen recovery when a clone's display turns solid black after its heartbeat stops updating for 60s+.
+- **Includes**: Warm HTTP map-cache preservation, false-crash guard, pillarboxed white-screen recovery (`v1.0.166`), opt-in website Live Previews (`v1.0.165`), auto-rotation & `00_relife_antilag.lua` (`v1.0.164`), and 6-minute slow-load grace (`v1.0.162`).

@@ -355,7 +355,9 @@ void main() {
     expect(cfg.targetPlaceId, '2753915549');
     expect(cfg.perCloneTargets['com.roblox.clienv']?.placeId, '8304191830');
     expect(cfg.autoStartOnBoot, false);
-    expect(cfg.staggerDelaySec, 60);
+    expect(cfg.staggerDelaySec, 180);
+    expect(const RejoinerConfig().staggerDelaySec, 45);
+    expect(RejoinerConfig.fromMap({}).staggerDelaySec, 45);
     expect(cfg.startupGraceSec, 45);
     expect(const RejoinerConfig().startupGraceSec, 360);
     expect(RejoinerConfig.fromMap({}).startupGraceSec, 360);

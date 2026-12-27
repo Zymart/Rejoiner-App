@@ -302,11 +302,15 @@ class _ConfigureTabState extends State<ConfigureTab> {
             const Divider(color: CyberColors.border, height: 22),
             _sliderTile(
               label: 'Launch Stagger Delay (Anti-Lag)',
-              valueLabel: '${_cfg.staggerDelaySec}s',
-              value: _cfg.staggerDelaySec.toDouble(),
-              min: 5,
-              max: 60,
-              divisions: 11,
+              valueLabel: _cfg.staggerDelaySec >= 60
+                  ? (_cfg.staggerDelaySec % 60 == 0
+                      ? '${_cfg.staggerDelaySec ~/ 60}m'
+                      : '${_cfg.staggerDelaySec ~/ 60}m ${_cfg.staggerDelaySec % 60}s')
+                  : '${_cfg.staggerDelaySec}s',
+              value: _cfg.staggerDelaySec.clamp(10, 180).toDouble(),
+              min: 10,
+              max: 180,
+              divisions: 34,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(staggerDelaySec: v.round())),
             ),
             _sliderTile(

@@ -1130,9 +1130,13 @@ class _LiveDashboardState extends State<LiveDashboard> with AutomaticKeepAliveCl
         : starting
             ? 'Connecting…'
             : 'Launch';
-    final status = ready && (clone.state == 'STOPPED' || clone.state == 'RUNNING')
+    final hasRunningDetail =
+        clone.detail.isNotEmpty && clone.detail != 'Not running' && clone.detail != 'Active';
+    final status = ready && clone.state == 'STOPPED'
         ? ['Live view', clone.targetGame]
-        : [clone.state, clone.detail];
+        : ready && clone.state == 'RUNNING'
+            ? (hasRunningDetail ? ['ONLINE', clone.detail] : ['Live view', clone.targetGame])
+            : [clone.state, clone.detail];
     return Material(
       color: CyberColors.surface,
       clipBehavior: Clip.antiAlias,

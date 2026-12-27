@@ -137,7 +137,7 @@ object RejoinerEngine {
         val slimCloneApk: Boolean = false,
         val webhookEnabled: Boolean = false,
         val webhookUrl: String = "",
-        val staggerDelaySec: Int = 15,
+        val staggerDelaySec: Int = 45,
         val startupGraceSec: Int = StartupGrace.DEFAULT_SECONDS,
         val checkIntervalSec: Int = 20
     ) {
@@ -169,7 +169,8 @@ object RejoinerEngine {
             put("slimCloneApk", slimCloneApk)
             put("webhookEnabled", webhookEnabled)
             put("webhookUrl", webhookUrl)
-            put("staggerDelaySec", staggerDelaySec.coerceIn(5, 60))
+            put("staggerDelaySec", staggerDelaySec.coerceIn(10, 180))
+            put("staggerDelayVersion", 2)
             put("startupGraceSec", startupGraceSec.coerceIn(45, StartupGrace.MAX_SECONDS))
             put("startupGraceVersion", 2)
             put("checkIntervalSec", checkIntervalSec.coerceIn(10, 60))
@@ -226,6 +227,8 @@ object RejoinerEngine {
                         scriptsMap[k] = CloneScript.fromJson(v)
                     }
                 }
+                val rawStagger = obj.optInt("staggerDelaySec", 45)
+                val migratedStagger = if (obj.optInt("staggerDelayVersion", 1) < 2 && rawStagger == 15) 45 else rawStagger
                 return Config(
                     gameMode = if (obj.optString("gameMode", "same") == "different") "different" else "same",
                     targetPlaceId = obj.optString("targetPlaceId", "").trim(),
@@ -249,7 +252,7 @@ object RejoinerEngine {
                     slimCloneApk = obj.optBoolean("slimCloneApk", false),
                     webhookEnabled = obj.optBoolean("webhookEnabled", false),
                     webhookUrl = obj.optString("webhookUrl", "").trim(),
-                    staggerDelaySec = obj.optInt("staggerDelaySec", 15).coerceIn(5, 60),
+                    staggerDelaySec = migratedStagger.coerceIn(10, 180),
                     startupGraceSec = StartupGrace.fromSaved(
                         obj.optInt("startupGraceSec", StartupGrace.DEFAULT_SECONDS),
                         obj.optInt("startupGraceVersion", 1) >= 2
@@ -277,6 +280,8 @@ object RejoinerEngine {
         @Volatile var pendingCrashSummary: String = "",
         @Volatile var pingMs: Int = 0,
         @Volatile var sawHeartbeatForLaunch: Boolean = false,
+        @Volatile var firstOnlineAtMs: Long = 0L,
+        @Volatile var slotLabel: String = "",
         @Volatile var noGameStrikes: Int = 0,
         @Volatile var noGameForceStopNext: Boolean = false,
         @Volatile var disconnectStrikes: Int = 0,
@@ -296,6 +301,7 @@ object RejoinerEngine {
             blackScreenStrikes = 0
             noGameStrikes = 0
             sawHeartbeatForLaunch = false
+            firstOnlineAtMs = 0L
             pingMs = 0
         }
     }
@@ -415,7 +421,7 @@ object RejoinerEngine {
             slimCloneApk = (map["slimCloneApk"] as? Boolean) ?: cur.slimCloneApk,
             webhookEnabled = (map["webhookEnabled"] as? Boolean) ?: cur.webhookEnabled,
             webhookUrl = map["webhookUrl"]?.toString()?.trim() ?: cur.webhookUrl,
-            staggerDelaySec = ((map["staggerDelaySec"] as? Number)?.toInt() ?: cur.staggerDelaySec).coerceIn(5, 60),
+            staggerDelaySec = ((map["staggerDelaySec"] as? Number)?.toInt() ?: cur.staggerDelaySec).coerceIn(10, 180),
             startupGraceSec = ((map["startupGraceSec"] as? Number)?.toInt() ?: cur.startupGraceSec).coerceIn(45, StartupGrace.MAX_SECONDS),
             checkIntervalSec = ((map["checkIntervalSec"] as? Number)?.toInt() ?: cur.checkIntervalSec).coerceIn(10, 60)
         )
@@ -512,6 +518,7 @@ object RejoinerEngine {
             it.pendingCrashSummary = ""
             it.pingMs = 0
             it.sawHeartbeatForLaunch = false
+            it.firstOnlineAtMs = 0L
             it.state = if (restartingLive) "STARTING" else "STOPPED"
             it.detail = "Delta key updated — restarting..."
         }
@@ -567,6 +574,7 @@ object RejoinerEngine {
                     it.pendingCrashSummary = ""
                     it.pingMs = 0
                     it.sawHeartbeatForLaunch = false
+                    it.firstOnlineAtMs = 0L
                     it.state = "STOPPED"
                     it.detail = "Closing old instances for fresh start..."
                 }
@@ -741,6 +749,7 @@ object RejoinerEngine {
                     it.pendingCrashSummary = ""
                     it.pingMs = 0
                     it.sawHeartbeatForLaunch = false
+                    it.firstOnlineAtMs = 0L
                     it.state = "STOPPED"
                     it.detail = "Queued for fresh launch"
                 }
@@ -770,12 +779,14 @@ object RejoinerEngine {
         val clones = RobloxInspector.listInstalledClones(ctx)
         val deltaClones = clones.filter { it["isDelta"] == true }
         val deltaPkgs = deltaClones.map { it["pkg"].toString() }.toSet()
-        for (clone in clones) {
+        clones.forEachIndexed { idx, clone ->
             val pkg = clone["pkg"].toString()
             val usesDelta = pkg in deltaPkgs
             val st = slotStates.compute(pkg) { _, old ->
                 old?.takeIf { it.usesDelta == usesDelta } ?: SlotRuntime(usesDelta = usesDelta)
             }!!
+            val slotNum = (clone["slotNumber"] as? Number)?.toInt() ?: (idx + 1)
+            st.slotLabel = "#$slotNum"
             val started = LiveDashboard.launchTime(pkg)
             if (started > st.lastLaunchMs) st.startLoading(started)
         }
@@ -856,6 +867,7 @@ object RejoinerEngine {
 
         var launchedThisTick = false
         val pkgsToCleanLogs = mutableListOf<String>()
+        val hbScriptInstalled = deltaPkgs.isNotEmpty() && DeltaHeartbeatManager.isScriptInstalled()
 
         clones.forEachIndexed { idx, clone ->
             if (!running.get() || generation != displayGeneration.get()) return
@@ -960,7 +972,8 @@ object RejoinerEngine {
             // 1) If Delta logged a native crash for THIS EXACT clone, immediately force-stop & rejoin ONLY this clone!
             val crashNote = st.pendingCrashSummary
             if (crashNote.isNotEmpty()) {
-                if (cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
+                val blocking = findBlockingLoadingClone(pkg, now, cfg, hbScriptInstalled)
+                if (cfg.autoRelaunchCrashed && !launchedThisTick && blocking == null && canLaunchNow(now, cfg)) {
                     st.pendingCrashSummary = ""
                     st.freezeStrikes = 0
                     st.disconnectStrikes = 0
@@ -971,7 +984,7 @@ object RejoinerEngine {
                     launchedThisTick = true
                 } else {
                     st.state = "CRASHED"
-                    st.detail = "$crashNote (queued)"
+                    st.detail = if (blocking != null) "Waiting for ${blocking.first} online" else "$crashNote (queued)"
                 }
                 return@forEachIndexed
             }
@@ -996,7 +1009,7 @@ object RejoinerEngine {
                 }
                 if (cpuAlive) {
                     st.freezeStrikes = 0
-                } else if (cfg.antiFreezeEnabled && !inGrace) {
+                } else if (cfg.antiFreezeEnabled && (!inGrace || (!st.sawHeartbeatForLaunch && elapsedSinceLaunchSec >= StartupGrace.LOAD_FREEZE_MIN_ELAPSED_SEC))) {
                     st.freezeStrikes++
                 }
 
@@ -1006,7 +1019,8 @@ object RejoinerEngine {
                     st.hiddenWindowStrikes++
                     st.state = "BACKGROUND"
                     st.detail = "Window closed / in tab (${st.hiddenWindowStrikes}/3)"
-                    if (st.hiddenWindowStrikes >= 3 && cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
+                    val blocking = findBlockingLoadingClone(pkg, now, cfg, hbScriptInstalled)
+                    if (st.hiddenWindowStrikes >= 3 && cfg.autoRelaunchCrashed && !launchedThisTick && blocking == null && canLaunchNow(now, cfg)) {
                         st.hiddenWindowStrikes = 0
                         st.lastCpuTicks = -1L
                         st.freezeStrikes = 0
@@ -1073,10 +1087,17 @@ object RejoinerEngine {
                 if (activeDisconnectLabel != null && elapsedSinceLaunchSec >= 20L) {
                     st.disconnectStrikes++
                     st.state = "DISCONNECTED"
-                    st.detail = "$activeDisconnectLabel (${st.disconnectStrikes}/2)"
-                    if (st.disconnectStrikes >= 2 && cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(System.currentTimeMillis(), cfg)) {
+                    val nowDisc = System.currentTimeMillis()
+                    val blocking = findBlockingLoadingClone(pkg, nowDisc, cfg, hbScriptInstalled)
+                    st.detail = if (st.disconnectStrikes >= 2 && blocking != null) {
+                        "Waiting for ${blocking.first} online"
+                    } else {
+                        "$activeDisconnectLabel (${st.disconnectStrikes}/2)"
+                    }
+                    if (st.disconnectStrikes >= 2 && cfg.autoRelaunchCrashed && !launchedThisTick && blocking == null && canLaunchNow(nowDisc, cfg)) {
                         st.disconnectStrikes = 0
                         st.sawHeartbeatForLaunch = false
+                        st.firstOnlineAtMs = 0L
                         st.pingMs = 0
                         st.freezeStrikes = 0
                         st.lastCpuTicks = -1L
@@ -1092,6 +1113,9 @@ object RejoinerEngine {
 
                 var hbStatusTag = ""
                 if (hbIsRelevant && hb != null) {
+                    if (!st.sawHeartbeatForLaunch) {
+                        st.firstOnlineAtMs = now
+                    }
                     st.sawHeartbeatForLaunch = true
                     st.lastUsedLowPopJobId = ""
                     st.noGameStrikes = 0
@@ -1099,13 +1123,47 @@ object RejoinerEngine {
                     st.pingMs = hb.pingMs
                     val ageSec = (nowSec - hb.tsSec).coerceAtLeast(0L)
 
+                    // Post-heartbeat GPU/EGL black-screen guard: if heartbeat stopped updating for 60s+
+                    // AND the display turned solid black/white for 3 consecutive checks, relaunch cleanly.
+                    if (ageSec >= 60L && usesDelta && hosted && root && !inGrace) {
+                        val blankKind = detectVirtualDisplayBlankKind(ctx, pkg)
+                        if (blankKind != null) {
+                            st.blackScreenStrikes++
+                            st.state = if (blankKind == "WHITE") "WHITE SCREEN" else "BLACK SCREEN"
+                            val nowBlank = System.currentTimeMillis()
+                            val blocking = findBlockingLoadingClone(pkg, nowBlank, cfg, hbScriptInstalled)
+                            st.detail = if (st.blackScreenStrikes >= 3 && blocking != null) {
+                                "Waiting for ${blocking.first} online"
+                            } else {
+                                "$blankKind display (${st.blackScreenStrikes}/3)"
+                            }
+                            if (st.blackScreenStrikes >= 3 && cfg.autoRelaunchCrashed && !launchedThisTick && blocking == null && canLaunchNow(nowBlank, cfg)) {
+                                st.blackScreenStrikes = 0
+                                st.sawHeartbeatForLaunch = false
+                                st.firstOnlineAtMs = 0L
+                                st.lastCpuTicks = -1L
+                                st.freezeStrikes = 0
+                                relaunchClone(ctx, pkg, label, idx, total, cfg, st, "$blankKind screen (stale HB ${ageSec}s)")
+                                launchedThisTick = true
+                            }
+                            return@forEachIndexed
+                        } else {
+                            st.blackScreenStrikes = 0
+                        }
+                    } else {
+                        st.blackScreenStrikes = 0
+                    }
+
                     // CRITICAL FIX: A stale heartbeat while CPU is STILL ALIVE just means Roblox is lagging / loading a wave!
                     // NEVER force-stop a lagging clone! Only relaunch if BOTH heartbeat is stale >= 180s AND CPU truly froze!
                     if (ageSec >= 180L && !cpuAlive && st.freezeStrikes >= 3 && cfg.antiFreezeEnabled && !inGrace) {
                         st.state = "FROZEN"
-                        st.detail = "Frozen (HB ${ageSec}s + CPU dead)"
-                        if (!launchedThisTick && canLaunchNow(System.currentTimeMillis(), cfg)) {
+                        val nowFreeze = System.currentTimeMillis()
+                        val blocking = findBlockingLoadingClone(pkg, nowFreeze, cfg, hbScriptInstalled)
+                        st.detail = if (blocking != null) "Waiting for ${blocking.first} online" else "Frozen (HB ${ageSec}s + CPU dead)"
+                        if (!launchedThisTick && blocking == null && canLaunchNow(nowFreeze, cfg)) {
                             st.sawHeartbeatForLaunch = false
+                            st.firstOnlineAtMs = 0L
                             st.pingMs = 0
                             st.freezeStrikes = 0
                             st.lastCpuTicks = -1L
@@ -1129,8 +1187,13 @@ object RejoinerEngine {
                         if (blankKind != null) {
                             st.blackScreenStrikes++
                             st.state = if (blankKind == "WHITE") "WHITE SCREEN" else "BLACK SCREEN"
-                            st.detail = "$blankKind display (${st.blackScreenStrikes}/3)"
-                            if (st.blackScreenStrikes >= 3 && cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
+                            val blocking = findBlockingLoadingClone(pkg, now, cfg, hbScriptInstalled)
+                            st.detail = if (st.blackScreenStrikes >= 3 && blocking != null) {
+                                "Waiting for ${blocking.first} online"
+                            } else {
+                                "$blankKind display (${st.blackScreenStrikes}/3)"
+                            }
+                            if (st.blackScreenStrikes >= 3 && cfg.autoRelaunchCrashed && !launchedThisTick && blocking == null && canLaunchNow(now, cfg)) {
                                 st.blackScreenStrikes = 0
                                 st.lastCpuTicks = -1L
                                 st.freezeStrikes = 0
@@ -1154,13 +1217,18 @@ object RejoinerEngine {
                         st.userId > 0L &&
                         hasConfiguredTarget &&
                         cpuAlive &&
-                        DeltaHeartbeatManager.isScriptInstalled() &&
+                        hbScriptInstalled &&
                         pkg !in missingKeys && pkg !in storage.keyConflicts
                     if (canCheckLobby && !st.sawHeartbeatForLaunch) {
                         st.noGameStrikes++
                         st.state = "LOBBY"
-                        st.detail = "No game heartbeat (${st.noGameStrikes}/4)"
-                        if (st.noGameStrikes >= 4 && cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(now, cfg)) {
+                        val blocking = findBlockingLoadingClone(pkg, now, cfg, hbScriptInstalled)
+                        st.detail = if (st.noGameStrikes >= 4 && blocking != null) {
+                            "Waiting for ${blocking.first} online"
+                        } else {
+                            "No game heartbeat (${st.noGameStrikes}/4)"
+                        }
+                        if (st.noGameStrikes >= 4 && cfg.autoRelaunchCrashed && !launchedThisTick && blocking == null && canLaunchNow(now, cfg)) {
                             st.noGameStrikes = 0
                             st.lastCpuTicks = -1L
                             st.freezeStrikes = 0
@@ -1175,22 +1243,39 @@ object RejoinerEngine {
                     }
                 }
 
-                // 5) Pure CPU-dead freeze fallback (ONLY when CPU ticks literally stay 0-changed for 4 consecutive polls = ~80s!)
-                if (cfg.antiFreezeEnabled && root && pid > 0 && !inGrace && !cpuAlive && st.freezeStrikes >= 4) {
+                // 5) Pure CPU-dead freeze fallback:
+                // - After grace: 4 consecutive polls (~80s) with literally 0 CPU ticks
+                // - During loading grace: 5 consecutive polls (~100s) with literally 0 CPU ticks after 60s elapsed
+                //   (never kills a slow-loading clone whose CPU is still ticking!)
+                val hardFrozenLoading = StartupGrace.isHardFrozenDuringLoad(
+                    inGrace, st.sawHeartbeatForLaunch, cpuAlive, elapsedSinceLaunchSec, st.freezeStrikes
+                )
+                val hardFrozenPostGrace = !inGrace && !cpuAlive && st.freezeStrikes >= 4
+                if (cfg.antiFreezeEnabled && root && pid > 0 && (hardFrozenPostGrace || hardFrozenLoading)) {
                     st.state = "FROZEN"
-                    st.detail = "CPU completely frozen (${st.freezeStrikes}/4)"
-                    if (!launchedThisTick && canLaunchNow(now, cfg)) {
+                    val blocking = findBlockingLoadingClone(pkg, now, cfg, hbScriptInstalled)
+                    val needed = if (hardFrozenLoading) StartupGrace.LOAD_FREEZE_STRIKES else 4
+                    st.detail = if (blocking != null) {
+                        "Waiting for ${blocking.first} online"
+                    } else {
+                        "CPU completely frozen (${st.freezeStrikes}/$needed)"
+                    }
+                    if (!launchedThisTick && blocking == null && canLaunchNow(now, cfg)) {
                         st.freezeStrikes = 0
                         st.lastCpuTicks = -1L
                         RobloxInspector.stopPackage(pkg)
                         Thread.sleep(800L)
-                        relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Frozen CPU detected")
+                        val freezeReason = if (hardFrozenLoading) "Frozen during load (0 CPU)" else "Frozen CPU detected"
+                        relaunchClone(ctx, pkg, label, idx, total, cfg, st, freezeReason)
                         launchedThisTick = true
                     }
                     return@forEachIndexed
                 }
 
-                val loading = inGrace && !(st.sawHeartbeatForLaunch && st.pingMs > 0)
+                val settleRemSec = if (st.sawHeartbeatForLaunch && st.firstOnlineAtMs > 0L) {
+                    StartupGrace.remainingSettleSeconds(st.firstOnlineAtMs, now)
+                } else 0L
+                val loading = inGrace && (!st.sawHeartbeatForLaunch || settleRemSec > 0L)
                 st.state = if (loading) "STARTING" else "RUNNING"
                 st.detail = if (pkg in storage.keyConflicts) {
                     "Different Delta keys • use Put Delta Key"
@@ -1201,7 +1286,12 @@ object RejoinerEngine {
                 } else if (pkg in missingKeys) {
                     "Delta key needed • use Put Delta Key"
                 } else if (loading) {
-                    "Loading (${cfg.startupGraceSec - elapsedSinceLaunchSec}s grace)"
+                    val ramSuffix = if (ramMb > 0) " • ${ramMb}MB" else ""
+                    if (st.sawHeartbeatForLaunch && settleRemSec > 0L) {
+                        "Settling (${settleRemSec}s)$ramSuffix"
+                    } else {
+                        "Loading (${cfg.startupGraceSec - elapsedSinceLaunchSec}s grace)$ramSuffix"
+                    }
                 } else {
                     val pingPart = if (st.pingMs > 0) "${st.pingMs}ms • " else hbStatusTag
                     if (ramMb > 0) "${pingPart}${ramMb}MB RAM" else "${pingPart}Active"
@@ -1223,6 +1313,7 @@ object RejoinerEngine {
                 st.noGameForceStopNext = false
                 st.pingMs = 0
                 st.sawHeartbeatForLaunch = false
+                st.firstOnlineAtMs = 0L
 
                 // Never auto-launch a clone that has NO verified session, NO cookie candidate,
                 // and NO username/UID on disk (e.g., user opened it to try logging in and cancelled).
@@ -1240,16 +1331,10 @@ object RejoinerEngine {
                 }
 
                 val nowCheck = System.currentTimeMillis()
-                // Anti-freeze loading gate: allow at most 1 clone in the heavy initial 55s map-load burst
-                // at a time so 4+ clones never starve CPU/RAM simultaneously on heavy maps like Neo-Tokyo.
-                val anotherCloneHeavilyLoading = slotStates.any { (otherPkg, otherSt) ->
-                    otherPkg != pkg &&
-                        otherSt.lastLaunchMs > 0L &&
-                        !otherSt.sawHeartbeatForLaunch &&
-                        (nowCheck - otherSt.lastLaunchMs) in 0L until 55_000L &&
-                        (otherSt.state == "STARTING" || LiveDashboard.hosting(otherPkg))
-                }
-                if (cfg.autoRelaunchCrashed && !launchedThisTick && !anotherCloneHeavilyLoading && canLaunchNow(nowCheck, cfg)) {
+                // Sequential online launch gate: wait for the currently launching clone to come online
+                // (heartbeat + 20s map settle) before starting the next clone so CPU/RAM never choke.
+                val blocking = findBlockingLoadingClone(pkg, nowCheck, cfg, hbScriptInstalled)
+                if (cfg.autoRelaunchCrashed && !launchedThisTick && blocking == null && canLaunchNow(nowCheck, cfg)) {
                     relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Closed / Crashed")
                     launchedThisTick = true
                 } else {
@@ -1257,7 +1342,8 @@ object RejoinerEngine {
                     val cooldownSec = remainingLaunchCooldownSec(System.currentTimeMillis(), cfg)
                     st.detail = when {
                         !cfg.autoRelaunchCrashed -> "Stopped (auto-relaunch off)"
-                        anotherCloneHeavilyLoading -> "Queued (waiting for loading clone)"
+                        blocking != null && blocking.second > 0L -> "Settling ${blocking.first} (${blocking.second}s)"
+                        blocking != null -> "Waiting for ${blocking.first} online"
                         cooldownSec > 0L -> "Startup cooldown (${cooldownSec}s)"
                         else -> "Queued (anti-lag stagger)"
                     }
@@ -1339,9 +1425,41 @@ object RejoinerEngine {
         }
     }
 
+    private fun findBlockingLoadingClone(
+        excludingPkg: String,
+        nowMs: Long,
+        cfg: Config,
+        hbScriptInstalled: Boolean
+    ): Pair<String, Long>? {
+        for ((otherPkg, otherSt) in slotStates) {
+            if (otherPkg == excludingPkg) continue
+            val activeLoading = otherSt.state == "STARTING" ||
+                (otherSt.state == "RUNNING" && LiveDashboard.hosting(otherPkg))
+            val expectsHb = otherSt.usesDelta && hbScriptInstalled && otherSt.userId > 0L
+            val blocking = StartupGrace.isBlockingNextLaunch(
+                otherSt.lastLaunchMs,
+                otherSt.firstOnlineAtMs,
+                otherSt.sawHeartbeatForLaunch,
+                expectsHb,
+                activeLoading,
+                nowMs,
+                cfg.startupGraceSec,
+                cfg.staggerDelaySec
+            )
+            if (blocking) {
+                val tag = otherSt.slotLabel.ifBlank { "clone" }
+                val settleRem = if (otherSt.sawHeartbeatForLaunch && otherSt.firstOnlineAtMs > 0L) {
+                    StartupGrace.remainingSettleSeconds(otherSt.firstOnlineAtMs, nowMs)
+                } else 0L
+                return tag to settleRem
+            }
+        }
+        return null
+    }
+
     private fun remainingLaunchCooldownSec(nowMs: Long, cfg: Config): Long {
         if (lastGlobalLaunchMs == 0L) return 0L
-        val cooldownMs = cfg.staggerDelaySec.coerceIn(10, 60) * 1000L
+        val cooldownMs = cfg.staggerDelaySec.coerceIn(10, 180) * 1000L
         val remMs = cooldownMs - (nowMs - lastGlobalLaunchMs)
         return if (remMs > 0L) (remMs + 999L) / 1000L else 0L
     }

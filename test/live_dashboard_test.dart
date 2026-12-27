@@ -565,4 +565,43 @@ void main() {
     expect(find.byType(TextField), findsNothing);
     expect(sent, ['Draft 42']);
   });
+
+  testWidgets('Live tiles display loading grace and online RAM telemetry', (tester) async {
+    await _phone(tester);
+    await tester.pumpWidget(MaterialApp(
+      theme: buildCyberTheme(),
+      home: Scaffold(
+        body: RejoinerTab(
+          isOwner: true,
+          live: _active,
+          status: RejoinerStatusInfo.fromMap({
+            'running': true,
+            'clones': [
+              {
+                'pkg': _one,
+                'label': 'Roblox 1',
+                'slotNumber': 1,
+                'state': 'STARTING',
+                'detail': 'Loading (295s grace) • 640MB',
+                'targetGame': 'Anime Adventures',
+              },
+              {
+                'pkg': _two,
+                'label': 'Roblox 2',
+                'slotNumber': 2,
+                'state': 'RUNNING',
+                'detail': '48ms • 820MB RAM',
+                'targetGame': 'Anime Adventures',
+              },
+            ],
+          }),
+          busy: false,
+          onTogglePause: () {},
+          onToggleRejoiner: () {},
+        ),
+      ),
+    ));
+    expect(find.text('STARTING · Loading (295s grace) • 640MB'), findsOneWidget);
+    expect(find.text('ONLINE · 48ms • 820MB RAM'), findsOneWidget);
+  });
 }

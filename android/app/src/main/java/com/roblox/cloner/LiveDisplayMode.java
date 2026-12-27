@@ -29,8 +29,8 @@ final class LiveDisplayMode {
     }
 
     static long restartDelayMs(boolean lowRam, int staggerSeconds) {
-        // The rejoin monitor uses the same 10–60 second range for cold launches.
-        return lowRam ? Math.max(10, Math.min(60, staggerSeconds)) * 1000L : 900L;
+        // The rejoin monitor uses the same 10–180 second range for cold launches.
+        return lowRam ? Math.max(10, Math.min(180, staggerSeconds)) * 1000L : 900L;
     }
 
     static LiveDisplayMode game(boolean optimized, LiveDisplayMode preference, boolean lowRam) {

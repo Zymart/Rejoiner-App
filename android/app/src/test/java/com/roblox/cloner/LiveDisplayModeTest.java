@@ -161,8 +161,8 @@ public class LiveDisplayModeTest {
 
     @Test public void lowRamBatchRestartsUseTheConfiguredCooldown() {
         assertEquals(10000L, LiveDisplayMode.restartDelayMs(true, 5));
-        assertEquals(15000L, LiveDisplayMode.restartDelayMs(true, 15));
-        assertEquals(60000L, LiveDisplayMode.restartDelayMs(true, Integer.MAX_VALUE));
-        assertEquals(900L, LiveDisplayMode.restartDelayMs(false, 15));
+        assertEquals(45000L, LiveDisplayMode.restartDelayMs(true, 45));
+        assertEquals(180000L, LiveDisplayMode.restartDelayMs(true, Integer.MAX_VALUE));
+        assertEquals(900L, LiveDisplayMode.restartDelayMs(false, 45));
     }
 }
