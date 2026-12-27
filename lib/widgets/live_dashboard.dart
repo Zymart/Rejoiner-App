@@ -17,8 +17,8 @@ typedef LiveMute = void Function(String pkg, bool muted);
 typedef LiveMuteAll = void Function(List<String> packages, bool muted);
 
 enum _LiveQuality {
-  lite('LITE', 512, 288, 96, CyberColors.amber),
-  fast('FAST', 640, 360, 120, CyberColors.magenta),
+  lite('LITE', 768, 432, 144, CyberColors.amber),
+  fast('FAST', 896, 504, 160, CyberColors.magenta),
   sd('SD', 960, 540, 180, CyberColors.emerald),
   hd('HD', 1280, 720, 220, CyberColors.cyan);
 
@@ -32,8 +32,8 @@ enum _LiveQuality {
 
   static _LiveQuality fromWidth(int width) {
     if (width >= 1100) return hd;
-    if (width >= 800) return sd;
-    if (width >= 600) return fast;
+    if (width >= 920) return sd;
+    if (width >= 820) return fast;
     return lite;
   }
 

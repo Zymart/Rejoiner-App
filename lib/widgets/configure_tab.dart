@@ -347,7 +347,7 @@ class _ConfigureTabState extends State<ConfigureTab> {
           children: [
             _switchTile(
               title: 'Low-Lag FPS Optimization',
-              subtitle: 'Live previews start at 512×288 on low-memory phones and 640×360 on others. Your phone resolution stays the same.',
+              subtitle: 'Live previews start at 768×432 on low-memory phones and 896×504 on others for clean non-overlapping icons. Your phone resolution stays the same.',
               value: _cfg.fpsOptimization,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(fpsOptimization: v)),
             ),
@@ -376,8 +376,8 @@ class _ConfigureTabState extends State<ConfigureTab> {
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(wipeCacheBeforeLaunch: v)),
             ),
             _switchTile(
-              title: 'Slim Clone APKs (1 ABI + Lite Assets)',
-              subtitle: 'Strips unused CPU ABIs & slims skybox/terrain textures & WAV sounds when cloning',
+              title: 'Lite Clone APKs (1 ABI + Lite World Assets)',
+              subtitle: 'Removes unused CPU ABIs & slims skybox/terrain/water/material textures & WAV sounds on Roblox & Delta while keeping Delta runtime & icons 100% intact',
               value: _cfg.slimCloneApk,
               onChanged: (v) => setState(() => _cfg = _cfg.copyWith(slimCloneApk: v)),
             ),

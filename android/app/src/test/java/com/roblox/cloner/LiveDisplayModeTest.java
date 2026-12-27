@@ -22,11 +22,11 @@ public class LiveDisplayModeTest {
 
     @Test public void directLinkDoesNotAssumeALandscapeGame() {
         LiveDisplayMode fast = LiveDisplayMode.automatic(true, true, 420, null, 0, false);
-        assertMode(fast, 360, 640, 120);
-        assertView(fast, 0, 360, 640, 0);
-        assertView(fast, 1, 640, 360, 3);
-        assertView(fast, 2, 360, 640, 2);
-        assertView(fast, 3, 640, 360, 1);
+        assertMode(fast, 504, 896, 160);
+        assertView(fast, 0, 504, 896, 0);
+        assertView(fast, 1, 896, 504, 3);
+        assertView(fast, 2, 504, 896, 2);
+        assertView(fast, 3, 896, 504, 1);
         assertMode(LiveDisplayMode.automatic(true, false, 420, null, 0, false), 540, 960, 180);
     }
 
@@ -35,8 +35,8 @@ public class LiveDisplayModeTest {
             LiveDisplayMode current = LiveDisplayMode.automatic(false, true, 420, null, angle, false);
             assertTrue(current.width < current.height);
             if (angle == 1 || angle == 3) {
-                assertMode(current, 360, 640, 120);
-                assertView(current, angle, 640, 360, angle == 1 ? 3 : 1);
+                assertMode(current, 504, 896, 160);
+                assertView(current, angle, 896, 504, angle == 1 ? 3 : 1);
             } else {
                 assertMode(current, 1080, 1920, 320);
                 assertView(current, angle, 1080, 1920, angle);
@@ -59,10 +59,10 @@ public class LiveDisplayModeTest {
         assertMode(home.render(true), 180, 320, 100);
         assertMode(home.render(false), 1080, 1920, 320);
         assertView(fast.render(true), 1, 320, 180, 3);
-        assertView(fast.render(false), 1, 640, 360, 3);
-        assertView(fast.render(false), 3, 640, 360, 1);
+        assertView(fast.render(false), 1, 896, 504, 3);
+        assertView(fast.render(false), 3, 896, 504, 1);
         assertMode(LiveDisplayMode.FAST.render(true), 320, 180, 100);
-        assertMode(LiveDisplayMode.FAST.render(false), 640, 360, 120);
+        assertMode(LiveDisplayMode.FAST.render(false), 896, 504, 160);
     }
 
     @Test public void qualityChoicesNeverLockTheOrientation() {
@@ -77,9 +77,9 @@ public class LiveDisplayModeTest {
     }
 
     @Test public void skipOnlyEquivalentDisplayConfigurations() {
-        assertTrue(LiveDisplayMode.FAST.matches(new LiveDisplayMode(640, 360, 120)));
-        assertFalse(LiveDisplayMode.FAST.matches(new LiveDisplayMode(640, 360, 160)));
-        assertFalse(LiveDisplayMode.FAST.matches(new LiveDisplayMode(640, 1920, 120)));
+        assertTrue(LiveDisplayMode.FAST.matches(new LiveDisplayMode(896, 504, 160)));
+        assertFalse(LiveDisplayMode.FAST.matches(new LiveDisplayMode(896, 504, 180)));
+        assertFalse(LiveDisplayMode.FAST.matches(new LiveDisplayMode(896, 1920, 160)));
         assertTrue(LiveDisplayMode.FAST.render(true).matches(LiveDisplayMode.SD.render(true)));
     }
 
@@ -88,9 +88,9 @@ public class LiveDisplayModeTest {
         for (int angle : new int[]{1, 3}) {
             assertFalse(lite.matchesViewport(angle, 1080, 1920));
             assertFalse(lite.matchesViewport(angle, 1920, 1080));
-            assertFalse(lite.matchesViewport(angle, 288, 512));
+            assertFalse(lite.matchesViewport(angle, 432, 768));
             assertFalse(lite.matchesViewport(angle, 320, 180));
-            assertTrue(lite.matchesViewport(angle, 512, 288));
+            assertTrue(lite.matchesViewport(angle, 768, 432));
         }
     }
 
@@ -98,12 +98,12 @@ public class LiveDisplayModeTest {
         LiveDisplayMode portraitGame = LiveDisplayMode.automatic(true, true, 420, null, 0, true);
         LiveDisplayMode eco = portraitGame.render(true);
         assertTrue(eco.matchesViewport(3, 320, 180));
-        assertFalse(eco.matchesViewport(3, 512, 288));
+        assertFalse(eco.matchesViewport(3, 768, 432));
         for (int angle : new int[]{0, 2}) {
             assertTrue(eco.matchesViewport(angle, 180, 320));
-            assertTrue(portraitGame.matchesViewport(angle, 288, 512));
-            assertFalse(portraitGame.matchesViewport(angle, 512, 288));
-            assertFalse(LiveDisplayMode.HOME.matchesViewport(angle, 288, 512));
+            assertTrue(portraitGame.matchesViewport(angle, 432, 768));
+            assertFalse(portraitGame.matchesViewport(angle, 768, 432));
+            assertFalse(LiveDisplayMode.HOME.matchesViewport(angle, 432, 768));
             assertTrue(LiveDisplayMode.HOME.matchesViewport(angle, 1080, 1920));
         }
     }
@@ -120,15 +120,15 @@ public class LiveDisplayModeTest {
 
     @Test public void liteIsSmallerButKeepsFastLogicalSizeAndRestoresFromEco() {
         LiveDisplayMode lite = LiveDisplayMode.automatic(true, true, 420, null, 0, true);
-        assertMode(lite, 288, 512, 96);
-        assertView(lite, 0, 288, 512, 0);
-        assertView(lite, 1, 512, 288, 3);
-        assertView(lite, 3, 512, 288, 1);
-        assertEquals(LiveDisplayMode.FAST.width * lite.dpi, lite.height * LiveDisplayMode.FAST.dpi);
-        assertEquals(LiveDisplayMode.FAST.height * lite.dpi, lite.width * LiveDisplayMode.FAST.dpi);
+        assertMode(lite, 432, 768, 144);
+        assertView(lite, 0, 432, 768, 0);
+        assertView(lite, 1, 768, 432, 3);
+        assertView(lite, 3, 768, 432, 1);
+        assertEquals(LiveDisplayMode.SD.width * lite.dpi, lite.height * LiveDisplayMode.SD.dpi);
+        assertEquals(LiveDisplayMode.SD.height * lite.dpi, lite.width * LiveDisplayMode.SD.dpi);
         assertTrue(lite.matches(LiveDisplayMode.automatic(false, true, 420, null, 1, true)));
         assertMode(lite.render(true), 180, 320, 100);
-        assertMode(lite.render(false), 288, 512, 96);
+        assertMode(lite.render(false), 432, 768, 144);
     }
 
     @Test public void lowRamKeepsManualQualityAndOptimizationOptOut() {
@@ -138,9 +138,9 @@ public class LiveDisplayModeTest {
         assertMode(LiveDisplayMode.automatic(true, false, 420, null, 0, true), 540, 960, 180);
         LiveDisplayMode hd = new LiveDisplayMode(1280, 720, 220);
         assertView(LiveDisplayMode.automatic(false, true, 420, hd, 1, true), 1, 1280, 720, 3);
-        assertTrue(LiveDisplayMode.validResize(512, 288, 96));
-        assertTrue(LiveDisplayMode.validResize(640, 360, 120));
-        assertFalse(LiveDisplayMode.validResize(512, 288, 120));
+        assertTrue(LiveDisplayMode.validResize(768, 432, 144));
+        assertTrue(LiveDisplayMode.validResize(896, 504, 160));
+        assertFalse(LiveDisplayMode.validResize(768, 432, 60));
         assertFalse(LiveDisplayMode.validResize(512, 287, 96));
         assertFalse(LiveDisplayMode.validResize(320, 180, 100));
     }

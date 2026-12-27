@@ -134,7 +134,7 @@ object RejoinerEngine {
         val potatoFFlagsEnabled: Boolean = false,
         val targetFpsCap: Int = 30,
         val wipeCacheBeforeLaunch: Boolean = false,
-        val slimCloneApk: Boolean = false,
+        val slimCloneApk: Boolean = true,
         val webhookEnabled: Boolean = false,
         val webhookUrl: String = "",
         val staggerDelaySec: Int = 45,
@@ -167,6 +167,7 @@ object RejoinerEngine {
             put("targetFpsCap", targetFpsCap.coerceIn(5, 60))
             put("wipeCacheBeforeLaunch", wipeCacheBeforeLaunch)
             put("slimCloneApk", slimCloneApk)
+            put("slimCloneVersion", 2)
             put("webhookEnabled", webhookEnabled)
             put("webhookUrl", webhookUrl)
             put("staggerDelaySec", staggerDelaySec.coerceIn(10, 180))
@@ -249,7 +250,7 @@ object RejoinerEngine {
                     potatoFFlagsEnabled = obj.optBoolean("potatoFFlagsEnabled", false),
                     targetFpsCap = obj.optInt("targetFpsCap", 30).coerceIn(5, 60),
                     wipeCacheBeforeLaunch = obj.optBoolean("wipeCacheBeforeLaunch", false),
-                    slimCloneApk = obj.optBoolean("slimCloneApk", false),
+                    slimCloneApk = if (obj.optInt("slimCloneVersion", 1) < 2) true else obj.optBoolean("slimCloneApk", true),
                     webhookEnabled = obj.optBoolean("webhookEnabled", false),
                     webhookUrl = obj.optString("webhookUrl", "").trim(),
                     staggerDelaySec = migratedStagger.coerceIn(10, 180),
@@ -287,6 +288,8 @@ object RejoinerEngine {
         @Volatile var noGameForceStopNext: Boolean = false,
         @Volatile var disconnectStrikes: Int = 0,
         @Volatile var blackScreenStrikes: Int = 0,
+        @Volatile var dcModalStrikes: Int = 0,
+        @Volatile var homeScreenStrikes: Int = 0,
         @Volatile var lastRelaunchAtMs: Long = 0L,
         @Volatile var lastLogCleanMs: Long = 0L,
         @Volatile var lastUsedLowPopJobId: String = ""
@@ -300,6 +303,8 @@ object RejoinerEngine {
             hiddenWindowStrikes = 0
             disconnectStrikes = 0
             blackScreenStrikes = 0
+            dcModalStrikes = 0
+            homeScreenStrikes = 0
             noGameStrikes = 0
             sawHeartbeatForLaunch = false
             firstOnlineAtMs = 0L
@@ -1129,19 +1134,43 @@ object RejoinerEngine {
                     st.pingMs = hb.pingMs
                     val ageSec = (nowSec - hb.tsSec).coerceAtLeast(0L)
 
-                    // Post-heartbeat GPU/EGL black-screen guard: if heartbeat stopped updating for 60s+
-                    // AND the display turned solid black/white for 3 consecutive checks, relaunch cleanly.
-                    if (ageSec >= 60L && usesDelta && hosted && root && !inGrace) {
-                        val blankKind = detectVirtualDisplayBlankKind(ctx, pkg)
-                        if (blankKind != null) {
+                    // Single-snapshot visual guard for stale-heartbeat clones: catches BOTH
+                    // Roblox's gray "Disconnected / Error 277" modal AND solid black/white displays.
+                    if (ageSec >= 35L && usesDelta && hosted && root) {
+                        val visual = inspectVirtualDisplayVisualState(ctx, pkg)
+                        if (visual == "DISCONNECTED_MODAL" && elapsedSinceLaunchSec >= 25L) {
+                            st.dcModalStrikes++
+                            st.blackScreenStrikes = 0
+                            st.state = "DISCONNECTED"
+                            val nowDc = System.currentTimeMillis()
+                            val blocking = findBlockingLoadingClone(pkg, nowDc, cfg, hbScriptInstalled)
+                            st.detail = if (st.dcModalStrikes >= 2 && blocking != null) {
+                                "Waiting for ${blocking.first} online"
+                            } else {
+                                "Disconnected popup (${st.dcModalStrikes}/2)"
+                            }
+                            if (st.dcModalStrikes >= 2 && cfg.autoRelaunchCrashed && !launchedThisTick && blocking == null && canLaunchNow(nowDc, cfg)) {
+                                st.dcModalStrikes = 0
+                                st.sawHeartbeatForLaunch = false
+                                st.firstOnlineAtMs = 0L
+                                st.lastCpuTicks = -1L
+                                st.freezeStrikes = 0
+                                relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Disconnected popup on screen")
+                                launchedThisTick = true
+                            }
+                            return@forEachIndexed
+                        } else {
+                            st.dcModalStrikes = 0
+                        }
+                        if (ageSec >= 60L && !inGrace && (visual == "BLACK" || visual == "WHITE")) {
                             st.blackScreenStrikes++
-                            st.state = if (blankKind == "WHITE") "WHITE SCREEN" else "BLACK SCREEN"
+                            st.state = if (visual == "WHITE") "WHITE SCREEN" else "BLACK SCREEN"
                             val nowBlank = System.currentTimeMillis()
                             val blocking = findBlockingLoadingClone(pkg, nowBlank, cfg, hbScriptInstalled)
                             st.detail = if (st.blackScreenStrikes >= 3 && blocking != null) {
                                 "Waiting for ${blocking.first} online"
                             } else {
-                                "$blankKind display (${st.blackScreenStrikes}/3)"
+                                "$visual display (${st.blackScreenStrikes}/3)"
                             }
                             if (st.blackScreenStrikes >= 3 && cfg.autoRelaunchCrashed && !launchedThisTick && blocking == null && canLaunchNow(nowBlank, cfg)) {
                                 st.blackScreenStrikes = 0
@@ -1149,7 +1178,7 @@ object RejoinerEngine {
                                 st.firstOnlineAtMs = 0L
                                 st.lastCpuTicks = -1L
                                 st.freezeStrikes = 0
-                                relaunchClone(ctx, pkg, label, idx, total, cfg, st, "$blankKind screen (stale HB ${ageSec}s)")
+                                relaunchClone(ctx, pkg, label, idx, total, cfg, st, "$visual screen (stale HB ${ageSec}s)")
                                 launchedThisTick = true
                             }
                             return@forEachIndexed
@@ -1157,6 +1186,7 @@ object RejoinerEngine {
                             st.blackScreenStrikes = 0
                         }
                     } else {
+                        st.dcModalStrikes = 0
                         st.blackScreenStrikes = 0
                     }
 
@@ -1184,26 +1214,76 @@ object RejoinerEngine {
                     }
                 } else {
                     st.pingMs = 0
-                    // Live Dashboard blank-screen guard: runs once 45s+ have elapsed (don't wait 5 full minutes
-                    // while a clone sits stuck on a solid white/black splash!). Catches both fullscreen blank
-                    // and pillarboxed portrait white screens; relaunches after 3 consecutive checks (~60s).
-                    val pastBlankStartupWindow = st.lastLaunchMs == 0L || elapsedSinceLaunchSec >= 45L
-                    if (usesDelta && hosted && root && pastBlankStartupWindow && !st.sawHeartbeatForLaunch) {
-                        val blankKind = detectVirtualDisplayBlankKind(ctx, pkg)
-                        if (blankKind != null) {
+                    // Live Dashboard single-snapshot visual guard (ported from Pilot App!):
+                    // Catches (1) Roblox gray Disconnected/Error 277 modal (2 strikes),
+                    // (2) Roblox light-mode Home screen ("For you / Chat", 2 strikes), and
+                    // (3) Solid black/white hung displays (3 strikes) — even when Lua never loaded!
+                    val cloneTarget = targetForClone(cfg, pkg)
+                    val hasConfiguredTarget = cloneTarget.placeId.isNotBlank() || cloneTarget.privateServerUrl.isNotBlank()
+                    val pastVisualWindow = st.lastLaunchMs == 0L || elapsedSinceLaunchSec >= 30L
+                    if (hosted && root && pastVisualWindow && !st.sawHeartbeatForLaunch) {
+                        val visual = inspectVirtualDisplayVisualState(ctx, pkg)
+                        if (visual == "DISCONNECTED_MODAL") {
+                            st.dcModalStrikes++
+                            st.homeScreenStrikes = 0
+                            st.blackScreenStrikes = 0
+                            st.state = "DISCONNECTED"
+                            val blocking = findBlockingLoadingClone(pkg, now, cfg, hbScriptInstalled)
+                            st.detail = if (st.dcModalStrikes >= 2 && blocking != null) {
+                                "Waiting for ${blocking.first} online"
+                            } else {
+                                "Disconnected popup (${st.dcModalStrikes}/2)"
+                            }
+                            if (st.dcModalStrikes >= 2 && cfg.autoRelaunchCrashed && !launchedThisTick && blocking == null && canLaunchNow(now, cfg)) {
+                                st.dcModalStrikes = 0
+                                st.lastCpuTicks = -1L
+                                st.freezeStrikes = 0
+                                relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Disconnected popup on screen")
+                                launchedThisTick = true
+                            }
+                            return@forEachIndexed
+                        } else {
+                            st.dcModalStrikes = 0
+                        }
+
+                        val pastHomeWindow = st.lastLaunchMs == 0L || elapsedSinceLaunchSec >= 45L
+                        if (visual == "ROBLOX_HOME" && pastHomeWindow && hasConfiguredTarget) {
+                            st.homeScreenStrikes++
+                            st.blackScreenStrikes = 0
+                            st.state = "LOBBY"
+                            val blocking = findBlockingLoadingClone(pkg, now, cfg, hbScriptInstalled)
+                            st.detail = if (st.homeScreenStrikes >= 2 && blocking != null) {
+                                "Waiting for ${blocking.first} online"
+                            } else {
+                                "Stuck on Roblox Home (${st.homeScreenStrikes}/2)"
+                            }
+                            if (st.homeScreenStrikes >= 2 && cfg.autoRelaunchCrashed && !launchedThisTick && blocking == null && canLaunchNow(now, cfg)) {
+                                st.homeScreenStrikes = 0
+                                st.lastCpuTicks = -1L
+                                st.freezeStrikes = 0
+                                relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Stuck on Roblox Home")
+                                launchedThisTick = true
+                            }
+                            return@forEachIndexed
+                        } else {
+                            st.homeScreenStrikes = 0
+                        }
+
+                        val pastBlankStartupWindow = st.lastLaunchMs == 0L || elapsedSinceLaunchSec >= 45L
+                        if (usesDelta && pastBlankStartupWindow && (visual == "BLACK" || visual == "WHITE")) {
                             st.blackScreenStrikes++
-                            st.state = if (blankKind == "WHITE") "WHITE SCREEN" else "BLACK SCREEN"
+                            st.state = if (visual == "WHITE") "WHITE SCREEN" else "BLACK SCREEN"
                             val blocking = findBlockingLoadingClone(pkg, now, cfg, hbScriptInstalled)
                             st.detail = if (st.blackScreenStrikes >= 3 && blocking != null) {
                                 "Waiting for ${blocking.first} online"
                             } else {
-                                "$blankKind display (${st.blackScreenStrikes}/3)"
+                                "$visual display (${st.blackScreenStrikes}/3)"
                             }
                             if (st.blackScreenStrikes >= 3 && cfg.autoRelaunchCrashed && !launchedThisTick && blocking == null && canLaunchNow(now, cfg)) {
                                 st.blackScreenStrikes = 0
                                 st.lastCpuTicks = -1L
                                 st.freezeStrikes = 0
-                                relaunchClone(ctx, pkg, label, idx, total, cfg, st, "$blankKind screen / hung display")
+                                relaunchClone(ctx, pkg, label, idx, total, cfg, st, "$visual screen / hung display")
                                 launchedThisTick = true
                             }
                             return@forEachIndexed
@@ -1211,13 +1291,13 @@ object RejoinerEngine {
                             st.blackScreenStrikes = 0
                         }
                     } else {
+                        st.dcModalStrikes = 0
+                        st.homeScreenStrikes = 0
                         st.blackScreenStrikes = 0
                     }
 
-                    // Only detect Home/Lobby if WE actually launched this clone in this session (`st.lastLaunchMs > 0L`),
-                    // it is well past grace (+60s buffer), AND heartbeat stayed completely missing for 4 consecutive checks.
-                    val cloneTarget = targetForClone(cfg, pkg)
-                    val hasConfiguredTarget = cloneTarget.placeId.isNotBlank() || cloneTarget.privateServerUrl.isNotBlank()
+                    // Only detect Home/Lobby via missing heartbeat if WE actually launched this clone
+                    // (`st.lastLaunchMs > 0L`), well past grace (+60s buffer), for 4 consecutive checks.
                     val wellPastGrace = st.lastLaunchMs > 0L && elapsedSinceLaunchSec >= (cfg.startupGraceSec + 60L)
                     val canCheckLobby = usesDelta && wellPastGrace &&
                         st.userId > 0L &&
@@ -1488,7 +1568,13 @@ object RejoinerEngine {
         return remainingLaunchCooldownSec(nowMs, cfg) == 0L
     }
 
-    private fun detectVirtualDisplayBlankKind(ctx: Context, pkg: String): String? {
+    /**
+     * Single-snapshot visual inspector ported from Pilot App (`Rejoiner.kt`):
+     * Detects (1) solid BLACK / WHITE hung displays (including pillarboxed portrait white screens),
+     * (2) Roblox centered gray Disconnected / Error 277 modal with bright-white Reconnect button, and
+     * (3) Roblox light-mode Home screen ("For you / Chat") — all in one bitmap capture.
+     */
+    private fun inspectVirtualDisplayVisualState(ctx: Context, pkg: String): String? {
         // Never interrupt the clone currently focused/played by the user with an ImageReader surface swap.
         if (LiveDashboard.focusedPkg == pkg) return null
         val bmp = RootDisplayClient.captureSnapshot(ctx, pkg) ?: return null
@@ -1520,16 +1606,145 @@ object RejoinerEngine {
             val darkRatio = dark.toFloat() / total.toFloat()
             val whiteRatio = white.toFloat() / total.toFloat()
             val blankRatio = (dark + white).toFloat() / total.toFloat()
-            when {
-                // Full pure black display
-                darkRatio >= 0.97f -> "BLACK"
-                // Full pure white OR portrait pure white centered inside black pillarbox bars
-                whiteRatio >= 0.97f || (blankRatio >= 0.96f && whiteRatio >= 0.15f) -> "WHITE"
-                else -> null
+            if (darkRatio >= 0.97f) return "BLACK"
+            if (whiteRatio >= 0.97f || (blankRatio >= 0.96f && whiteRatio >= 0.15f)) return "WHITE"
+
+            // Detect centered gray Disconnected modal (#393B3D) + bright-white Reconnect/Leave button
+            if (w >= 180 && h >= 100 && detectDisconnectedModal(bmp, w, h)) {
+                return "DISCONNECTED_MODAL"
             }
+
+            // Detect Roblox Light-Mode Home screen (#FFFFFF/#F2F4F5 background with dark icons/text,
+            // distinct from a 97%+ solid white splash screen).
+            if (w >= 180 && h >= 100 && detectRobloxLightHome(bmp, w, h)) {
+                return "ROBLOX_HOME"
+            }
+            null
         } finally {
             bmp.recycle()
         }
+    }
+
+    private fun detectDisconnectedModal(bmp: android.graphics.Bitmap, w: Int, h: Int): Boolean {
+        val step = if (w >= 700 || h >= 400) 4 else 2
+        val cx1 = (w * 0.25f).toInt()
+        val cx2 = (w * 0.75f).toInt()
+        val cy1 = (h * 0.14f).toInt()
+        val cy2 = (h * 0.68f).toInt()
+        var grayCount = 0
+        var grayTot = 0
+        var y = cy1
+        while (y <= cy2) {
+            var x = cx1
+            while (x <= cx2) {
+                val px = bmp.getPixel(x, y)
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                grayTot++
+                val maxC = maxOf(r, g, b)
+                val minC = minOf(r, g, b)
+                if (r in 46..74 && (maxC - minC) <= 9) grayCount++
+                x += step
+            }
+            y += step
+        }
+        val grayRatio = if (grayTot > 0) grayCount.toFloat() / grayTot.toFloat() else 0f
+        if (grayRatio < 0.58f) return false
+
+        val wy1 = (h * 0.62f).toInt()
+        val wy2 = (h * 0.94f).toInt().coerceAtMost(h - 1)
+        val wx1 = (w * 0.24f).toInt()
+        val wx2 = (w * 0.76f).toInt()
+        val rx1 = (w * 0.50f).toInt()
+        val rx2 = (w * 0.75f).toInt()
+        var whiteRows = 0
+        var bestFullWhite = 0f
+        var bestRightWhite = 0f
+        var wy = wy1
+        while (wy <= wy2) {
+            var wFull = 0
+            var tFull = 0
+            var wRight = 0
+            var tRight = 0
+            var wx = wx1
+            while (wx <= wx2) {
+                val px = bmp.getPixel(wx, wy)
+                val isWhite = ((px shr 16) and 0xFF) >= 225 &&
+                    ((px shr 8) and 0xFF) >= 225 &&
+                    (px and 0xFF) >= 225
+                tFull++
+                if (isWhite) wFull++
+                if (wx in rx1..rx2) {
+                    tRight++
+                    if (isWhite) wRight++
+                }
+                wx += 2
+            }
+            val fullFrac = if (tFull > 0) wFull.toFloat() / tFull.toFloat() else 0f
+            val rightFrac = if (tRight > 0) wRight.toFloat() / tRight.toFloat() else 0f
+            if (fullFrac > bestFullWhite) bestFullWhite = fullFrac
+            if (rightFrac > bestRightWhite) bestRightWhite = rightFrac
+            if (fullFrac >= 0.76f || rightFrac >= 0.76f) whiteRows++
+            wy += 2
+        }
+        val totalScanRows = maxOf(1, (wy2 - wy1) / 2)
+        val whiteRowFrac = whiteRows.toFloat() / totalScanRows.toFloat()
+        return (bestFullWhite >= 0.78f || bestRightWhite >= 0.78f) && whiteRowFrac >= 0.12f
+    }
+
+    private fun detectRobloxLightHome(bmp: android.graphics.Bitmap, w: Int, h: Int): Boolean {
+        // Trim any black pillarbox sidebars when a portrait Home screen is centered on a landscape buffer
+        var left = 0
+        var right = w - 1
+        val midY = h / 2
+        while (left < w / 3) {
+            val px = bmp.getPixel(left, midY)
+            if (((px shr 16) and 0xFF) > 18 || ((px shr 8) and 0xFF) > 18 || (px and 0xFF) > 18) break
+            left += 4
+        }
+        while (right > (w * 2) / 3) {
+            val px = bmp.getPixel(right, midY)
+            if (((px shr 16) and 0xFF) > 18 || ((px shr 8) and 0xFF) > 18 || (px and 0xFF) > 18) break
+            right -= 4
+        }
+        if (right - left < 120) {
+            left = 0
+            right = w - 1
+        }
+        var white = 0
+        var nonWhiteContent = 0
+        var tot = 0
+        var whiteRows = 0
+        var totRows = 0
+        var y = 0
+        while (y < h) {
+            var rw = 0
+            var rt = 0
+            var x = left
+            while (x <= right) {
+                val px = bmp.getPixel(x, y)
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                tot++
+                rt++
+                if (r >= 230 && g >= 230 && b >= 230) {
+                    white++
+                    rw++
+                } else if (r <= 180 || g <= 180 || b <= 180) {
+                    nonWhiteContent++
+                }
+                x += 4
+            }
+            totRows++
+            if (rt > 0 && rw.toFloat() / rt.toFloat() >= 0.45f) whiteRows++
+            y += 4
+        }
+        val whitePct = if (tot > 0) white.toFloat() / tot.toFloat() else 0f
+        val contentPct = if (tot > 0) nonWhiteContent.toFloat() / tot.toFloat() else 0f
+        val whiteRowFrac = if (totRows > 0) whiteRows.toFloat() / totRows.toFloat() else 0f
+        return whitePct in 0.34f..0.95f && contentPct >= 0.04f && whiteRowFrac >= 0.32f
     }
 
     private fun relaunchClone(

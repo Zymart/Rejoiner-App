@@ -438,6 +438,7 @@ object RobloxInspector {
             val safe = p.replace("'", "")
             "pid=\$(pidof '$safe' 2>/dev/null | awk '{print \$1}'); " +
                 "if [ -n \"\$pid\" ]; then " +
+                "echo -800 > \"/proc/\$pid/oom_score_adj\" 2>/dev/null; " +
                 "rss=0; while read -r k v _; do [ \"\$k\" = 'VmRSS:' ] && { rss=\$((v / 1024)); break; }; done < \"/proc/\$pid/status\" 2>/dev/null; " +
                 "st=\$(cat \"/proc/\$pid/stat\" 2>/dev/null); " +
                 "echo '$safe':\"\$pid\":\"\$rss\":\"\$st\"; fi"

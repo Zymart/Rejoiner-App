@@ -1333,8 +1333,8 @@ class _ClonerHomeScreenState extends State<ClonerHomeScreen> with WidgetsBinding
             tileIndex: layoutSlots.indexOf(slotNum),
             tileTotal: layoutSlots.length.clamp(1, 9),
             autoInstall: true,
-            stripUnusedAbis: app.isDelta && _rejoinerConfig.slimCloneApk,
-            slimAssets: app.isDelta && _rejoinerConfig.slimCloneApk,
+            stripUnusedAbis: _rejoinerConfig.slimCloneApk,
+            slimAssets: _rejoinerConfig.slimCloneApk,
           ),
         );
 

@@ -2,10 +2,10 @@ package com.roblox.cloner;
 
 /** Resolution and density must travel together, including while Eco hides the full mode. */
 final class LiveDisplayMode {
-    // LITE and FAST have the same logical 853x480dp layout. Keeping density
-    // proportional avoids changing button sizes just to save GPU work.
-    static final LiveDisplayMode LITE = new LiveDisplayMode(512, 288, 96);
-    static final LiveDisplayMode FAST = new LiveDisplayMode(640, 360, 120);
+    // Keep at least 432px height so Roblox CoreGui, Delta, and hub overlays
+    // stay normal-sized and never overlap in the middle of the screen.
+    static final LiveDisplayMode LITE = new LiveDisplayMode(768, 432, 144);
+    static final LiveDisplayMode FAST = new LiveDisplayMode(896, 504, 160);
     static final LiveDisplayMode SD = new LiveDisplayMode(960, 540, 180);
     static final LiveDisplayMode HOME = new LiveDisplayMode(1080, 1920, 320);
     private static final LiveDisplayMode COMPACT_HOME = new LiveDisplayMode(720, 1280, 240);
@@ -58,9 +58,7 @@ final class LiveDisplayMode {
     }
 
     static boolean validResize(int width, int height, int dpi) {
-        // Keep the original minimum, with a single exception for the LITE preset.
-        return (width >= 320 && height >= 320)
-                || (width == LITE.width && height == LITE.height && dpi == LITE.dpi);
+        return width >= 320 && height >= 320 && dpi >= 80 && dpi <= 480;
     }
 
     LiveDisplayMode render(boolean eco) {

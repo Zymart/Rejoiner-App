@@ -106,14 +106,41 @@ object ApkClonerEngine {
     }
 
     /**
-     * Returns a tiny valid dummy replacement for heavy non-UI Roblox content textures & WAV sounds
-     * (skyboxes, terrain materials, bundled sounds). Intentionally preserves UI sprites, fonts,
-     * shaders, scripts, avatar rigs, and Delta assets so nothing ever breaks or crashes.
+     * Hard protection guard for Lite Cloning: NEVER touch Delta runtime files, Delta UI/icons,
+     * Android `res/` drawables/icons, Roblox UI sprites, cursors, fonts, shaders, scripts, or rigs.
+     */
+    private fun isProtectedDeltaOrUiAsset(lower: String): Boolean {
+        if (!lower.startsWith("assets/")) return true
+        if (lower.contains("delta") || lower.contains("gloop") ||
+            lower.contains("executor") || lower.contains("imgui") ||
+            lower.contains("luau") || lower.contains("icon") ||
+            lower.contains("logo") || lower.contains("/ui/") ||
+            lower.contains("/cursors/") || lower.contains("/loading/") ||
+            lower.contains("/fonts/") || lower.contains("/shaders/") ||
+            lower.contains("/scripts/") || lower.contains("/avatar/")
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Returns a tiny valid dummy replacement for heavy non-UI Roblox world textures & WAV sounds
+     * (skyboxes, terrain, water normals, particles, PBR materials, bundled sounds).
+     * Strictly preserves ALL Delta assets, Delta icons, launcher icons, UI sprites, fonts,
+     * shaders, scripts, and avatar rigs so nothing ever breaks or loses Delta UI.
      */
     private fun slimDummyForAsset(name: String): ByteArray? {
         val lower = name.lowercase()
+        if (isProtectedDeltaOrUiAsset(lower)) return null
         val isHeavyTextureDir = lower.startsWith("assets/content/sky/") ||
-            lower.startsWith("assets/content/textures/terrain/")
+            lower.startsWith("assets/content/textures/sky/") ||
+            lower.startsWith("assets/content/textures/cubemap/") ||
+            lower.startsWith("assets/content/textures/terrain/") ||
+            lower.startsWith("assets/content/textures/water/") ||
+            lower.startsWith("assets/content/textures/particles/") ||
+            lower.startsWith("assets/content/textures/materials/") ||
+            lower.startsWith("assets/extracontent/textures/materials/")
         if (isHeavyTextureDir) {
             return when {
                 lower.endsWith(".png") -> DUMMY_PNG_1X1
@@ -121,7 +148,9 @@ object ApkClonerEngine {
                 else -> null
             }
         }
-        if (lower.startsWith("assets/content/sounds/") && lower.endsWith(".wav")) {
+        val isHeavySoundDir = lower.startsWith("assets/content/sounds/") ||
+            lower.startsWith("assets/extracontent/sounds/")
+        if (isHeavySoundDir && lower.endsWith(".wav")) {
             return DUMMY_WAV_SILENT
         }
         return null

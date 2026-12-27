@@ -424,7 +424,7 @@ void main() {
     LiveState game(int width, int height) => LiveState(enabled: true, feeds: {
       _one: LiveFeed(textureId: 7, ready: true, width: width, height: height, textureTurns: 3),
     });
-    final mode = ValueNotifier(game(512, 288));
+    final mode = ValueNotifier(game(768, 432));
     addTearDown(mode.dispose);
     final sizes = <(String, int, int, int)>[];
     await tester.pumpWidget(_app(
@@ -435,10 +435,10 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(820, 390));
     await tester.pumpAndSettle();
     for (final (label, width, height, dpi) in [
-      ('LITE', 640, 360, 120),
+      ('LITE', 896, 504, 160),
       ('FAST', 960, 540, 180),
       ('SD', 1280, 720, 220),
-      ('HD', 512, 288, 96),
+      ('HD', 768, 432, 144),
     ]) {
       await tester.tap(find.text(label));
       expect(sizes.last, (_one, width, height, dpi));
