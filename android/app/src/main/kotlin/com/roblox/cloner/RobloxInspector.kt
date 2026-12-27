@@ -429,10 +429,12 @@ object RobloxInspector {
 
     /**
      * Reads primary PID + VmRSS MB + CPU ticks (utime+stime) for all clones in ONE lightweight root call.
+     * Returns `null` if the root shell timed out under heavy load (sentinel missing), so callers
+     * never falsely declare loading clones dead when `su` is momentarily busy.
      */
-    fun readBatchProcessStats(pkgs: List<String>): Map<String, Triple<Int, Int, Long>> {
+    fun readBatchProcessStatsChecked(pkgs: List<String>): Map<String, Triple<Int, Int, Long>>? {
         if (!isRootAvailable() || pkgs.isEmpty()) return emptyMap()
-        val cmd = pkgs.joinToString("; ") { p ->
+        val body = pkgs.joinToString("; ") { p ->
             val safe = p.replace("'", "")
             "pid=\$(pidof '$safe' 2>/dev/null | awk '{print \$1}'); " +
                 "if [ -n \"\$pid\" ]; then " +
@@ -440,9 +442,12 @@ object RobloxInspector {
                 "st=\$(cat \"/proc/\$pid/stat\" 2>/dev/null); " +
                 "echo '$safe':\"\$pid\":\"\$rss\":\"\$st\"; fi"
         }
-        val out = execRoot(cmd, timeoutSec = 10L)
+        val cmd = "$body; echo __RELIFE_PS_OK__"
+        val out = execRoot(cmd, timeoutSec = 14L)
+        if (!out.contains("__RELIFE_PS_OK__")) return null
         val res = HashMap<String, Triple<Int, Int, Long>>()
         for (line in out.lines()) {
+            if (line.trim() == "__RELIFE_PS_OK__") continue
             val idx1 = line.indexOf(':')
             if (idx1 <= 0) continue
             val idx2 = line.indexOf(':', idx1 + 1)
@@ -465,6 +470,9 @@ object RobloxInspector {
         lastLiveMemAtMs = System.currentTimeMillis()
         return res
     }
+
+    fun readBatchProcessStats(pkgs: List<String>): Map<String, Triple<Int, Int, Long>> =
+        readBatchProcessStatsChecked(pkgs) ?: emptyMap()
 
     private fun parseCpuTicksFromStat(raw: String): Long {
         val closeParen = raw.lastIndexOf(')')

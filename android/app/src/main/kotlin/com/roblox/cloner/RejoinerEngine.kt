@@ -811,11 +811,13 @@ object RejoinerEngine {
             runCatching { DeltaHeartbeatManager.ensureScriptInstalled(ctx, deltaPkgs.toList()) }
         }
         // Single lightweight batched root call reads PID + VmRSS + CPU ticks for ALL clones at once!
-        val procStats = if (root && pkgList.isNotEmpty()) {
-            RobloxInspector.readBatchProcessStats(pkgList)
+        val procStatsOrNull = if (root && pkgList.isNotEmpty()) {
+            RobloxInspector.readBatchProcessStatsChecked(pkgList)
         } else {
             emptyMap()
         }
+        val procQueryValid = procStatsOrNull != null
+        val procStats = procStatsOrNull ?: emptyMap()
         // The primary display's window list cannot determine whether a hosted game is visible.
         val floatingPkgs = pkgList.filterNot { LiveDashboard.hosting(it) }
         val visiblePkgs = if (root && floatingPkgs.isNotEmpty()) {
@@ -879,7 +881,8 @@ object RejoinerEngine {
             val inGrace = elapsedSinceLaunchSec < cfg.startupGraceSec
             // If root confirms the clone's Linux process is dead (pid=0, ram=0) after startup/previous live PID,
             // NEVER let an empty black Live VirtualDisplay session mask the crash as "RUNNING"!
-            val processConfirmedDead = root && pid == 0 && ramMb == 0 && (st.lastPid > 0 || elapsedSinceLaunchSec >= 25L)
+            // Fail-open when `procQueryValid` is false (root shell timed out during heavy 4-clone loading).
+            val processConfirmedDead = root && procQueryValid && pid == 0 && ramMb == 0 && (st.lastPid > 0 || elapsedSinceLaunchSec >= 25L)
             val isRunning = if (processConfirmedDead) false else (hosted || pid > 0 || ramMb > 0)
 
             // Normal sessions use manual sign-in and the assigned game, never account storage.
@@ -1117,10 +1120,11 @@ object RejoinerEngine {
                     }
                 } else {
                     st.pingMs = 0
-                    // Live Dashboard blank-screen guard: if VirtualDisplay frame stays >98% pure BLACK
-                    // OR >98% pure WHITE (stuck Roblox splash!) for 3 consecutive checks (~60s) with no heartbeat,
-                    // tear down & relaunch fresh!
-                    if (usesDelta && hosted && root && !inGrace && !st.sawHeartbeatForLaunch) {
+                    // Live Dashboard blank-screen guard: runs once 45s+ have elapsed (don't wait 5 full minutes
+                    // while a clone sits stuck on a solid white/black splash!). Catches both fullscreen blank
+                    // and pillarboxed portrait white screens; relaunches after 3 consecutive checks (~60s).
+                    val pastBlankStartupWindow = st.lastLaunchMs == 0L || elapsedSinceLaunchSec >= 45L
+                    if (usesDelta && hosted && root && pastBlankStartupWindow && !st.sawHeartbeatForLaunch) {
                         val blankKind = detectVirtualDisplayBlankKind(ctx, pkg)
                         if (blankKind != null) {
                             st.blackScreenStrikes++
@@ -1236,7 +1240,16 @@ object RejoinerEngine {
                 }
 
                 val nowCheck = System.currentTimeMillis()
-                if (cfg.autoRelaunchCrashed && !launchedThisTick && canLaunchNow(nowCheck, cfg)) {
+                // Anti-freeze loading gate: allow at most 1 clone in the heavy initial 55s map-load burst
+                // at a time so 4+ clones never starve CPU/RAM simultaneously on heavy maps like Neo-Tokyo.
+                val anotherCloneHeavilyLoading = slotStates.any { (otherPkg, otherSt) ->
+                    otherPkg != pkg &&
+                        otherSt.lastLaunchMs > 0L &&
+                        !otherSt.sawHeartbeatForLaunch &&
+                        (nowCheck - otherSt.lastLaunchMs) in 0L until 55_000L &&
+                        (otherSt.state == "STARTING" || LiveDashboard.hosting(otherPkg))
+                }
+                if (cfg.autoRelaunchCrashed && !launchedThisTick && !anotherCloneHeavilyLoading && canLaunchNow(nowCheck, cfg)) {
                     relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Closed / Crashed")
                     launchedThisTick = true
                 } else {
@@ -1244,6 +1257,7 @@ object RejoinerEngine {
                     val cooldownSec = remainingLaunchCooldownSec(System.currentTimeMillis(), cfg)
                     st.detail = when {
                         !cfg.autoRelaunchCrashed -> "Stopped (auto-relaunch off)"
+                        anotherCloneHeavilyLoading -> "Queued (waiting for loading clone)"
                         cooldownSec > 0L -> "Startup cooldown (${cooldownSec}s)"
                         else -> "Queued (anti-lag stagger)"
                     }
@@ -1365,9 +1379,14 @@ object RejoinerEngine {
                 y += stepY
             }
             if (total <= 0) return null
+            val darkRatio = dark.toFloat() / total.toFloat()
+            val whiteRatio = white.toFloat() / total.toFloat()
+            val blankRatio = (dark + white).toFloat() / total.toFloat()
             when {
-                (dark.toFloat() / total.toFloat()) >= 0.98f -> "BLACK"
-                (white.toFloat() / total.toFloat()) >= 0.98f -> "WHITE"
+                // Full pure black display
+                darkRatio >= 0.97f -> "BLACK"
+                // Full pure white OR portrait pure white centered inside black pillarbox bars
+                whiteRatio >= 0.97f || (blankRatio >= 0.96f && whiteRatio >= 0.15f) -> "WHITE"
                 else -> null
             }
         } finally {

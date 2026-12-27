@@ -251,14 +251,18 @@ object DeviceOptimizer {
     }
 
     /**
-     * Safely wipes ONLY Roblox HTTP cache and log directories right before launching/rejoining.
-     * NEVER touches code_cache or root cache contents (where Delta Executor can store unpacked runtime/dex),
-     * app_webview (login cookies), LocalStorage/appStorage.json, shared_prefs, ClientSettings,
-     * or Delta Autoexecute / license files!
+     * Safely trims stale Roblox log files before launch while PRESERVING warm HTTP game assets
+     * so clones don't freeze re-downloading entire maps (like Neo-Tokyo) on every launch!
+     * Only clears `cache/http` if it exceeds 180 MB of disk bloat.
+     * NEVER touches code_cache, app_webview (login cookies), appStorage.json, shared_prefs,
+     * ClientSettings, or Delta Autoexecute / license files!
      */
     fun wipeCacheAndLogsBeforeLaunch(pkg: String): Boolean {
         if (!RobloxInspector.isRootAvailable() || !SAFE_PKG_REGEX.matches(pkg)) return false
-        val cmd = "if [ -d '/data/data/$pkg/cache/http' ]; then rm -rf '/data/data/$pkg/cache/http/'* 2>/dev/null; fi; " +
+        val cmd = "if [ -d '/data/data/$pkg/cache/http' ]; then " +
+            "kb=\$(du -sk '/data/data/$pkg/cache/http' 2>/dev/null | awk '{print \$1}'); " +
+            "if [ -n \"\$kb\" ] && [ \"\$kb\" -gt 184320 ]; then rm -rf '/data/data/$pkg/cache/http/'* 2>/dev/null; fi; " +
+            "fi; " +
             "for d in '/data/data/$pkg/cache/logs' " +
             "'/data/data/$pkg/files/appData/logs' " +
             "'/data/media/0/Android/data/$pkg/files/logs' " +
