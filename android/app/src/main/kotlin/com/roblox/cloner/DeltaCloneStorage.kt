@@ -22,7 +22,7 @@ object DeltaCloneStorage {
     )
 
     private val packageName = Regex("[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+")
-    private val receipt = Regex("""[A-Za-z0-9_.]+:(gloop(/gloop)?|Delta|[.])/([Ee]xternals?(/[Ii]nternals?)?|[Ii]nternals?)(/[Cc]ache)?""")
+    private val receipt = Regex("""[A-Za-z0-9_.]+:(gloop(/gloop)?|Delta(/gloop(/gloop)?)?|[.])/(([Ee]xternals?(/[Ii]nternals?)?|[Ii]nternals?)/)?[Cc]ache""")
 
     // A clone can create Autoexecute and Cache at different points during startup.
     // Share one bounded set of retries across launches. Each pass reloads the saved
@@ -201,31 +201,34 @@ object DeltaCloneStorage {
             if (scanLegacy) {
                 cmd.appendLine("rm -f '/data/media/0/Delta/Autoexecute/relife_selected_script.lua' '/storage/emulated/0/Delta/Autoexecute/relife_selected_script.lua' 2>/dev/null || :")
             }
-            // Also sync shared non-keyed scripts (e.g. BigFroot / HinaHub) into UGPhone's shared Delta/Autoexecute if it exists.
-            // Never place user secret keys (Buang/Nousigi keys) into shared /sdcard storage.
-            val sharedPublicFiles = linkedMapOf<String, String>()
-            if (cfg.scriptMode != "different") {
-                for ((id, enabled) in shared.scripts) {
-                    if (!enabled) continue
-                    val content = if (id == "custom") {
-                        ScriptLoader.buildCustom(true, shared.customScript)
-                    } else {
-                        val hasSecretKey = ScriptLoader.acceptsKey(id) && !scriptKeys?.optString(id).isNullOrBlank()
-                        if (hasSecretKey) continue
-                        ScriptLoader.build(id, true, "")
-                    } ?: continue
-                    sharedPublicFiles[id] = loaders.getOrPut(content) { stage(content) }
-                }
+            // Build the full shared script selection (including keyed Buang/Nousigi, 00_relife_antilag.lua,
+            // BigFroot, HinaHub, and Custom scripts) for UGPhone & other cloud phones that use a shared
+            // /sdcard/Delta folder, as well as ReLife's built-in Shared Master mirror.
+            val sharedSelection = if (cfg.scriptMode != "different" || shared.scripts.values.any { it }) {
+                shared
+            } else {
+                cfg.perCloneScripts.values.firstOrNull { it.scripts.values.any { en -> en } } ?: shared
             }
-            val pubSrc = sharedPublicFiles.values.joinToString(",")
-            val pubIds = sharedPublicFiles.keys.joinToString(",")
+            val sharedDeltaFiles = linkedMapOf<String, String>()
+            for ((id, enabled) in sharedSelection.scripts) {
+                if (!enabled) continue
+                val content = if (id == "custom") {
+                    ScriptLoader.buildCustom(true, sharedSelection.customScript)
+                } else {
+                    val scriptKey = if (ScriptLoader.acceptsKey(id)) scriptKeys?.optString(id).orEmpty() else ""
+                    ScriptLoader.build(id, true, scriptKey)
+                } ?: continue
+                sharedDeltaFiles[id] = loaders.getOrPut(content) { stage(content) }
+            }
+            val sharedSrc = sharedDeltaFiles.values.joinToString(",")
+            val sharedIds = sharedDeltaFiles.keys.joinToString(",")
             // Mirror current Setup Rejoiner scripts into ReLife Shared Master store.
             runCatching {
                 val activeIds = mutableSetOf<String>()
-                for ((id, enabled) in shared.scripts) {
+                for ((id, enabled) in sharedSelection.scripts) {
                     if (!enabled) continue
                     val content = if (id == "custom") {
-                        ScriptLoader.buildCustom(true, shared.customScript)
+                        ScriptLoader.buildCustom(true, sharedSelection.customScript)
                     } else {
                         val scriptKey = if (ScriptLoader.acceptsKey(id)) scriptKeys?.optString(id).orEmpty() else ""
                         ScriptLoader.build(id, true, scriptKey)
@@ -244,13 +247,16 @@ object DeltaCloneStorage {
                     }
                 }
             }
-            // If the device has an original Shared Delta folder (e.g. UGPhone /sdcard/Delta), sync
-            // BOTH its Autoexecute scripts AND its Internals/Cache/license file without creating dirs.
-            cmd.appendLine("if [ -d /data/media/0 ]; then shared_root=/data/media/0; else shared_root=/storage/emulated/0; fi")
-            cmd.appendLine("pkg=shared_delta; loader='$pubSrc'; script_id='$pubIds'; for sd in \"\$shared_root\"/[Dd]elta/[Aa]uto[Ee]xecute; do [ -d \"\$sd\" ] && [ ! -L \"\$sd\" ] && sync_loader \"\$sd\"; done")
-            if (keyPath.isNotEmpty()) {
-                cmd.appendLine("pkg=shared_delta; keyfile='$keyPath'; for sc in \"\$shared_root\"/[Dd]elta/[Ii]nternals/[Cc]ache \"\$shared_root\"/[Dd]elta/[Ee]xternals/[Ii]nternals/[Cc]ache; do [ -d \"\$sc\" ] && [ ! -L \"\$sc\" ] && sync_cache \"\$sc\" 'Delta/Internals/Cache'; done")
-            }
+            // UGPhone / shared-folder cloud phones: prefer /storage/emulated/0 when /storage/emulated/0/Delta
+            // exists so writes go through FUSE and Delta sees script/key updates immediately (no stale FUSE cache).
+            // SeaPhone / Redfinger / VSPhone have no shared Delta folder, so sync_shared_delta is a fast no-op
+            // and all syncing routes through Android/data/<pkg>/files/... below.
+            cmd.appendLine(
+                "if [ -d /storage/emulated/0/Delta ] || [ -d /storage/emulated/0/delta ]; then shared_root=/storage/emulated/0; " +
+                    "elif [ -d /data/media/0/Delta ] || [ -d /data/media/0/delta ]; then shared_root=/data/media/0; " +
+                    "else shared_root=/storage/emulated/0; fi"
+            )
+            cmd.appendLine("sync_shared_delta \"\$shared_root\" '$sharedSrc' '$keyPath' '$sharedIds'")
             val keySkipped = mutableSetOf<String>()
             // Package names alone do not establish that two clones belong to the
             // same installation family. Never transfer a file between signers.
@@ -302,7 +308,7 @@ object DeltaCloneStorage {
                 val wsSrc = masterWorkspaceDir.absolutePath.replace("'", "'\\''")
                 cmd.appendLine("ws_src='$wsSrc'")
                 cmd.appendLine(
-                    "for w in \"\$shared_root\"/[Dd]elta/[Ww]orkspace $workspaces; do " +
+                    "for w in \"\$shared_root\"/[Dd]elta/[Ww]orkspace \"\$shared_root\"/[Dd]elta/[Ee]xternal/[Ww]orkspace \"\$shared_root\"/[Dd]elta/[Ee]xternals/[Ww]orkspace $workspaces; do " +
                         "[ -d \"\$w\" ] && [ ! -L \"\$w\" ] || continue; " +
                         "cp -rn \"\$ws_src\"/. \"\$w\"/ 2>/dev/null || cp -a \"\$ws_src\"/. \"\$w\"/ 2>/dev/null || :; " +
                         "case \"\$w\" in /data/media/*) " +
@@ -321,6 +327,13 @@ object DeltaCloneStorage {
             fun values(prefix: String) = lines.filter { it.startsWith(prefix) }
                 .map { it.removePrefix(prefix) }.toSet()
             val confirmed = values("delivered:").filter { receipt.matches(it) }.toSet()
+            val rawMissing = values("missing:")
+            val perCloneCaches = values("cache:").filter { it != "shared_delta" }.toSet()
+            val missingKeys = if ("shared_delta" in rawMissing && perCloneCaches.isEmpty()) {
+                clones.mapNotNull { it["pkg"] as? String }.filter(packageName::matches).toSet()
+            } else {
+                rawMissing.filter { it != "shared_delta" }.toSet()
+            }
             val keyConflicts = values("key_conflict:")
             val scriptErrors = values("script_error:")
             val keyErrors = values("key_error:")
@@ -333,7 +346,7 @@ object DeltaCloneStorage {
             }
             Result(
                 warning = warning,
-                missingKeys = values("missing:"),
+                missingKeys = missingKeys,
                 keyConflicts = keyConflicts,
                 keyErrors = keyErrors,
                 scriptErrors = scriptErrors,

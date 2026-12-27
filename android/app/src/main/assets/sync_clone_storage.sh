@@ -14,6 +14,9 @@ fix_file_access() {
             chmod 664 "$dst" 2>/dev/null || :
             chcon u:object_r:media_rw_data_file:s0 "$dst" 2>/dev/null || :
             ;;
+        /storage/emulated/*|/sdcard/*)
+            chmod 664 "$dst" 2>/dev/null || :
+            ;;
         *)
             owner=$(stat -c '%u:%g' "/data/data/$pkg" 2>/dev/null) || owner=""
             if [ -n "$owner" ]; then chown "$owner" "$dst" 2>/dev/null || :; fi
@@ -215,4 +218,56 @@ sync_clone() {
         find "$base" -type d -iname autoexecute -print0 2>/dev/null |
         while IFS= read -r -d '' dir; do sync_loader "$dir"; done
     fi
+}
+
+# UGPhone and other cloud phones with a top-level shared Delta folder (/sdcard/Delta).
+# Never creates missing directories; no-op on SeaPhone/Redfinger/VSPhone where clones
+# live under Android/data/<pkg>/files/...
+sync_shared_delta() {
+    local root="$1" loader="$2" keyfile="$3" script_id="${4:-}"
+    local pkg="shared_delta" base parent dir internal cache auto tag
+    for base in "$root"/[Dd]elta; do
+        [ -d "$base" ] && [ ! -L "$base" ] || continue
+        for parent in "$base" "$base/gloop" "$base/gloop/gloop"; do
+            [ -d "$parent" ] && [ ! -L "$parent" ] || continue
+            if [ "$parent" = "$base/gloop/gloop" ] && [ -L "$base/gloop" ]; then continue; fi
+            if [ "${license_only:-0}" != 1 ]; then
+                for auto in "$parent"/[Aa]uto[Ee]xecute; do
+                    [ -d "$auto" ] && [ ! -L "$auto" ] || continue
+                    sync_loader "$auto"
+                done
+            fi
+            for cache in "$parent"/[Cc]ache; do
+                [ -d "$cache" ] && [ ! -L "$cache" ] || continue
+                tag="Delta/${cache#"$base"/}"
+                sync_cache "$cache" "$tag"
+            done
+            for dir in "$parent"/[Ee]xternal "$parent"/[Ee]xternals "$parent"/[Ii]nternal "$parent"/[Ii]nternals; do
+                [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+                case "${dir##*/}" in
+                    [Ee]xternal*)
+                        for internal in "$dir"/[Ii]nternals "$dir"/[Ii]nternal; do
+                            [ -d "$internal" ] && [ ! -L "$internal" ] || continue
+                            for cache in "$internal"/[Cc]ache; do
+                                [ -d "$cache" ] && [ ! -L "$cache" ] || continue
+                                tag="Delta/${cache#"$base"/}"
+                                sync_cache "$cache" "$tag"
+                            done
+                        done
+                        ;;
+                esac
+                for cache in "$dir"/[Cc]ache; do
+                    [ -d "$cache" ] && [ ! -L "$cache" ] || continue
+                    tag="Delta/${cache#"$base"/}"
+                    sync_cache "$cache" "$tag"
+                done
+                if [ "${license_only:-0}" = 1 ]; then continue; fi
+                case "${dir##*/}" in [Ii]nternal*) continue ;; esac
+                for auto in "$dir"/[Aa]uto[Ee]xecute; do
+                    [ -d "$auto" ] && [ ! -L "$auto" ] || continue
+                    sync_loader "$auto"
+                done
+            done
+        done
+    done
 }

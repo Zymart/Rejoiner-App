@@ -201,7 +201,9 @@ end)
             val sb = StringBuilder()
             sb.append(
                 "if [ -d /data/media/0/Android/data ]; then data_root=/data/media/0/Android/data; else data_root=/storage/emulated/0/Android/data; fi; " +
-                    "if [ -d /data/media/0 ]; then shared_root=/data/media/0; else shared_root=/storage/emulated/0; fi; " +
+                    "if [ -d /storage/emulated/0/Delta ] || [ -d /storage/emulated/0/delta ]; then shared_root=/storage/emulated/0; " +
+                    "elif [ -d /data/media/0/Delta ] || [ -d /data/media/0/delta ]; then shared_root=/data/media/0; " +
+                    "else shared_root=/storage/emulated/0; fi; " +
                     "install_hb() { " +
                     "local d=\"\$1\"; [ -d \"\$d\" ] && [ ! -L \"\$d\" ] || return 0; " +
                     "local dst=\"\$d/$SCRIPT_NAME\"; " +
@@ -214,9 +216,14 @@ end)
                     "chown \"\$ow\" \"\$dst\" 2>/dev/null || true; " +
                     "chmod 664 \"\$dst\" 2>/dev/null || true; " +
                     "chcon u:object_r:media_rw_data_file:s0 \"\$dst\" 2>/dev/null || true;; " +
+                    "/storage/emulated/*|/sdcard/*) chmod 664 \"\$dst\" 2>/dev/null || true;; " +
                     "*) chmod 644 \"\$dst\" 2>/dev/null || true;; esac; " +
                     "echo HB_OK; }; " +
-                    "for sd in \"\$shared_root\"/[Dd]elta/[Aa]uto[Ee]xecute; do install_hb \"\$sd\"; done; "
+                    "for sd in \"\$shared_root\"/[Dd]elta/[Aa]uto[Ee]xecute " +
+                    "\"\$shared_root\"/[Dd]elta/[Ee]xternal/[Aa]uto[Ee]xecute " +
+                    "\"\$shared_root\"/[Dd]elta/[Ee]xternals/[Aa]uto[Ee]xecute " +
+                    "\"\$shared_root\"/[Dd]elta/gloop/[Aa]uto[Ee]xecute " +
+                    "\"\$shared_root\"/[Dd]elta/gloop/[Ee]xternal/[Aa]uto[Ee]xecute; do install_hb \"\$sd\"; done; "
             )
             for (pkg in safePkgs) {
                 sb.append(
@@ -252,7 +259,16 @@ end)
             false
         } else {
             RobloxInspector.execRoot(
-                "[ -s '/data/media/0/Delta/Autoexecute/$SCRIPT_NAME' ] || [ -s '/storage/emulated/0/Delta/Autoexecute/$SCRIPT_NAME' ] && echo YES || echo NO",
+                "found=NO; " +
+                    "for f in /storage/emulated/0/[Dd]elta/[Aa]uto[Ee]xecute/$SCRIPT_NAME " +
+                    "/storage/emulated/0/[Dd]elta/[Ee]xternal/[Aa]uto[Ee]xecute/$SCRIPT_NAME " +
+                    "/storage/emulated/0/[Dd]elta/[Ee]xternals/[Aa]uto[Ee]xecute/$SCRIPT_NAME " +
+                    "/data/media/0/[Dd]elta/[Aa]uto[Ee]xecute/$SCRIPT_NAME " +
+                    "/data/media/0/Android/data/com.roblox.*/files/gloop/[Ee]xternal/[Aa]uto[Ee]xecute/$SCRIPT_NAME " +
+                    "/data/media/0/Android/data/com.roblox.*/files/gloop/gloop/[Ee]xternal/[Aa]uto[Ee]xecute/$SCRIPT_NAME " +
+                    "/data/media/0/Android/data/com.roblox.*/files/gloop/[Aa]uto[Ee]xecute/$SCRIPT_NAME " +
+                    "/data/media/0/Android/data/com.roblox.*/files/[Dd]elta/[Aa]uto[Ee]xecute/$SCRIPT_NAME; do " +
+                    "[ -s \"\$f\" ] && { found=YES; break; }; done; echo \$found",
                 timeoutSec = 4L
             ).contains("YES")
         }
@@ -278,7 +294,9 @@ end)
 
         val sb = StringBuilder(
             "if [ -d /data/media/0/Android/data ]; then data_root=/data/media/0/Android/data; else data_root=/storage/emulated/0/Android/data; fi; " +
-                "if [ -d /data/media/0 ]; then shared_root=/data/media/0; else shared_root=/storage/emulated/0; fi; "
+                "if [ -d /storage/emulated/0/Delta ] || [ -d /storage/emulated/0/delta ]; then shared_root=/storage/emulated/0; " +
+                "elif [ -d /data/media/0/Delta ] || [ -d /data/media/0/delta ]; then shared_root=/data/media/0; " +
+                "else shared_root=/storage/emulated/0; fi; "
         )
         var added = 0
         for ((pkg, uid) in pkgToUserId) {
@@ -294,7 +312,10 @@ end)
                     "\"\$base\"/gloop/gloop/[Ww]orkspace/'$fileName' " +
                     "\"\$base\"/[Dd]elta/[Ww]orkspace/'$fileName' " +
                     "\"\$base\"/[Ww]orkspace/'$fileName' " +
-                    "\"\$shared_root\"/[Dd]elta/[Ww]orkspace/'$fileName'; do " +
+                    "\"\$shared_root\"/[Dd]elta/[Ww]orkspace/'$fileName' " +
+                    "\"\$shared_root\"/[Dd]elta/[Ee]xternal/[Ww]orkspace/'$fileName' " +
+                    "\"\$shared_root\"/[Dd]elta/[Ee]xternals/[Ww]orkspace/'$fileName' " +
+                    "\"\$shared_root\"/[Dd]elta/gloop/[Ee]xternal/[Ww]orkspace/'$fileName'; do " +
                     "[ -f \"\$f\" ] || continue; " +
                     "mt=\$(stat -c %Y \"\$f\" 2>/dev/null || echo 0); " +
                     "if [ \"\$mt\" -ge \"\$best_mt\" ]; then best=\"\$f\"; best_mt=\"\$mt\"; fi; " +

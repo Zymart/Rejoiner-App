@@ -319,4 +319,27 @@ for id in buang nousigi hinahub bigfroot; do test ! -e "$v/Autoexecute/relife_$i
 echo 'Multi-script selection, partial failure, targeted removal and clearing passed.'
 if grep -Eq 'sample-buang|sample-nousigi|test-delta' "$fixture/keylog"; then exit 1; fi
 echo 'Keyed AutoExecute checks passed in both per-clone layouts.'
+# UGPhone shared Delta folder routing: syncs keyed scripts + anti-lag + license into /Delta
+# without creating missing folders on SeaPhone/Redfinger/VSPhone.
+ug_root="$fixture/ugphone"
+mkdir -p "$ug_root/Delta/Autoexecute" "$ug_root/Delta/Internals/Cache"
+echo keep-mine > "$ug_root/Delta/Autoexecute/mine.lua"
+echo keep-hb > "$ug_root/Delta/Autoexecute/relife_heartbeat.lua"
+replace_all=1
+license_only=0
+sync_shared_delta "$ug_root" "$al,$nk,$bk" "$key" antilag,nousigi,buang > "$fixture/uglog"
+grep -Fx "delivered:shared_delta:Delta/Internals/Cache" "$fixture/uglog"
+grep -Fx "licensed:shared_delta" "$fixture/uglog"
+cmp "$al" "$ug_root/Delta/Autoexecute/00_relife_antilag.lua"
+cmp "$nk" "$ug_root/Delta/Autoexecute/$nousigi_name"
+cmp "$bk" "$ug_root/Delta/Autoexecute/$buang_name"
+cmp "$key" "$ug_root/Delta/Internals/Cache/license"
+grep -Fx keep-mine "$ug_root/Delta/Autoexecute/mine.lua"
+grep -Fx keep-hb "$ug_root/Delta/Autoexecute/relife_heartbeat.lua"
+# Device without a shared Delta folder (SeaPhone/Redfinger/VSPhone) is a clean no-op.
+no_shared="$fixture/seaphone_no_shared"
+mkdir -p "$no_shared"
+test -z "$(sync_shared_delta "$no_shared" "$al,$nk" "$key" antilag,nousigi)"
+test ! -e "$no_shared/Delta"
+echo 'UGPhone shared-folder and Android/data routing checks passed.'
 echo 'Clone storage checks passed.'
