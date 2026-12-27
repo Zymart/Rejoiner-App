@@ -66,10 +66,10 @@ const List<_ScriptChoice> kScriptChoices = [
   _ScriptChoice(
     id: 'antilag',
     name: 'ReLife Anti-Lag',
-    badge: 'VISUAL EFFECTS',
+    badge: 'PRIORITY #1 • REAL PURGE',
     accent: Color(0xFF22D3EE),
     description:
-        'Starts as soon as the script runs. Hides static map parts, including floors, and reduces common effects. Collisions stay active. Terrain and some effects may remain.',
+        'Runs first (00_). Actually deletes map parts, Terrain, VFX, textures, lighting, sounds, and other players locally to cut RAM/GPU lag while keeping your character, portals, UI, and farm scripts safe.',
     supportsAutoExecute: true,
     loader: '',
   ),

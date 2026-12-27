@@ -5,81 +5,212 @@ public final class ScriptLoader {
     private ScriptLoader() {}
 
     /**
-     * Use local visual overrides only. A game can stream a rig's parts before
-     * its Humanoid, so keep the old visibility until its role is known.
+     * Real client-side anti-lag: actually destroys map scenery, Terrain voxels,
+     * VFX, textures, lighting effects, and other players' characters to free
+     * real RAM/GPU/CPU while keeping LocalPlayer, interactive portals, GUIs,
+     * and farm-script remotes/rigs intact.
      */
     private static final String ANTILAG_LUA = """
-        -- ReLife Anti-Lag (00_relife_antilag.lua)
+        -- ReLife Real Anti-Lag (00_relife_antilag.lua)
         pcall(function()
             local env = (type(getgenv) == "function" and getgenv()) or _G
             if env._RELIFE_ANTILAG_ACTIVE then return end
+            env._RELIFE_ANTILAG_ACTIVE = true
+
             local Players = game:GetService("Players")
             local Lighting = game:GetService("Lighting")
             local Workspace = game:GetService("Workspace")
-            local hidden = setmetatable({}, {__mode = "k"})
+            local SoundService = game:GetService("SoundService")
 
-            local function isScenery(part, rigs)
-                if not part or not part:IsA("BasePart") or not part.Anchored then return false end
+            local FLOOR_NAME = "_ReLifeAntiLagFloor"
+            local floorPart = nil
+
+            local VFX_CLASSES = {
+                ParticleEmitter = true, Trail = true, Beam = true,
+                Fire = true, Smoke = true, Sparkles = true, Explosion = true,
+                Highlight = true, SelectionBox = true, SelectionSphere = true,
+                PointLight = true, SpotLight = true, SurfaceLight = true,
+                Atmosphere = true, Clouds = true, Sky = true,
+                Decal = true, Texture = true, SurfaceAppearance = true,
+                Accessory = true, Clothing = true, Shirt = true, Pants = true,
+                ShirtGraphic = true, CharacterMesh = true,
+            }
+
+            local function isProtectedScriptOrUi(obj)
+                return obj:IsA("LuaSourceContainer")
+                    or obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")
+                    or obj:IsA("BindableEvent") or obj:IsA("BindableFunction")
+                    or obj:IsA("ValueBase") or obj:IsA("Configuration")
+                    or obj:IsA("LayerCollector") or obj:IsA("Camera")
+                    or obj:IsA("TouchTransmitter") or obj:IsA("ProximityPrompt")
+                    or obj:IsA("ClickDetector")
+            end
+
+            local function hasProtectedChild(part)
+                for _, ch in ipairs(part:GetChildren()) do
+                    if isProtectedScriptOrUi(ch) then return true end
+                end
+                return false
+            end
+
+            local function isLocalCharDescendant(obj)
+                local lp = Players.LocalPlayer
+                local ch = lp and lp.Character
+                return ch ~= nil and (obj == ch or obj:IsDescendantOf(ch))
+            end
+
+            local function getOtherPlayerChar(obj)
+                local lp = Players.LocalPlayer
+                local cur = obj
+                while cur and cur ~= Workspace do
+                    if cur:IsA("Model") then
+                        local plr = Players:GetPlayerFromCharacter(cur)
+                        if plr ~= nil then
+                            if plr ~= lp then return cur end
+                            return nil
+                        end
+                    end
+                    cur = cur.Parent
+                end
+                return nil
+            end
+
+            local function ensureSafetyFloor()
+                pcall(function()
+                    local lp = Players.LocalPlayer
+                    local ch = lp and lp.Character
+                    local hrp = ch and (ch:FindFirstChild("HumanoidRootPart") or ch.PrimaryPart)
+                    if not hrp or not hrp:IsA("BasePart") then return end
+                    if not floorPart or not floorPart.Parent then
+                        local existing = Workspace:FindFirstChild(FLOOR_NAME)
+                        if existing and existing:IsA("BasePart") then
+                            floorPart = existing
+                        else
+                            local p = Instance.new("Part")
+                            p.Name = FLOOR_NAME
+                            p.Size = Vector3.new(36, 2, 36)
+                            p.Anchored = true
+                            p.CanCollide = true
+                            p.Transparency = 1
+                            p.CastShadow = false
+                            p.Material = Enum.Material.SmoothPlastic
+                            p.Parent = Workspace
+                            floorPart = p
+                        end
+                    end
+                    local pos = hrp.Position
+                    local fp = floorPart.Position
+                    if math.abs(pos.X - fp.X) > 12 or math.abs(pos.Z - fp.Z) > 12 or (pos.Y - fp.Y) > 16 or (pos.Y - fp.Y) < 1 then
+                        floorPart.CFrame = CFrame.new(pos.X, pos.Y - 4.2, pos.Z)
+                    end
+                end)
+            end
+
+            local function destroyOtherPlayer(plr)
+                if not plr or plr == Players.LocalPlayer then return end
+                local function nukeChar(ch)
+                    if not ch or plr == Players.LocalPlayer then return end
+                    task.defer(function()
+                        pcall(function()
+                            if ch.Parent and plr ~= Players.LocalPlayer then
+                                ch:Destroy()
+                            end
+                        end)
+                    end)
+                end
+                if plr.Character then nukeChar(plr.Character) end
+                pcall(function() plr.CharacterAdded:Connect(nukeChar) end)
+            end
+
+            local function isRigModel(part, rigs)
                 local parent = part.Parent
                 while parent and parent ~= Workspace do
-                    if parent:IsA("Camera") or parent:IsA("Tool") or parent:IsA("Accessory")
-                        or parent:IsA("LayerCollector") then return false end
+                    if parent:IsA("Camera") or parent:IsA("Tool") or parent:IsA("LayerCollector") then
+                        return true
+                    end
                     if parent:IsA("Model") then
                         if rigs[parent] == nil then
                             rigs[parent] = (parent:FindFirstChildOfClass("Humanoid")
-                                or parent:FindFirstChildOfClass("AnimationController")
-                                or Players:GetPlayerFromCharacter(parent)) ~= nil
+                                or parent:FindFirstChildOfClass("AnimationController")) ~= nil
                         end
-                        if rigs[parent] then return false end
+                        if rigs[parent] then return true end
                     end
                     parent = parent.Parent
                 end
-                return parent == Workspace
+                return false
             end
 
-            local function filter(obj, rigs)
-                if not (obj:IsDescendantOf(Workspace) or obj:IsDescendantOf(Lighting)) then return end
+            local function purge(obj, rigs)
+                if not obj or not obj.Parent then return end
+                if obj == floorPart or obj.Name == FLOOR_NAME then return end
+                if isLocalCharDescendant(obj) then return end
+                if isProtectedScriptOrUi(obj) then return end
+                if obj:FindFirstAncestorWhichIsA("LayerCollector") then return end
+
+                local otherChar = getOtherPlayerChar(obj)
+                if otherChar then
+                    otherChar:Destroy()
+                    return
+                end
+
                 local cls = obj.ClassName
                 if cls == "Terrain" then
-                    obj.WaterWaveSize = 0
-                    obj.WaterWaveSpeed = 0
-                    obj.WaterReflectance = 0
-                    obj.WaterTransparency = 1
-                elseif obj:IsA("BasePart") or obj:IsA("Decal") then
-                    local part = obj:IsA("Decal") and obj.Parent or obj
-                    if isScenery(part, rigs) then
-                        if hidden[obj] == nil then hidden[obj] = obj.LocalTransparencyModifier end
-                        obj.LocalTransparencyModifier = 1
-                    elseif hidden[obj] ~= nil then
-                        if obj.LocalTransparencyModifier == 1 then obj.LocalTransparencyModifier = hidden[obj] end
-                        hidden[obj] = nil
-                    end
-                elseif obj:FindFirstAncestorWhichIsA("LayerCollector") then
+                    pcall(function() obj:Clear() end)
+                    pcall(function()
+                        obj.WaterWaveSize = 0
+                        obj.WaterWaveSpeed = 0
+                        obj.WaterReflectance = 0
+                        obj.WaterTransparency = 1
+                    end)
                     return
-                elseif cls == "ParticleEmitter" or cls == "Trail" or cls == "Beam" then
-                    obj.Enabled = false
-                    obj.LocalTransparencyModifier = 1
-                elseif cls == "Fire" or cls == "Smoke" or cls == "Sparkles" or cls == "Highlight"
-                    or cls == "Clouds" or obj:IsA("Light") or obj:IsA("PostEffect") then
-                    obj.Enabled = false
-                elseif cls == "Explosion" then
-                    obj.Visible = false
-                elseif cls == "Atmosphere" then
-                    obj.Density = 0
-                    obj.Glare = 0
-                    obj.Haze = 0
-                elseif cls == "Sky" then
-                    obj.StarCount = 0
-                    obj.CelestialBodiesShown = false
+                end
+
+                if VFX_CLASSES[cls] or obj:IsA("PostEffect") then
+                    obj:Destroy()
+                    return
+                end
+
+                if cls == "Sound" and (obj:IsDescendantOf(Workspace) or obj:IsDescendantOf(Lighting) or obj:IsDescendantOf(SoundService)) then
+                    pcall(function() obj:Stop() end)
+                    obj:Destroy()
+                    return
+                end
+
+                if obj:IsA("DataModelMesh") then
+                    if not isLocalCharDescendant(obj) then
+                        obj:Destroy()
+                    end
+                    return
+                end
+
+                if obj:IsA("BasePart") and obj:IsDescendantOf(Workspace) then
+                    if isRigModel(obj, rigs) then
+                        pcall(function()
+                            obj.CastShadow = false
+                            obj.Material = Enum.Material.SmoothPlastic
+                            obj.Reflectance = 0
+                            if obj:IsA("MeshPart") then obj.TextureID = "" end
+                        end)
+                        return
+                    end
+                    if obj.Anchored and not hasProtectedChild(obj) then
+                        obj:Destroy()
+                    else
+                        pcall(function()
+                            obj.CastShadow = false
+                            obj.Material = Enum.Material.SmoothPlastic
+                            obj.Reflectance = 0
+                            obj.Transparency = 1
+                            if obj:IsA("MeshPart") then obj.TextureID = "" end
+                        end)
+                    end
                 end
             end
 
-            -- Large map models only need one rig check per batch. Forget the
-            -- result after a yield because more children may have arrived.
             local function worker()
                 local rigs, budget = {}, 128
                 return function(obj)
-                    pcall(filter, obj, rigs)
+                    pcall(purge, obj, rigs)
                     budget = budget - 1
                     if budget == 0 then
                         table.clear(rigs)
@@ -89,16 +220,15 @@ public final class ScriptLoader {
                 end
             end
 
-            -- Walk one branch at a time, without a full GetDescendants snapshot.
             local function scan(parent, process)
                 for _, obj in ipairs(parent:GetChildren()) do
                     process(obj)
-                    if obj.Parent == parent and not obj:IsA("LayerCollector") then scan(obj, process) end
+                    if obj.Parent == parent and not obj:IsA("LayerCollector") and obj ~= floorPart then
+                        scan(obj, process)
+                    end
                 end
             end
 
-            -- Bursts of streamed objects share one worker. Late rig markers
-            -- trigger a check of just that model, never the entire world.
             local pending, queued, busy = {}, {}, false
             local function drain()
                 local process = worker()
@@ -108,10 +238,6 @@ public final class ScriptLoader {
                     for _, obj in ipairs(batch) do
                         queued[obj] = nil
                         process(obj)
-                        if obj.Parent and (obj:IsA("Humanoid") or obj:IsA("AnimationController"))
-                            and obj.Parent:IsA("Model") then
-                            pcall(scan, obj.Parent, process)
-                        end
                     end
                 end
                 queued, busy = {}, false
@@ -128,12 +254,50 @@ public final class ScriptLoader {
 
             Workspace.DescendantAdded:Connect(added)
             Lighting.DescendantAdded:Connect(added)
-            env._RELIFE_ANTILAG_ACTIVE = true
+            Players.PlayerAdded:Connect(destroyOtherPlayer)
+
             task.defer(function()
-                pcall(function() Lighting.GlobalShadows = false end)
+                pcall(function()
+                    Lighting.GlobalShadows = false
+                    Lighting.FogEnd = 9e9
+                    Lighting.FogStart = 9e9
+                    Lighting.Brightness = 1
+                    Lighting.EnvironmentDiffuseScale = 0
+                    Lighting.EnvironmentSpecularScale = 0
+                end)
+                pcall(function() Lighting.Technology = Enum.Technology.Compatibility end)
+                pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+
+                ensureSafetyFloor()
+                for _, plr in ipairs(Players:GetPlayers()) do
+                    destroyOtherPlayer(plr)
+                end
+
                 local process = worker()
                 pcall(scan, Lighting, process)
                 pcall(scan, Workspace, process)
+
+                local lp = Players.LocalPlayer
+                if lp then
+                    pcall(function()
+                        lp.CharacterAdded:Connect(function()
+                            task.wait(0.5)
+                            ensureSafetyFloor()
+                        end)
+                    end)
+                end
+
+                task.spawn(function()
+                    while true do
+                        ensureSafetyFloor()
+                        for _, plr in ipairs(Players:GetPlayers()) do
+                            if plr ~= Players.LocalPlayer and plr.Character then
+                                pcall(function() plr.Character:Destroy() end)
+                            end
+                        end
+                        task.wait(2)
+                    end
+                end)
             end)
         end)
         """;

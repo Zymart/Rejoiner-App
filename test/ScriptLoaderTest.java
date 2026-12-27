@@ -27,7 +27,7 @@ public class ScriptLoaderTest {
         check(ScriptLoader.buildCustom(false, "print('ok')") == null);
         check(ScriptLoader.buildCustom(true, "   \n  ") == null);
         check(ScriptLoader.buildCustom(true, "a\0b") == null);
-        // Watch streaming objects before scheduling either initial scan.
+        // Watch streaming objects and joining players before scheduling initial scans.
         String antilag = ScriptLoader.build("antilag", true, "");
         check(antilag != null && !antilag.contains("game.Loaded") && !antilag.contains("game:IsLoaded"));
         int initialScan = antilag.indexOf("pcall(scan, Lighting,");
@@ -36,19 +36,18 @@ public class ScriptLoaderTest {
             check(watch >= 0 && watch < initialScan);
             check(antilag.contains("pcall(scan, " + root + ","));
         }
+        int playerWatch = antilag.indexOf("Players.PlayerAdded:Connect");
+        check(playerWatch >= 0 && playerWatch < initialScan);
         check(antilag.contains("task.defer") && antilag.contains("task.wait()"));
         check(!antilag.contains(":GetDescendants()") && !antilag.contains("RenderStepped"));
+        // Real deletion of map scenery, Terrain, VFX, textures, lighting, and other players
+        check(antilag.contains(":Destroy()") && antilag.contains("obj:Clear()"));
+        check(antilag.contains("Players.LocalPlayer") && antilag.contains("CharacterAdded"));
+        check(antilag.contains("_ReLifeAntiLagFloor"));
         for (String kind : new String[]{"ParticleEmitter", "Trail", "Beam", "PostEffect", "Explosion",
-                "Humanoid", "AnimationController", "Camera", "LayerCollector", "Terrain"}) {
-            check(antilag.contains("\"" + kind + "\""));
-        }
-        check(antilag.contains("LocalTransparencyModifier = 1") && antilag.contains("part.Anchored"));
-        check(antilag.contains("LocalTransparencyModifier = hidden[obj]"));
-        // Keep geometry, scripts, asset references, physics and normal raycasts intact.
-        for (String forbidden : new String[]{":Destroy(", ":Remove(", ":Clear(", ":ClearAllChildren(",
-                ".CanCollide", ".CanTouch", ".CanQuery", ".Material =", ".TextureID =", ".TextureId =",
-                ".Transparency =", ".Parent = nil", ".CFrame =", ".Anchored =", "settings()"}) {
-            check(!antilag.contains(forbidden));
+                "Humanoid", "AnimationController", "Camera", "LayerCollector", "Terrain",
+                "TouchTransmitter", "ProximityPrompt", "ClickDetector", "LuaSourceContainer"}) {
+            check(antilag.contains(kind));
         }
         check("00_relife_antilag.lua".equals(ScriptLoader.fileName("antilag")));
         check("relife_buang.lua".equals(ScriptLoader.fileName("buang")));
