@@ -4,6 +4,7 @@ package com.roblox.cloner;
 public final class StartupGrace {
     public static final int DEFAULT_SECONDS = 360;
     public static final int MAX_SECONDS = 900;
+    public static final long NEVER_STARTED_PROCESS_GRACE_SEC = 45L;
     public static final long POST_ONLINE_SETTLE_MS = 20_000L;
     public static final long NO_HEARTBEAT_GATE_MIN_MS = 75_000L;
     public static final long LOAD_FREEZE_MIN_ELAPSED_SEC = 60L;
@@ -21,8 +22,14 @@ public final class StartupGrace {
     }
 
     public static boolean waitForProcess(boolean inGrace, boolean seenRunning, int missedChecks, long elapsedSeconds) {
+        if (!inGrace) return false;
         // One missed sample can simply be a slow Android process query during loading.
-        return inGrace && (!seenRunning || elapsedSeconds < 15 || missedChecks < 2);
+        if (seenRunning) {
+            return elapsedSeconds < 15 || missedChecks < 2;
+        }
+        // If Android still has no Linux process (pid=0) after 45s across 2+ verified checks,
+        // the launch died on boot — release immediately instead of waiting 6 minutes on a black screen.
+        return elapsedSeconds < NEVER_STARTED_PROCESS_GRACE_SEC || missedChecks < 2;
     }
 
     public static long remainingSettleSeconds(long firstOnlineAtMs, long nowMs) {

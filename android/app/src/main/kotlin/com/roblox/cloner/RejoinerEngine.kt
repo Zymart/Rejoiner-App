@@ -1325,6 +1325,10 @@ object RejoinerEngine {
                     st.username.isNotBlank() ||
                     st.userId > 0L
                 if (!hasKnownAccount) {
+                    st.lastLaunchMs = 0L
+                    if (hosted && LiveDashboard.focusedPkg != pkg) {
+                        LiveDashboard.stopSessionIfUnfocused(pkg)
+                    }
                     st.state = "LOGGED OUT"
                     st.detail = acct?.reason?.ifBlank { "No active Roblox session" } ?: "No active Roblox session"
                     return@forEachIndexed
@@ -1338,6 +1342,11 @@ object RejoinerEngine {
                     relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Closed / Crashed")
                     launchedThisTick = true
                 } else {
+                    st.lastLaunchMs = 0L
+                    // Release empty dead VirtualDisplay while queued so GPU/SurfaceFlinger memory stays free.
+                    if (hosted && LiveDashboard.focusedPkg != pkg) {
+                        LiveDashboard.stopSessionIfUnfocused(pkg)
+                    }
                     st.state = "STOPPED"
                     val cooldownSec = remainingLaunchCooldownSec(System.currentTimeMillis(), cfg)
                     st.detail = when {

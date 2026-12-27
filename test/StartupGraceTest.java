@@ -16,7 +16,11 @@ public class StartupGraceTest {
         check(StartupGrace.elapsedSeconds(dispatched, 100_000) == 0);
         check(StartupGrace.elapsedSeconds(dispatched, dispatched + 359_999) == 359);
         check(StartupGrace.elapsedSeconds(dispatched, dispatched + 360_000) == 360);
-        check(StartupGrace.waitForProcess(true, false, 12, 340));
+        check(StartupGrace.waitForProcess(true, false, 1, 30));
+        check(StartupGrace.waitForProcess(true, false, 2, 44));
+        check(StartupGrace.waitForProcess(true, false, 1, 60));
+        check(!StartupGrace.waitForProcess(true, false, 2, 45));
+        check(!StartupGrace.waitForProcess(true, false, 12, 340));
         check(StartupGrace.waitForProcess(true, true, 1, 70));
         check(StartupGrace.waitForProcess(true, true, 2, 10));
         check(!StartupGrace.waitForProcess(true, true, 2, 70));
