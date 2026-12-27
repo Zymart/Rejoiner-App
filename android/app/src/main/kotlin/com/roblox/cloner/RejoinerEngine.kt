@@ -282,6 +282,7 @@ object RejoinerEngine {
         @Volatile var sawHeartbeatForLaunch: Boolean = false,
         @Volatile var firstOnlineAtMs: Long = 0L,
         @Volatile var slotLabel: String = "",
+        @Volatile var initialLaunchPending: Boolean = true,
         @Volatile var noGameStrikes: Int = 0,
         @Volatile var noGameForceStopNext: Boolean = false,
         @Volatile var disconnectStrikes: Int = 0,
@@ -563,6 +564,8 @@ object RejoinerEngine {
             if (freshStart) {
                 slotStates.values.forEach {
                     it.lastLaunchMs = 0L
+                    it.relaunchCount = 0
+                    it.initialLaunchPending = true
                     it.lastPid = 0
                     it.lastCpuTicks = -1L
                     it.freezeStrikes = 0
@@ -738,6 +741,8 @@ object RejoinerEngine {
                 RobloxAccountChecker.invalidateAll()
                 slotStates.values.forEach {
                     it.lastLaunchMs = 0L
+                    it.relaunchCount = 0
+                    it.initialLaunchPending = true
                     it.lastPid = 0
                     it.lastCpuTicks = -1L
                     it.freezeStrikes = 0
@@ -990,6 +995,7 @@ object RejoinerEngine {
             }
 
             if (isRunning) {
+                st.initialLaunchPending = false
                 st.missingProcessChecks = 0
                 if (pid > 0 && pid != st.lastPid) {
                     st.lastPid = pid
@@ -1339,7 +1345,12 @@ object RejoinerEngine {
                 // (heartbeat + 20s map settle) before starting the next clone so CPU/RAM never choke.
                 val blocking = findBlockingLoadingClone(pkg, nowCheck, cfg, hbScriptInstalled)
                 if (cfg.autoRelaunchCrashed && !launchedThisTick && blocking == null && canLaunchNow(nowCheck, cfg)) {
-                    relaunchClone(ctx, pkg, label, idx, total, cfg, st, "Closed / Crashed")
+                    val isFresh = st.initialLaunchPending
+                    relaunchClone(
+                        ctx, pkg, label, idx, total, cfg, st,
+                        reason = if (isFresh) "Fresh start" else "Closed / Crashed",
+                        isInitialLaunch = isFresh
+                    )
                     launchedThisTick = true
                 } else {
                     st.lastLaunchMs = 0L
@@ -1529,7 +1540,8 @@ object RejoinerEngine {
         total: Int,
         cfg: Config,
         st: SlotRuntime,
-        reason: String
+        reason: String,
+        isInitialLaunch: Boolean = false
     ) {
         // Pre-launch optimization: auto-heal any root-owned /files directory, clear stale Roblox HTTP cache/logs,
         // and sync per-clone Potato FFlags only when explicitly enabled (never touches Delta runtime or login data).
@@ -1569,12 +1581,18 @@ object RejoinerEngine {
         if (ok) st.startLoading(launchDoneAt) else st.lastLaunchMs = 0L
         lastGlobalLaunchMs = launchDoneAt
         if (ok) {
+            st.initialLaunchPending = false
             if (st.usesDelta) DeltaCloneStorage.checkAfterLaunch(ctx)
-            st.relaunchCount++
-            totalRelaunches++
             st.state = "STARTING"
-            st.detail = "Relaunched ($reason)"
-            sendWebhookAsync(cfg, "⚡ **Relaunched $label** (`$pkg`) — $reason")
+            if (isInitialLaunch) {
+                st.detail = "Launching fresh..."
+                sendWebhookAsync(cfg, "🚀 **Launched $label** (`$pkg`) — Fresh start")
+            } else {
+                st.relaunchCount++
+                totalRelaunches++
+                st.detail = "Relaunched ($reason)"
+                sendWebhookAsync(cfg, "⚡ **Relaunched $label** (`$pkg`) — $reason")
+            }
         } else {
             st.state = "STOPPED"
             st.detail = "Launch failed ($reason)"

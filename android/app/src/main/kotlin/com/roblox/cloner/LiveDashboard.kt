@@ -629,13 +629,19 @@ object LiveDashboard {
                 typingBarOpen = false
                 val targets = (sessions.keys + notices.keys + active).distinct()
                 pendingRestarts.clear()
+                launchTimes.clear()
                 closed.addAll(targets)
+                var hadRoot = false
                 for (pkg in targets) {
                     val prev = sessions.remove(pkg)
+                    if (prev?.rootMode == true) hadRoot = true
                     landscapeChoices.remove(pkg)
                     active.remove(pkg)
                     notices.remove(pkg)
                     prev?.close(false)
+                }
+                if (hadRoot || RootDisplayClient.isConnected()) {
+                    RootDisplayClient.stopAll()
                 }
                 publish()
             } finally {
