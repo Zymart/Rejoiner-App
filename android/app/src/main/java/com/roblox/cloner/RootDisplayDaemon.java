@@ -63,6 +63,8 @@ public final class RootDisplayDaemon {
     private static final int FLAG_ROTATES_WITH_CONTENT = 1 << 7;
     private static final int FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 << 8;
     private static final int FLAG_TRUSTED = 1 << 10;
+    private static final int FLAG_OWN_DISPLAY_GROUP = 1 << 11;
+    private static final int FLAG_ALWAYS_UNLOCKED = 1 << 12;
 
     private static final class Entry {
         final String pkg;
@@ -464,6 +466,10 @@ public final class RootDisplayDaemon {
             }
         }
 
+        if (launch) {
+            removeStaleRecentsForPackage(pkg, false);
+        }
+
         VirtualDisplay vd = createTrustedVirtualDisplay("ReLife-" + pkg, width, height, dpi, surface);
         if (vd == null) {
             surface.release();
@@ -542,7 +548,11 @@ public final class RootDisplayDaemon {
     private VirtualDisplay createTrustedVirtualDisplay(String name, int width, int height, int dpi, Surface surface) {
         lastVdError = "";
         // Do NOT set FLAG_PRESENTATION — presentation displays block touch & IME focus on Android 10-14!
+        // Include FLAG_OWN_DISPLAY_GROUP + FLAG_ALWAYS_UNLOCKED on Android 12+ so every VirtualDisplay
+        // stays independently awake/unlocked and never freezes when another clone display launches.
         int[] flagSets = new int[]{
+                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_ROTATES_WITH_CONTENT | FLAG_DESTROY_CONTENT_ON_REMOVAL | FLAG_TRUSTED | FLAG_OWN_DISPLAY_GROUP | FLAG_ALWAYS_UNLOCKED,
+                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_ROTATES_WITH_CONTENT | FLAG_DESTROY_CONTENT_ON_REMOVAL | FLAG_TRUSTED | FLAG_ALWAYS_UNLOCKED,
                 FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_ROTATES_WITH_CONTENT | FLAG_DESTROY_CONTENT_ON_REMOVAL | FLAG_TRUSTED,
                 FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_ROTATES_WITH_CONTENT | FLAG_SUPPORTS_TOUCH | FLAG_TRUSTED,
                 FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_ROTATES_WITH_CONTENT | FLAG_SUPPORTS_TOUCH,
@@ -662,11 +672,11 @@ public final class RootDisplayDaemon {
             String cmd;
             if (!safeUri.isEmpty()) {
                 String target = safeComp.isEmpty() ? (safePkg + "/com.roblox.client.ActivityProtocolLaunch") : safeComp;
-                cmd = "am start --display " + displayId + " -n '" + target + "' -a android.intent.action.VIEW -d '" + safeUri + "' -f 0x10000000 2>&1";
+                cmd = "am start --display " + displayId + " -n '" + target + "' -a android.intent.action.VIEW -d '" + safeUri + "' -f 0x10800000 2>&1";
             } else if (!safeComp.isEmpty()) {
-                cmd = "am start --display " + displayId + " -n '" + safeComp + "' -f 0x10000000 2>&1";
+                cmd = "am start --display " + displayId + " -n '" + safeComp + "' -f 0x10800000 2>&1";
             } else {
-                cmd = "am start --display " + displayId + " -p '" + safePkg + "' -a android.intent.action.MAIN -f 0x10000000 2>&1";
+                cmd = "am start --display " + displayId + " -p '" + safePkg + "' -a android.intent.action.MAIN -f 0x10800000 2>&1";
             }
             Process p = Runtime.getRuntime().exec(new String[]{"sh", "-c", cmd});
             java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
@@ -1111,7 +1121,7 @@ public final class RootDisplayDaemon {
         try {
             reader.setOnImageAvailableListener(capture, handler);
             e.vd.setSurface(reader.getSurface());
-            if (!handler.postDelayed(capture, 750L)) capture.run();
+            if (!handler.postDelayed(capture, 400L)) capture.run();
         } catch (Throwable t) {
             capture.run();
         }
@@ -1145,6 +1155,85 @@ public final class RootDisplayDaemon {
                 Runtime.getRuntime().exec(new String[]{"sh", "-c", "am force-stop '" + pkg.replace("'", "") + "' >/dev/null 2>&1"});
             } catch (Throwable ignored) {}
         }
+        removeStaleRecentsForPackage(pkg, killApp);
+    }
+
+    /**
+     * Removes stopped or default-display Recent Tasks entries belonging to a clone package so
+     * clones never linger in Android's Recent Apps overview and never reuse an old non-excluded task.
+     */
+    private void removeStaleRecentsForPackage(String pkg, boolean removeAllForPkg) {
+        if (pkg == null || pkg.isEmpty()) return;
+        try {
+            Object svc = null;
+            try {
+                Class<?> atmClass = Class.forName("android.app.ActivityTaskManager");
+                svc = atmClass.getMethod("getService").invoke(null);
+            } catch (Throwable ignored) {}
+            if (svc == null) {
+                svc = getActivityManager();
+            }
+            if (svc == null) return;
+
+            Method getRecent = null;
+            Method removeTask = null;
+            for (Method m : svc.getClass().getMethods()) {
+                String n = m.getName();
+                if ("getRecentTasks".equals(n) && m.getParameterTypes().length == 3) {
+                    getRecent = m;
+                } else if ("removeTask".equals(n) && m.getParameterTypes().length == 1
+                        && m.getParameterTypes()[0] == int.class) {
+                    removeTask = m;
+                }
+            }
+            if (getRecent == null || removeTask == null) return;
+
+            // ActivityManager.RECENT_WITH_EXCLUDED = 0x0001
+            Object slice = getRecent.invoke(svc, 64, 0x0001, 0);
+            if (slice == null) return;
+            java.util.List<?> list = null;
+            if (slice instanceof java.util.List) {
+                list = (java.util.List<?>) slice;
+            } else {
+                try {
+                    Object res = slice.getClass().getMethod("getList").invoke(slice);
+                    if (res instanceof java.util.List) list = (java.util.List<?>) res;
+                } catch (Throwable ignored) {}
+            }
+            if (list == null) return;
+
+            for (Object item : list) {
+                if (!(item instanceof android.app.ActivityManager.RecentTaskInfo)) continue;
+                android.app.ActivityManager.RecentTaskInfo info =
+                        (android.app.ActivityManager.RecentTaskInfo) item;
+                String taskPkg = null;
+                if (info.baseIntent != null) {
+                    if (info.baseIntent.getComponent() != null) {
+                        taskPkg = info.baseIntent.getComponent().getPackageName();
+                    }
+                    if ((taskPkg == null || taskPkg.isEmpty()) && info.baseIntent.getPackage() != null) {
+                        taskPkg = info.baseIntent.getPackage();
+                    }
+                }
+                if (!pkg.equals(taskPkg)) continue;
+
+                int taskId = info.persistentId > 0 ? info.persistentId : info.id;
+                if (taskId <= 0) continue;
+
+                if (!removeAllForPkg) {
+                    boolean stopped = info.id < 0;
+                    int taskDisplayId = -1;
+                    try {
+                        java.lang.reflect.Field f = info.getClass().getField("displayId");
+                        taskDisplayId = f.getInt(info);
+                    } catch (Throwable ignored) {}
+                    if (!stopped && taskDisplayId != Display.DEFAULT_DISPLAY) continue;
+                }
+                try {
+                    removeTask.invoke(svc, taskId);
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
     }
 
     private Object clipboardService;

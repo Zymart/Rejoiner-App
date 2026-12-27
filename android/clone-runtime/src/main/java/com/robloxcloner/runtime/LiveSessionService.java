@@ -222,8 +222,13 @@ public final class LiveSessionService extends Service implements Application.Act
                 .isActivityStartAllowedOnDisplay(this, id, launch)) {
             return false;
         }
-        // NEW_TASK reuses the game's task when Android allows it. Never clear its stack.
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        // NEW_TASK reuses the game's task when Android allows it. Exclude secondary-display
+        // launches from Android Recent Apps so clones run completely inside ReLife.
+        int flags = Intent.FLAG_ACTIVITY_NEW_TASK;
+        if (id != Display.DEFAULT_DISPLAY) {
+            flags |= Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS;
+        }
+        launch.addFlags(flags);
         startActivity(launch, ActivityOptions.makeBasic().setLaunchDisplayId(id).toBundle());
         return true;
     }

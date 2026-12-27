@@ -63,6 +63,7 @@ object LiveDashboard {
     @Volatile private var selected = false
     @Volatile private var ecoMode = false
     @Volatile private var generation = 0L
+    private val multiDisplayConfigured = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile var focusedPkg: String? = null
         private set
     @Volatile private var typingBarOpen = false
@@ -294,6 +295,27 @@ object LiveDashboard {
         if (selected) main.post { if (selected && !LicenseManager.isLicensedInSession()) disable(false) }
     }
 
+    fun ensureMultiDisplayEnvironmentAsync() {
+        if (!RobloxInspector.isRootAvailable()) return
+        if (!multiDisplayConfigured.compareAndSet(false, true)) return
+        worker.execute {
+            runCatching { DeviceOptimizer.enableMultiDisplaySupport() }
+        }
+    }
+
+    private fun ensureMultiDisplayEnvironmentSync() {
+        if (!RobloxInspector.isRootAvailable()) return
+        if (!multiDisplayConfigured.compareAndSet(false, true)) return
+        runCatching { DeviceOptimizer.enableMultiDisplaySupport() }
+    }
+
+    private fun cloneUnthrottlePrefix(safePkg: String): String =
+        "appops set '$safePkg' RUN_IN_BACKGROUND allow >/dev/null 2>&1; " +
+            "appops set '$safePkg' RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1; " +
+            "dumpsys deviceidle whitelist +'$safePkg' >/dev/null 2>&1; " +
+            "am set-inactive '$safePkg' false >/dev/null 2>&1; " +
+            "am set-standby-bucket '$safePkg' active >/dev/null 2>&1; "
+
     private fun enable() {
         if (selected || !LicenseManager.isLicensedInSession()) return
         if (Build.VERSION.SDK_INT < 28 ||
@@ -306,6 +328,7 @@ object LiveDashboard {
         val version = ++generation
         message = ""
         selected = true
+        ensureMultiDisplayEnvironmentAsync()
         app.getSharedPreferences(PREF_LIVE, Context.MODE_PRIVATE).edit().putBoolean(KEY_LIVE_ENABLED, true).apply()
         RejoinerEngine.liveModeChanged(app, true)
         scan(version)
@@ -920,12 +943,15 @@ object LiveDashboard {
                                         main.post { failed("Android blocked private display launch (grant root su).") }
                                         return@execute
                                     }
+                                    ensureMultiDisplayEnvironmentSync()
+                                    val safePkg = pkg.replace("'", "")
+                                    val unthrottle = cloneUnthrottlePrefix(safePkg)
                                     val cmd = if (deepUri.isNotBlank()) {
-                                        "am start --display $dId -n '$comp' -a android.intent.action.VIEW -d '$deepUri' -f 0x10000000 2>&1"
+                                        "am start --display $dId -n '$comp' -a android.intent.action.VIEW -d '$deepUri' -f 0x10800000 2>&1"
                                     } else {
-                                        "am start --display $dId -n '$comp' -f 0x10000000 2>&1"
+                                        "am start --display $dId -n '$comp' -f 0x10800000 2>&1"
                                     }
-                                    val out = RobloxInspector.execRoot(wmPrefix + cmd, timeoutSec = 15L)
+                                    val out = RobloxInspector.execRoot(unthrottle + wmPrefix + cmd, timeoutSec = 15L)
                                     if (out.contains("Error", true) || out.contains("Exception", true)) {
                                         main.post { failed("Display #$dId launch failed: ${out.take(80)}") }
                                     }
@@ -961,21 +987,23 @@ object LiveDashboard {
                 val setup = windowSetup(displayId)
                 worker.execute {
                     if (RootDisplayClient.displayIds[pkg] != displayId) return@execute
+                    ensureMultiDisplayEnvironmentSync()
                     val comp = resolveEntryComponent(pkg, link).replace("'", "")
                     val safePkg = pkg.replace("'", "")
                     val safeUri = link.replace("'", "")
                     val cmd = when {
                         safeUri.isNotBlank() -> {
                             val target = comp.ifBlank { "$safePkg/com.roblox.client.ActivityProtocolLaunch" }
-                            "am start --display $displayId -n '$target' -a android.intent.action.VIEW -d '$safeUri' -f 0x10000000 2>&1"
+                            "am start --display $displayId -n '$target' -a android.intent.action.VIEW -d '$safeUri' -f 0x10800000 2>&1"
                         }
                         comp.isNotBlank() -> {
-                            "am start --display $displayId -n '$comp' -f 0x10000000 2>&1"
+                            "am start --display $displayId -n '$comp' -f 0x10800000 2>&1"
                         }
                         else -> {
-                            "am start --display $displayId -p '$safePkg' -a android.intent.action.MAIN -f 0x10000000 2>&1"
+                            "am start --display $displayId -p '$safePkg' -a android.intent.action.MAIN -f 0x10800000 2>&1"
                         }
                     }
+                    val unthrottlePrefix = cloneUnthrottlePrefix(safePkg)
                     val mutePrefix = if (muted.contains(pkg)) {
                         "appops set '$safePkg' PLAY_AUDIO ignore >/dev/null 2>&1; "
                     } else ""
@@ -985,7 +1013,7 @@ object LiveDashboard {
                     main.post {
                         if (sessions[pkg] === this && !released) launchTimes[pkg] = dispatched
                     }
-                    var out = RobloxInspector.execRoot(mutePrefix + setup + cmd, timeoutSec = 15L)
+                    var out = RobloxInspector.execRoot(unthrottlePrefix + mutePrefix + setup + cmd, timeoutSec = 15L)
                     // After a ReLife reinstall/update, the old VirtualDisplay was destroyed so Android may print
                     // "Warning: Activity not started..." leaving the new VirtualDisplay solid black.
                     // Relaunch cleanly with `-S` onto the new displayId so it always renders!

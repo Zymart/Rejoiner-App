@@ -1,17 +1,16 @@
-## 🚀 ReLife Update — v1.0.172
+## 🚀 ReLife Update — v1.0.173
 
-### 🧠 Pilot-App Visual Disconnect & Home Recovery + Anti-LMKD Protection
-- **Visual Disconnected Modal Detector (`Error 277` / `267` / `279` / Kicked)**:
-  - Ported the proven visual detector from our old Pilot App directly onto Live Dashboard snapshots: catches Roblox's centered gray **Disconnected** popup with bright-white **`Reconnect` / `Leave`** button in **2 checks (~40s)** even when Lua heartbeat never loaded!
-- **Visual Roblox Home Screen Detector (`For you / Chat`)**:
-  - Catches clones stuck on Roblox's white Home screen (both portrait and pillarboxed views) in **2 checks (~40s)** — even when `userId` isn't cached yet — and cleanly rejoins them into your target game.
-- **Anti-LMKD Process Protection (`oom_score_adj = -800`)**:
-  - Protects running Roblox clones inside the batched `/proc` check so Android's low-memory killer stops randomly killing clones during map loads.
+### ⚡ Fixed 1-Account-Running / Other-Clones-Frozen Bug (True Multi-Resume)
+- **Android Multi-Display & Multi-Resume Activation**:
+  - Automatically enables Android's multi-resume & multi-window system flags (`force_resizable_activities`, `enable_freeform_support`, `enable_non_resizable_multi_window`, `persist.sys.multi_resume`) and disables the Android `cached_apps_freezer` so Android stops calling `onPause()` on clones 2–9 when another display launches or gains focus.
+- **Per-Clone Anti-Throttle & Independent Display Groups**:
+  - Whitelists every clone from Android background restrictions, Doze, and App Standby (`RUN_IN_BACKGROUND`, `RUN_ANY_IN_BACKGROUND`, `deviceidle whitelist`, `active` standby bucket) right on launch.
+  - Upgraded VirtualDisplays on Android 12+ with `FLAG_OWN_DISPLAY_GROUP` + `FLAG_ALWAYS_UNLOCKED` (with clean fallback on Android 9–11) so every clone display stays independently awake and rendering simultaneously.
+- **Eliminated 20s Snapshot Surface-Swap Freezes**:
+  - Strictly throttled diagnostic visual snapshots (`>= 60s` cooldown and `90s–120s` startup wait + shorter `400ms` capture timeout) so `ImageReader` surface swaps never interrupt or stall other loading/running tiles on cloud phone GPU drivers.
 
-### 📱 Fixed Oversized / Overlapping Live UI Icons (`LITE` & `FAST` Scaling)
-- Upgraded **`LITE`** from `512×288 @ 96dpi` → **`768×432 @ 144dpi`** and **`FAST`** from `640×360 @ 120dpi` → **`896×504 @ 160dpi`** so Roblox's topbar, Delta's floating icon, and hub icons (Buang/Nousigi) render at clean, normal mobile proportions instead of overlapping giant icons in the middle of the screen.
-
-### ⚡ Lite Cloning Enabled by Default (Roblox & Delta)
-- **Lite Clone APKs** is now ON by default for **both Roblox Delta and Normal Roblox**, removing unused CPU architectures (`lib/<other-abi>/`) and slimming heavy non-UI world textures (skyboxes, terrain, water normals, particles, PBR materials) & bundled WAV sounds.
-- **100% Delta & Icon Protection**: Strictly preserves all Delta runtime libraries, Delta assets/icons, launcher icons (`res/`), UI sprites, cursors, fonts, shaders, scripts, and avatar rigs.
-- **Includes all `v1.0.171` fixes**: UGPhone shared `/storage/emulated/0/Delta` routing (including keyed Nousigi/Buang) + SeaPhone/Redfinger/VSPhone `Android/data` routing, true kill-all fresh start, and Priority #1 real anti-lag purge.
+### 🔒 Clones Run Completely Inside ReLife (Hidden from Recent Apps Tabs)
+- **Zero Recents Clutter — Works Immediately on Existing Clones**:
+  - All VirtualDisplay clone launches now pass `FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS` (`-f 0x10800000`) and clear stale/stopped Recents task cards before starting fresh so Roblox clones stay 100% inside ReLife instead of crowding Android's Recent Apps switcher.
+- **Permanent Manifest & Runtime Exclusion for Cloned APKs**:
+  - Cloned & updated APKs now include `android:excludeFromRecents="true"`, `android:resizeableActivity="true"`, `android.allow_multiple_resumed_activities="true"`, and runtime `AppTask.setExcludeFromRecents(true)` so even secondary Roblox activities stay hidden from Recents and keep running concurrently.

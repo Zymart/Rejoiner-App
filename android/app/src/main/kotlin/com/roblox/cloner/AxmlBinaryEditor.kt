@@ -133,6 +133,17 @@ object AxmlBinaryEditor {
             if (idx >= 0) tag.attrs[idx] = attr else tag.attrs.add(attr)
         }
 
+        fun setOrReplaceBoolAttr(tag: XmlEvent.StartTag, name: String, resId: Int, value: Boolean, ns: String? = ANDROID_NS) {
+            val idx = tag.attrs.indexOfFirst { it.name == name && (ns == null || it.ns == ns) }
+            val attr = AxmlAttr(ns, name, resId, null, TYPE_INT_BOOLEAN, if (value) -1 else 0, null)
+            if (idx >= 0) tag.attrs[idx] = attr else tag.attrs.add(attr)
+        }
+
+        val hasMultiResumeMeta = doc.events.any { event ->
+            event is XmlEvent.StartTag && event.name == "meta-data" &&
+                event.attrs.any { it.name == "name" && it.ns == ANDROID_NS && it.strData == "android.allow_multiple_resumed_activities" }
+        }
+
         for (ev in doc.events) {
             when (ev) {
                 is XmlEvent.StartTag -> {
@@ -162,10 +173,17 @@ object AxmlBinaryEditor {
                             // Floating windows removed — do not inject SYSTEM_ALERT_WINDOW.
                             manifestInjectedPerm = true
                             setOrReplaceStrAttr(ev, "label", 0x01010001, cfg.newLabel)
-                            // Ensure extractNativeLibs isn't breaking page-aligned installs
+                            // Allow concurrent multi-display execution without Android calling onPause() on other clones.
+                            setOrReplaceBoolAttr(ev, "resizeableActivity", 0x010104f6, true)
                             patchedEvents.add(ev)
                         }
-                        "activity" -> patchedEvents.add(ev) // Preserve the game’s orientation policy.
+                        "activity" -> {
+                            // Preserve the game's orientation policy while enabling multi-display resume
+                            // and keeping clone tasks completely out of Android's Recent Apps overview.
+                            setOrReplaceBoolAttr(ev, "resizeableActivity", 0x010104f6, true)
+                            setOrReplaceBoolAttr(ev, "excludeFromRecents", 0x01010017, true)
+                            patchedEvents.add(ev)
+                        }
                         "category" -> {
                             val nameAttr = ev.attrs.firstOrNull { it.name == "name" && it.ns == ANDROID_NS }
                             val rawName = nameAttr?.strData ?: nameAttr?.rawValue ?: ""
@@ -237,6 +255,9 @@ object AxmlBinaryEditor {
                         patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.tile_index", TYPE_INT_DEC, intVal = cfg.tileIndex))
                         patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.tile_total", TYPE_INT_DEC, intVal = cfg.tileTotal))
                         patchedEvents.addAll(makeMetaTag(ev.line, "com.robloxcloner.android_id", TYPE_STRING, strVal = cfg.spoofedAndroidId))
+                        if (!hasMultiResumeMeta) {
+                            patchedEvents.addAll(makeMetaTag(ev.line, "android.allow_multiple_resumed_activities", TYPE_INT_BOOLEAN, intVal = -1))
+                        }
                         insideApplication = false
                     }
                     patchedEvents.add(ev)
@@ -281,19 +302,45 @@ object AxmlBinaryEditor {
         require(named("provider", "com.robloxcloner.runtime.CloneBootstrapProvider") == 1 &&
                 named("meta-data", "com.robloxcloner.slot_number") == 1 &&
                 ((!hasService && !hasMeta) || (hasService && hasMeta))) { "Use Cloner to refresh this clone." }
-        // Force com.robloxcloner.floating = false on every upgraded clone so no legacy floating mode survives.
+        // Force com.robloxcloner.floating = false + multi-resume + excludeFromRecents on upgraded clones.
+        fun setBool(tag: XmlEvent.StartTag, name: String, resId: Int, value: Boolean) {
+            val idx = tag.attrs.indexOfFirst { it.name == name && it.ns == ANDROID_NS }
+            val attr = AxmlAttr(ANDROID_NS, name, resId, null, TYPE_INT_BOOLEAN, if (value) -1 else 0, null)
+            if (idx >= 0) tag.attrs[idx] = attr else tag.attrs.add(attr)
+        }
+        val hasMultiResume = named("meta-data", "android.allow_multiple_resumed_activities") > 0
         for (ev in doc.events) {
-            if (ev is XmlEvent.StartTag && ev.name == "meta-data") {
-                val key = ev.attrs.firstOrNull { it.name == "name" && it.ns == ANDROID_NS }?.strData
-                val valAttr = ev.attrs.firstOrNull { it.name == "value" && it.ns == ANDROID_NS }
-                if (valAttr != null && key == "com.robloxcloner.floating") {
-                    valAttr.valueType = TYPE_INT_BOOLEAN
-                    valAttr.intData = 0
+            if (ev is XmlEvent.StartTag) {
+                when (ev.name) {
+                    "application" -> setBool(ev, "resizeableActivity", 0x010104f6, true)
+                    "activity" -> {
+                        setBool(ev, "resizeableActivity", 0x010104f6, true)
+                        setBool(ev, "excludeFromRecents", 0x01010017, true)
+                    }
+                    "meta-data" -> {
+                        val key = ev.attrs.firstOrNull { it.name == "name" && it.ns == ANDROID_NS }?.strData
+                        val valAttr = ev.attrs.firstOrNull { it.name == "value" && it.ns == ANDROID_NS }
+                        if (valAttr != null && key == "com.robloxcloner.floating") {
+                            valAttr.valueType = TYPE_INT_BOOLEAN
+                            valAttr.intData = 0
+                        }
+                    }
                 }
             }
         }
-        if (hasService && hasMeta) {
+        val eventsWithMultiResume = if (hasMultiResume) doc.events else {
+            val out = mutableListOf<XmlEvent>()
             for (ev in doc.events) {
+                if (ev is XmlEvent.EndTag && ev.name == "application") {
+                    out.addAll(makeMetaTag(ev.line, "android.allow_multiple_resumed_activities", TYPE_INT_BOOLEAN, intVal = -1))
+                }
+                out.add(ev)
+            }
+            out
+        }
+        val updatedDoc = doc.copy(events = eventsWithMultiResume)
+        if (hasService && hasMeta) {
+            for (ev in updatedDoc.events) {
                 if (ev is XmlEvent.StartTag && ev.name == "meta-data" &&
                     ev.attrs.any { it.name == "name" && it.ns == ANDROID_NS && it.strData == "com.robloxcloner.live_version" }
                 ) {
@@ -304,9 +351,9 @@ object AxmlBinaryEditor {
                     }
                 }
             }
-            return serialize(doc)
+            return serialize(updatedDoc)
         }
-        return withLiveSession(doc)
+        return withLiveSession(updatedDoc)
     }
 
     private fun withLiveSession(doc: ParsedDoc): ByteArray {

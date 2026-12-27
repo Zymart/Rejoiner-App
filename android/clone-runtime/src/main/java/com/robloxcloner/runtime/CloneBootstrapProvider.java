@@ -67,6 +67,35 @@ public final class CloneBootstrapProvider extends ContentProvider {
                 PackageHook.install(ctx, origPkg, clonePkg);
             }
 
+            // Keep clone tasks strictly inside ReLife and out of Android's Recent Apps overview.
+            Context appCtx = ctx.getApplicationContext();
+            if (appCtx instanceof Application) {
+                ((Application) appCtx).registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+                    private void excludeFromRecents(android.app.Activity activity) {
+                        try {
+                            android.app.ActivityManager am =
+                                    (android.app.ActivityManager) activity.getSystemService(Context.ACTIVITY_SERVICE);
+                            if (am != null) {
+                                java.util.List<android.app.ActivityManager.AppTask> tasks = am.getAppTasks();
+                                if (tasks != null) {
+                                    for (android.app.ActivityManager.AppTask t : tasks) {
+                                        t.setExcludeFromRecents(true);
+                                    }
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+
+                    @Override public void onActivityCreated(android.app.Activity a, Bundle b) { excludeFromRecents(a); }
+                    @Override public void onActivityStarted(android.app.Activity a) {}
+                    @Override public void onActivityResumed(android.app.Activity a) { excludeFromRecents(a); }
+                    @Override public void onActivityPaused(android.app.Activity a) {}
+                    @Override public void onActivityStopped(android.app.Activity a) {}
+                    @Override public void onActivitySaveInstanceState(android.app.Activity a, Bundle b) {}
+                    @Override public void onActivityDestroyed(android.app.Activity a) {}
+                });
+            }
+
             // Floating windows are permanently removed — never attach FloatingWindowController.
             Log.i(TAG, "Clone runtime active: " + clonePkg + " (" + cloneLabel + ", slot=" + slotNumber + ", mode=normal)");
         } catch (Throwable t) {

@@ -292,6 +292,7 @@ object RejoinerEngine {
         @Volatile var homeScreenStrikes: Int = 0,
         @Volatile var lastRelaunchAtMs: Long = 0L,
         @Volatile var lastLogCleanMs: Long = 0L,
+        @Volatile var lastVisualCheckMs: Long = 0L,
         @Volatile var lastUsedLowPopJobId: String = ""
     ) {
         fun startLoading(atMs: Long) {
@@ -306,6 +307,7 @@ object RejoinerEngine {
             dcModalStrikes = 0
             homeScreenStrikes = 0
             noGameStrikes = 0
+            lastVisualCheckMs = 0L
             sawHeartbeatForLaunch = false
             firstOnlineAtMs = 0L
             pingMs = 0
@@ -314,6 +316,7 @@ object RejoinerEngine {
 
     private const val LOW_POP_CACHE_TTL_MS = 15_000L
     private const val LOG_CLEAN_INTERVAL_MS = 15L * 60_000L
+    private const val VISUAL_CHECK_INTERVAL_MS = 60_000L
 
     private val running = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
@@ -578,6 +581,9 @@ object RejoinerEngine {
                     it.hiddenWindowStrikes = 0
                     it.noGameStrikes = 0
                     it.blackScreenStrikes = 0
+                    it.dcModalStrikes = 0
+                    it.homeScreenStrikes = 0
+                    it.lastVisualCheckMs = 0L
                     it.noGameForceStopNext = false
                     it.pendingCrashSummary = ""
                     it.pingMs = 0
@@ -600,6 +606,7 @@ object RejoinerEngine {
         }
         // Live Dashboard manages all clones on virtual displays — no floating display changes needed.
         pendingDisplaySetup.set(false)
+        LiveDashboard.ensureMultiDisplayEnvironmentAsync()
         if (RobloxInspector.isRootAvailable()) {
             Thread {
                 runCatching {
@@ -755,6 +762,9 @@ object RejoinerEngine {
                     it.hiddenWindowStrikes = 0
                     it.noGameStrikes = 0
                     it.blackScreenStrikes = 0
+                    it.dcModalStrikes = 0
+                    it.homeScreenStrikes = 0
+                    it.lastVisualCheckMs = 0L
                     it.noGameForceStopNext = false
                     it.pendingCrashSummary = ""
                     it.pingMs = 0
@@ -1136,7 +1146,9 @@ object RejoinerEngine {
 
                     // Single-snapshot visual guard for stale-heartbeat clones: catches BOTH
                     // Roblox's gray "Disconnected / Error 277" modal AND solid black/white displays.
-                    if (ageSec >= 35L && usesDelta && hosted && root) {
+                    // Throttled strictly (>= 60s between captures) so ImageReader swaps never stall live tiles.
+                    if (ageSec >= 60L && usesDelta && hosted && root && (now - st.lastVisualCheckMs) >= VISUAL_CHECK_INTERVAL_MS) {
+                        st.lastVisualCheckMs = now
                         val visual = inspectVirtualDisplayVisualState(ctx, pkg)
                         if (visual == "DISCONNECTED_MODAL" && elapsedSinceLaunchSec >= 25L) {
                             st.dcModalStrikes++
@@ -1220,8 +1232,11 @@ object RejoinerEngine {
                     // (3) Solid black/white hung displays (3 strikes) — even when Lua never loaded!
                     val cloneTarget = targetForClone(cfg, pkg)
                     val hasConfiguredTarget = cloneTarget.placeId.isNotBlank() || cloneTarget.privateServerUrl.isNotBlank()
-                    val pastVisualWindow = st.lastLaunchMs == 0L || elapsedSinceLaunchSec >= 30L
-                    if (hosted && root && pastVisualWindow && !st.sawHeartbeatForLaunch) {
+                    val minVisualElapsedSec = if (inGrace && cpuAlive) 120L else 90L
+                    val pastVisualWindow = st.lastLaunchMs == 0L || elapsedSinceLaunchSec >= minVisualElapsedSec
+                    val visualCooldownReady = (now - st.lastVisualCheckMs) >= VISUAL_CHECK_INTERVAL_MS
+                    if (hosted && root && pastVisualWindow && visualCooldownReady && !st.sawHeartbeatForLaunch) {
+                        st.lastVisualCheckMs = now
                         val visual = inspectVirtualDisplayVisualState(ctx, pkg)
                         if (visual == "DISCONNECTED_MODAL") {
                             st.dcModalStrikes++

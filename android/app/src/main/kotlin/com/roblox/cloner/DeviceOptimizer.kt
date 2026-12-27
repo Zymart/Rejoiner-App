@@ -41,6 +41,25 @@ object DeviceOptimizer {
         return true
     }
 
+    /**
+     * Enables Android multi-resume / multi-display concurrent execution and disables
+     * the cached-apps cgroup freezer so all VirtualDisplay clones stay RESUMED simultaneously
+     * instead of Android pausing clones 2-9 whenever another display gains focus.
+     */
+    fun enableMultiDisplaySupport(): Boolean {
+        if (!RobloxInspector.isRootAvailable()) return false
+        RobloxInspector.execRoot(
+            "settings put global force_resizable_activities 1 >/dev/null 2>&1; " +
+                "settings put global enable_freeform_support 1 >/dev/null 2>&1; " +
+                "settings put global enable_non_resizable_multi_window 1 >/dev/null 2>&1; " +
+                "settings put global development_enable_freeform_windows_support 1 >/dev/null 2>&1; " +
+                "settings put global cached_apps_freezer disabled >/dev/null 2>&1; " +
+                "setprop persist.sys.multi_resume 1 >/dev/null 2>&1 || true",
+            timeoutSec = 8L
+        )
+        return true
+    }
+
     private fun readAvailableRamMb(): Int {
         val out = RobloxInspector.execRoot(
             "awk '/MemAvailable:/ {printf \"%d\", \$2/1024}' /proc/meminfo 2>/dev/null",
@@ -65,7 +84,12 @@ object DeviceOptimizer {
         sb.append(
             "settings put global window_animation_scale 0 >/dev/null 2>&1; " +
                 "settings put global transition_animation_scale 0 >/dev/null 2>&1; " +
-                "settings put global animator_duration_scale 0 >/dev/null 2>&1; "
+                "settings put global animator_duration_scale 0 >/dev/null 2>&1; " +
+                "settings put global force_resizable_activities 1 >/dev/null 2>&1; " +
+                "settings put global enable_freeform_support 1 >/dev/null 2>&1; " +
+                "settings put global enable_non_resizable_multi_window 1 >/dev/null 2>&1; " +
+                "settings put global development_enable_freeform_windows_support 1 >/dev/null 2>&1; " +
+                "settings put global cached_apps_freezer disabled >/dev/null 2>&1; "
         )
         sb.append("disabled=0; already=0; ")
         for (pkg in BLOAT_PACKAGES) {
