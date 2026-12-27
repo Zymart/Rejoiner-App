@@ -13,24 +13,42 @@ object RobloxLogWatcher {
         val label: String
     )
 
+    data class LogScanResult(
+        val disconnect: DisconnectSignal? = null,
+        val teleporting: Boolean = false
+    )
+
     private val SAFE_PKG = Regex("^[a-zA-Z0-9._]+$")
+
+    private val TELEPORT_PATTERNS = listOf(
+        "teleportimpl",
+        "teleportservice",
+        "doteleport",
+        "teleporting",
+        "requestgame",
+        "loading place",
+        "gamejoin"
+    )
 
     private val CONNECT_PATTERNS = listOf(
         "joining game '",
         "connection accepted from",
         "raknetconnection::connect",
         "datamodel::startcorescripts",
-        "starting game"
-    )
+        "starting game",
+        "client::connect"
+    ) + TELEPORT_PATTERNS
 
     /**
      * Scans the newest Roblox `.log` file for each running clone in ONE single root call.
-     * Only considers log files modified at or after `(launchSec - 5)` so old logs never false-trigger.
+     * Detects BOTH explicit disconnects AND active place-to-place teleports (e.g. autoplay
+     * moving from a game lobby into a match/raid) so Rejoiner grants loading grace instead of
+     * falsely rejoining during laggy place transitions.
      */
-    fun scanBatchDisconnects(
+    fun scanBatchSignals(
         pkgs: List<String>,
         launchSecByPkg: Map<String, Long>
-    ): Map<String, DisconnectSignal> {
+    ): Map<String, LogScanResult> {
         if (!RobloxInspector.isRootAvailable() || pkgs.isEmpty()) return emptyMap()
         val safePkgs = pkgs.filter { SAFE_PKG.matches(it) }.distinct()
         if (safePkgs.isEmpty()) return emptyMap()
@@ -50,20 +68,20 @@ object RobloxLogWatcher {
                     "done; " +
                     "if [ -n \"\$best\" ] && [ \"\$best_mt\" -ge $minSec ]; then " +
                     "echo '===RL_LOG:$pkg==='; " +
-                    "tail -n 90 \"\$best\" 2>/dev/null | grep -iE 'Same account launched|DisconnectDuplicatePlayer|DisconnectIdle|DisconnectKicked|DisconnectEvicted|DisconnectConnectionLost|DisconnectReceivePacketError|Error Code:|errorCode=|DisconnectCode|experience has ended|game has ended|Server shut down|Joining game|Connection accepted from|startCoreScripts' | tail -n 25; " +
+                    "tail -n 120 \"\$best\" 2>/dev/null | grep -iE 'Same account launched|DisconnectDuplicatePlayer|DisconnectIdle|DisconnectKicked|DisconnectEvicted|DisconnectConnectionLost|DisconnectReceivePacketError|Error Code:|errorCode=|DisconnectCode|experience has ended|game has ended|Server shut down|Joining game|Connection accepted from|startCoreScripts|TeleportImpl|TeleportService|doTeleport|Teleporting|RequestGame|GameJoin|Loading place|Client::connect' | tail -n 30; " +
                     "fi; "
             )
         }
         val out = RobloxInspector.execRoot(sb.toString(), timeoutSec = 8L)
         if (out.isBlank()) return emptyMap()
 
-        val results = mutableMapOf<String, DisconnectSignal>()
+        val results = mutableMapOf<String, LogScanResult>()
         var currentPkg: String? = null
         val currentLines = mutableListOf<String>()
 
         fun flushCurrent() {
             val p = currentPkg ?: return
-            parseTailLines(currentLines)?.let { results[p] = it }
+            parseTailSignal(currentLines)?.let { results[p] = it }
             currentLines.clear()
         }
 
@@ -79,14 +97,27 @@ object RobloxLogWatcher {
         return results
     }
 
-    internal fun parseTailLines(lines: List<String>): DisconnectSignal? {
+    fun scanBatchDisconnects(
+        pkgs: List<String>,
+        launchSecByPkg: Map<String, Long>
+    ): Map<String, DisconnectSignal> = scanBatchSignals(pkgs, launchSecByPkg)
+        .mapNotNull { (k, v) -> v.disconnect?.let { k to it } }
+        .toMap()
+
+    internal fun parseTailSignal(lines: List<String>): LogScanResult? {
         if (lines.isEmpty()) return null
         var lastConnectIdx = -1
+        var lastTeleportIdx = -1
         var lastDiscIdx = -1
         var lastSignal: DisconnectSignal? = null
 
         lines.forEachIndexed { idx, raw ->
             val lower = raw.lowercase()
+            if (TELEPORT_PATTERNS.any { lower.contains(it) }) {
+                lastTeleportIdx = idx
+                lastConnectIdx = idx
+                return@forEachIndexed
+            }
             if (CONNECT_PATTERNS.any { lower.contains(it) }) {
                 lastConnectIdx = idx
                 return@forEachIndexed
@@ -98,8 +129,15 @@ object RobloxLogWatcher {
             }
         }
 
-        return if (lastDiscIdx > lastConnectIdx) lastSignal else null
+        // If a teleport/place-join happened after (or right alongside) lobby teardown, never flag disconnect!
+        if (lastTeleportIdx >= 0 && lastTeleportIdx >= lastDiscIdx) {
+            return LogScanResult(disconnect = null, teleporting = true)
+        }
+        val activeDisc = if (lastDiscIdx > lastConnectIdx) lastSignal else null
+        return if (activeDisc != null) LogScanResult(disconnect = activeDisc, teleporting = false) else null
     }
+
+    internal fun parseTailLines(lines: List<String>): DisconnectSignal? = parseTailSignal(lines)?.disconnect
 
     private fun matchDisconnectLine(lower: String): DisconnectSignal? {
         if (lower.contains("same account launched") ||

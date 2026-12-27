@@ -17,9 +17,9 @@ object DeltaHeartbeatManager {
     private val SAFE_PKG = Regex("^[a-zA-Z0-9._]+$")
     const val SCRIPT_NAME = "relife_heartbeat.lua"
 
-    private const val HEARTBEAT_LUA = """-- ReLife Lightweight In-Game Heartbeat & Disconnect Monitor v2
-if getgenv and getgenv()._ReLifeHeartbeatV2 then return end
-if getgenv then getgenv()._ReLifeHeartbeatV2 = true end
+    private const val HEARTBEAT_LUA = """-- ReLife Lightweight In-Game Heartbeat, Teleport & Disconnect Monitor v3
+if getgenv and getgenv()._ReLifeHeartbeatV3 then return end
+if getgenv then getgenv()._ReLifeHeartbeatV3 = true end
 
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
@@ -27,9 +27,11 @@ local GuiService = game:GetService("GuiService")
 local CoreGui = game:GetService("CoreGui")
 local Stats = game:GetService("Stats")
 
-repeat task.wait(1) until game:IsLoaded() and Players.LocalPlayer
+repeat task.wait(0.5) until Players.LocalPlayer
 local lp = Players.LocalPlayer
 local fileName = "relife_hb_" .. tostring(lp.UserId) .. ".json"
+local isTeleporting = false
+local teleportTs = 0
 
 local function getPingMs()
     local ok, val = pcall(function()
@@ -100,12 +102,14 @@ local function checkDisconnected()
             errCode = inferCodeFromMessage(errMsg)
             if errCode == 0 then errCode = 277 end
         end
-        return true, errCode, errMsg
-    end
-    if errCode == 0 and #errMsg > 0 then
+    elseif errCode == 0 and #errMsg > 0 then
         errCode = inferCodeFromMessage(errMsg)
     end
-    return (errCode > 0), errCode, errMsg
+    -- During an active autoplay place teleport, ignore transient disconnect messages unless Error 273/267/278.
+    if isTeleporting and errCode ~= 273 and errCode ~= 267 and errCode ~= 278 then
+        return false, 0, ""
+    end
+    return (promptShown or errCode > 0), errCode, errMsg
 end
 
 local function writeHeartbeat()
@@ -120,11 +124,32 @@ local function writeHeartbeat()
             disconnected = disc,
             errorCode = code,
             errorMessage = msg,
+            teleporting = isTeleporting,
+            teleportTs = teleportTs,
             ts = os.time()
         })
         writefile(fileName, payload)
     end)
 end
+
+-- Write immediately as soon as LocalPlayer exists so fast autoplay teleports out of lobby still register!
+writeHeartbeat()
+
+-- Track TeleportService / portal teleports so ReLife grants full loading grace for laggy stage transitions!
+pcall(function()
+    lp.OnTeleport:Connect(function(state)
+        if state == Enum.TeleportState.Started
+            or state == Enum.TeleportState.InProgress
+            or state == Enum.TeleportState.RequestedFromServer then
+            isTeleporting = true
+            teleportTs = os.time()
+            writeHeartbeat()
+        elseif state == Enum.TeleportState.Failed then
+            isTeleporting = false
+            writeHeartbeat()
+        end
+    end)
+end)
 
 -- React immediately to Error 273 ("Same account launched"), kicks, and disconnect prompts!
 pcall(function()
@@ -143,10 +168,10 @@ pcall(function()
 end)
 
 task.spawn(function()
-    -- Gentle 12s interval keeps disk I/O & GC overhead near zero on multi-clone cloud phones
+    -- Gentle 10s interval keeps disk I/O & GC overhead near zero while catching teleports quickly
     while true do
         writeHeartbeat()
-        task.wait(12)
+        task.wait(10)
     end
 end)
 """
@@ -159,7 +184,9 @@ end)
         val disconnected: Boolean,
         val errorCode: Int,
         val errorMessage: String,
-        val tsSec: Long
+        val tsSec: Long,
+        val teleporting: Boolean = false,
+        val teleportTsSec: Long = 0L
     )
 
     @Volatile
@@ -371,7 +398,9 @@ end)
                 disconnected = obj.optBoolean("disconnected", false),
                 errorCode = obj.optInt("errorCode", 0),
                 errorMessage = obj.optString("errorMessage", ""),
-                tsSec = obj.optLong("ts", 0L)
+                tsSec = obj.optLong("ts", 0L),
+                teleporting = obj.optBoolean("teleporting", false),
+                teleportTsSec = obj.optLong("teleportTs", 0L)
             )
         }.getOrNull()
     }

@@ -1,16 +1,17 @@
-## 🚀 ReLife Update — v1.0.173
+## 🚀 ReLife Update — v1.0.174
 
-### ⚡ Fixed 1-Account-Running / Other-Clones-Frozen Bug (True Multi-Resume)
-- **Android Multi-Display & Multi-Resume Activation**:
-  - Automatically enables Android's multi-resume & multi-window system flags (`force_resizable_activities`, `enable_freeform_support`, `enable_non_resizable_multi_window`, `persist.sys.multi_resume`) and disables the Android `cached_apps_freezer` so Android stops calling `onPause()` on clones 2–9 when another display launches or gains focus.
-- **Per-Clone Anti-Throttle & Independent Display Groups**:
-  - Whitelists every clone from Android background restrictions, Doze, and App Standby (`RUN_IN_BACKGROUND`, `RUN_ANY_IN_BACKGROUND`, `deviceidle whitelist`, `active` standby bucket) right on launch.
-  - Upgraded VirtualDisplays on Android 12+ with `FLAG_OWN_DISPLAY_GROUP` + `FLAG_ALWAYS_UNLOCKED` (with clean fallback on Android 9–11) so every clone display stays independently awake and rendering simultaneously.
-- **Eliminated 20s Snapshot Surface-Swap Freezes**:
-  - Strictly throttled diagnostic visual snapshots (`>= 60s` cooldown and `90s–120s` startup wait + shorter `400ms` capture timeout) so `ImageReader` surface swaps never interrupt or stall other loading/running tiles on cloud phone GPU drivers.
+### 🌀 Autoplay Place-Teleport Grace (No More False Rejoins During Lag!)
+- **Native + Lua Teleport Detection (`relife_heartbeat.lua` v3 + `RobloxLogWatcher`)**:
+  - Hooks `LocalPlayer.OnTeleport` AND scans Roblox's native `.log` for `TeleportService` / `TeleportImpl` / `RequestGame` / `GameJoin` transitions so the instant your autoplay script leaves a lobby to join another game/raid/stage, ReLife automatically grants a **5-minute Teleport Grace (`Teleporting (Xs grace)`)**.
+  - Writes the very first heartbeat immediately once `LocalPlayer` appears (without waiting for full `game:IsLoaded()`), so even fast autoplay scripts that teleport right out of the lobby register cleanly.
+  - Clears Teleport Grace early as soon as the new place finishes loading and sends its first ping.
+- **Lag-Proof Disconnect & Freeze Tolerances**:
+  - Ignores lobby-teardown disconnect lines, black/white transition screens, and lag spikes during Teleport Grace (only Error `273` "Same account launched" still rejoins immediately).
+  - Outside teleports, raised lag tolerances: log-only disconnects require **3 consecutive checks (~60s)**, stale-heartbeat blank checks wait **`>= 120s`** + **4 strikes**, and stale-heartbeat CPU-freeze checks wait **`>= 300s`** + **5 strikes**.
 
-### 🔒 Clones Run Completely Inside ReLife (Hidden from Recent Apps Tabs)
-- **Zero Recents Clutter — Works Immediately on Existing Clones**:
-  - All VirtualDisplay clone launches now pass `FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS` (`-f 0x10800000`) and clear stale/stopped Recents task cards before starting fresh so Roblox clones stay 100% inside ReLife instead of crowding Android's Recent Apps switcher.
-- **Permanent Manifest & Runtime Exclusion for Cloned APKs**:
-  - Cloned & updated APKs now include `android:excludeFromRecents="true"`, `android:resizeableActivity="true"`, `android.allow_multiple_resumed_activities="true"`, and runtime `AppTask.setExcludeFromRecents(true)` so even secondary Roblox activities stay hidden from Recents and keep running concurrently.
+### 🛠️ Fixed Clone #1 Repeatedly Dropping Back to `▶ Launch`
+- **Eliminated Stale `EV_CLOSED` Session-Kill Race**:
+  - `RootDisplayDaemon` no longer sends a delayed `EV_CLOSED` callback when the host intentionally closes/recreates a display, and `RootDisplayClient` now validates `displayId` on `EV_CLOSED` & `EV_ERROR` so an old closed display can never kill a brand-new clone session right after opening.
+- **Protected `relaunchFresh` & Instant Desync Recovery**:
+  - `LiveDashboard.relaunchFresh` now locks `pendingRestarts` during its 450ms stop-and-reopen window so the monitor tick can never abort a relaunch back to `▶ Launch`, retries transient `am start` failures once cleanly with `-S`, and immediately requeues any dead tile instead of leaving it stuck on `▶ Launch` with `Starting (Xs grace)`.
+- **Includes all `v1.0.173` fixes**: Android multi-resume + anti-freezer so all clones run concurrently, and `EXCLUDE_FROM_RECENTS` so Roblox clones stay completely inside ReLife and out of Recent Apps.

@@ -536,6 +536,8 @@ object LiveDashboard {
         }
         main.post {
             if (version != generation || !enabled()) return@post
+            val token = Any()
+            pendingRestarts[pkg] = token
             val prev = sessions.remove(pkg)
             active.remove(pkg)
             notices[pkg] = "Relaunching…"
@@ -546,7 +548,8 @@ object LiveDashboard {
                 runCatching { Thread.sleep(450) }
                 val optimized = RejoinerEngine.loadConfig(app).fpsOptimization
                 main.post {
-                    if (version == generation && enabled() && notices[pkg] == "Relaunching…") {
+                    val stillMine = pendingRestarts.remove(pkg, token)
+                    if (stillMine && version == generation && enabled() && notices[pkg] == "Relaunching…") {
                         notices.remove(pkg)
                         open(pkg, uid, uri, optimized)
                     }
@@ -1014,15 +1017,17 @@ object LiveDashboard {
                         if (sessions[pkg] === this && !released) launchTimes[pkg] = dispatched
                     }
                     var out = RobloxInspector.execRoot(unthrottlePrefix + mutePrefix + setup + cmd, timeoutSec = 15L)
-                    // After a ReLife reinstall/update, the old VirtualDisplay was destroyed so Android may print
-                    // "Warning: Activity not started..." leaving the new VirtualDisplay solid black.
-                    // Relaunch cleanly with `-S` onto the new displayId so it always renders!
-                    if (out.contains("Warning: Activity not started", true) ||
-                        out.contains("current task has been brought to the front", true)
-                    ) {
+                    // If Android reports "Warning: Activity not started" or a transient launch error right after
+                    // stopPackage/recreate, retry once cleanly with `-S` onto the new displayId before failing!
+                    val needsForceRetry = out.contains("Warning: Activity not started", true) ||
+                        out.contains("current task has been brought to the front", true) ||
+                        out.contains("Error:", true) ||
+                        out.contains("Exception", true)
+                    if (needsForceRetry) {
+                        runCatching { Thread.sleep(600L) }
                         val forceCmd = cmd.replaceFirst("am start ", "am start -S ")
                         if (RootDisplayClient.displayIds[pkg] != displayId) return@execute
-                        out = RobloxInspector.execRoot(forceCmd, timeoutSec = 15L)
+                        out = RobloxInspector.execRoot(unthrottlePrefix + mutePrefix + setup + forceCmd, timeoutSec = 15L)
                     }
                     if (out.contains("Error:", true) || out.contains("Exception", true) || out.contains("unable to resolve", true)) {
                         main.post { failed("am start #$displayId: ${out.take(90)}") }

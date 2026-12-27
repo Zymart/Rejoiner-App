@@ -293,6 +293,8 @@ object RejoinerEngine {
         @Volatile var lastRelaunchAtMs: Long = 0L,
         @Volatile var lastLogCleanMs: Long = 0L,
         @Volatile var lastVisualCheckMs: Long = 0L,
+        @Volatile var teleportingUntilMs: Long = 0L,
+        @Volatile var lastPlaceId: Long = 0L,
         @Volatile var lastUsedLowPopJobId: String = ""
     ) {
         fun startLoading(atMs: Long) {
@@ -308,6 +310,8 @@ object RejoinerEngine {
             homeScreenStrikes = 0
             noGameStrikes = 0
             lastVisualCheckMs = 0L
+            teleportingUntilMs = 0L
+            lastPlaceId = 0L
             sawHeartbeatForLaunch = false
             firstOnlineAtMs = 0L
             pingMs = 0
@@ -317,6 +321,7 @@ object RejoinerEngine {
     private const val LOW_POP_CACHE_TTL_MS = 15_000L
     private const val LOG_CLEAN_INTERVAL_MS = 15L * 60_000L
     private const val VISUAL_CHECK_INTERVAL_MS = 60_000L
+    private const val TELEPORT_GRACE_SEC = 300L
 
     private val running = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
@@ -584,6 +589,8 @@ object RejoinerEngine {
                     it.dcModalStrikes = 0
                     it.homeScreenStrikes = 0
                     it.lastVisualCheckMs = 0L
+                    it.teleportingUntilMs = 0L
+                    it.lastPlaceId = 0L
                     it.noGameForceStopNext = false
                     it.pendingCrashSummary = ""
                     it.pingMs = 0
@@ -765,6 +772,8 @@ object RejoinerEngine {
                     it.dcModalStrikes = 0
                     it.homeScreenStrikes = 0
                     it.lastVisualCheckMs = 0L
+                    it.teleportingUntilMs = 0L
+                    it.lastPlaceId = 0L
                     it.noGameForceStopNext = false
                     it.pendingCrashSummary = ""
                     it.pingMs = 0
@@ -877,8 +886,8 @@ object RejoinerEngine {
         val batchHeartbeats = if (pkgToUserId.isNotEmpty()) {
             runCatching { DeltaHeartbeatManager.readBatchHeartbeats(pkgToUserId) }.getOrDefault(emptyMap())
         } else emptyMap()
-        val batchLogDisconnects = if (root && runningPkgs.isNotEmpty()) {
-            runCatching { RobloxLogWatcher.scanBatchDisconnects(runningPkgs, launchSecByPkg) }.getOrDefault(emptyMap())
+        val batchLogSignals = if (root && runningPkgs.isNotEmpty()) {
+            runCatching { RobloxLogWatcher.scanBatchSignals(runningPkgs, launchSecByPkg) }.getOrDefault(emptyMap())
         } else emptyMap()
 
         val total = clones.size.coerceAtLeast(1)
@@ -1100,25 +1109,63 @@ object RejoinerEngine {
                         else -> "Disconnected"
                     }
                 } else null
-                val logDisconnectLabel: String? = batchLogDisconnects[pkg]?.label
-                val activeDisconnectLabel: String? = hbDisconnectLabel ?: logDisconnectLabel
+                val logSignal = batchLogSignals[pkg]
+                val logDisconnect = logSignal?.disconnect
+                val logDisconnectLabel: String? = logDisconnect?.label
+
+                // Detect autoplay / portal place teleports (e.g. Lobby -> Match/Raid) from BOTH
+                // Lua LocalPlayer.OnTeleport AND Roblox's native log file, and grant a full 5-minute
+                // teleport loading grace so laggy place transitions NEVER trigger false rejoins!
+                val hbTeleportActive = hbIsRelevant && hb != null && (
+                    hb.teleporting ||
+                        (hb.teleportTsSec > 0L && (nowSec - hb.teleportTsSec) <= TELEPORT_GRACE_SEC && hb.tsSec <= hb.teleportTsSec + 5L)
+                    )
+                val placeChanged = hbIsRelevant && hb != null && hb.placeId > 0L &&
+                    st.lastPlaceId > 0L && hb.placeId != st.lastPlaceId
+                if (hbIsRelevant && hb != null && hb.placeId > 0L) {
+                    st.lastPlaceId = hb.placeId
+                }
+                if (hbTeleportActive || placeChanged || (logSignal?.teleporting == true && (st.sawHeartbeatForLaunch || elapsedSinceLaunchSec >= 20L))) {
+                    st.teleportingUntilMs = maxOf(st.teleportingUntilMs, now + TELEPORT_GRACE_SEC * 1000L)
+                }
+                // Clear teleport grace early once a fresh non-teleporting heartbeat arrives in the new place!
+                if (hbIsRelevant && hb != null && !hb.teleporting && hb.placeId > 0L &&
+                    !hbTeleportActive && !placeChanged &&
+                    (nowSec - hb.tsSec) <= 25L &&
+                    (hb.teleportTsSec == 0L || hb.tsSec > hb.teleportTsSec + 5L)
+                ) {
+                    if (st.teleportingUntilMs > 0L && logSignal?.teleporting != true) {
+                        st.teleportingUntilMs = 0L
+                    }
+                }
+                val inTeleportGrace = st.teleportingUntilMs > now
+
+                val isDuplicateAccount273 = (hbIsRelevant && hb?.errorCode == 273) || logDisconnect?.code == 273
+                val activeDisconnectLabel: String? = when {
+                    hbDisconnectLabel != null -> hbDisconnectLabel
+                    inTeleportGrace && !isDuplicateAccount273 -> null
+                    else -> logDisconnectLabel
+                }
+                val requiredDisconnectStrikes = if (hbDisconnectLabel != null || isDuplicateAccount273) 2 else 3
 
                 // Explicit disconnect / Error 273 ("Same account launched"): allow after 20s post-launch
-                // Require two consecutive checks. A missing ping alone is not a disconnect.
+                // Require consecutive checks (3 for log-only disconnects so teleport teardown never false-triggers).
                 if (activeDisconnectLabel != null && elapsedSinceLaunchSec >= 20L) {
                     st.disconnectStrikes++
                     st.state = "DISCONNECTED"
                     val nowDisc = System.currentTimeMillis()
                     val blocking = findBlockingLoadingClone(pkg, nowDisc, cfg, hbScriptInstalled)
-                    st.detail = if (st.disconnectStrikes >= 2 && blocking != null) {
+                    st.detail = if (st.disconnectStrikes >= requiredDisconnectStrikes && blocking != null) {
                         "Waiting for ${blocking.first} online"
                     } else {
-                        "$activeDisconnectLabel (${st.disconnectStrikes}/2)"
+                        "$activeDisconnectLabel (${st.disconnectStrikes}/$requiredDisconnectStrikes)"
                     }
-                    if (st.disconnectStrikes >= 2 && cfg.autoRelaunchCrashed && !launchedThisTick && blocking == null && canLaunchNow(nowDisc, cfg)) {
+                    if (st.disconnectStrikes >= requiredDisconnectStrikes && cfg.autoRelaunchCrashed && !launchedThisTick && blocking == null && canLaunchNow(nowDisc, cfg)) {
                         st.disconnectStrikes = 0
                         st.sawHeartbeatForLaunch = false
                         st.firstOnlineAtMs = 0L
+                        st.teleportingUntilMs = 0L
+                        st.lastPlaceId = 0L
                         st.pingMs = 0
                         st.freezeStrikes = 0
                         st.lastCpuTicks = -1L
@@ -1130,6 +1177,25 @@ object RejoinerEngine {
                     return@forEachIndexed
                 } else {
                     st.disconnectStrikes = 0
+                }
+
+                // During an active place teleport (Lobby -> Raid/Stage), never kill for stale ping,
+                // black transition screens, or map-load CPU spikes!
+                if (inTeleportGrace) {
+                    st.freezeStrikes = 0
+                    st.blackScreenStrikes = 0
+                    st.homeScreenStrikes = 0
+                    st.noGameStrikes = 0
+                    st.dcModalStrikes = 0
+                    if (hbIsRelevant && hb != null) {
+                        if (!st.sawHeartbeatForLaunch) st.firstOnlineAtMs = now
+                        st.sawHeartbeatForLaunch = true
+                        st.pingMs = hb.pingMs
+                    }
+                    val remSec = ((st.teleportingUntilMs - now + 999L) / 1000L).coerceAtLeast(1L)
+                    st.state = "RUNNING"
+                    st.detail = if (ramMb > 0) "Teleporting (${remSec}s grace) • ${ramMb}MB" else "Teleporting (${remSec}s grace)"
+                    return@forEachIndexed
                 }
 
                 var hbStatusTag = ""
@@ -1174,17 +1240,17 @@ object RejoinerEngine {
                         } else {
                             st.dcModalStrikes = 0
                         }
-                        if (ageSec >= 60L && !inGrace && (visual == "BLACK" || visual == "WHITE")) {
+                        if (ageSec >= 120L && !inGrace && (visual == "BLACK" || visual == "WHITE")) {
                             st.blackScreenStrikes++
                             st.state = if (visual == "WHITE") "WHITE SCREEN" else "BLACK SCREEN"
                             val nowBlank = System.currentTimeMillis()
                             val blocking = findBlockingLoadingClone(pkg, nowBlank, cfg, hbScriptInstalled)
-                            st.detail = if (st.blackScreenStrikes >= 3 && blocking != null) {
+                            st.detail = if (st.blackScreenStrikes >= 4 && blocking != null) {
                                 "Waiting for ${blocking.first} online"
                             } else {
-                                "$visual display (${st.blackScreenStrikes}/3)"
+                                "$visual display (${st.blackScreenStrikes}/4)"
                             }
-                            if (st.blackScreenStrikes >= 3 && cfg.autoRelaunchCrashed && !launchedThisTick && blocking == null && canLaunchNow(nowBlank, cfg)) {
+                            if (st.blackScreenStrikes >= 4 && cfg.autoRelaunchCrashed && !launchedThisTick && blocking == null && canLaunchNow(nowBlank, cfg)) {
                                 st.blackScreenStrikes = 0
                                 st.sawHeartbeatForLaunch = false
                                 st.firstOnlineAtMs = 0L
@@ -1202,9 +1268,9 @@ object RejoinerEngine {
                         st.blackScreenStrikes = 0
                     }
 
-                    // CRITICAL FIX: A stale heartbeat while CPU is STILL ALIVE just means Roblox is lagging / loading a wave!
-                    // NEVER force-stop a lagging clone! Only relaunch if BOTH heartbeat is stale >= 180s AND CPU truly froze!
-                    if (ageSec >= 180L && !cpuAlive && st.freezeStrikes >= 3 && cfg.antiFreezeEnabled && !inGrace) {
+                    // CRITICAL FIX: A stale heartbeat while CPU is STILL ALIVE just means Roblox is lagging / teleporting!
+                    // NEVER force-stop a lagging clone! Only relaunch if BOTH heartbeat is stale >= 300s AND CPU froze for 5 checks!
+                    if (ageSec >= 300L && !cpuAlive && st.freezeStrikes >= 5 && cfg.antiFreezeEnabled && !inGrace) {
                         st.state = "FROZEN"
                         val nowFreeze = System.currentTimeMillis()
                         val blocking = findBlockingLoadingClone(pkg, nowFreeze, cfg, hbScriptInstalled)
@@ -1399,7 +1465,10 @@ object RejoinerEngine {
                 }
             } else {
                 st.missingProcessChecks++
-                if (StartupGrace.waitForProcess(inGrace, st.lastPid > 0, st.missingProcessChecks, elapsedSinceLaunchSec)) {
+                // If BOTH the Live display is closed (showing ▶ Launch) AND the Linux process is dead
+                // after 20s, never keep pretending it's "Starting (267s grace)" — release & requeue immediately!
+                val displayLost = !hosted && elapsedSinceLaunchSec >= 20L
+                if (!displayLost && StartupGrace.waitForProcess(inGrace, st.lastPid > 0, st.missingProcessChecks, elapsedSinceLaunchSec)) {
                     st.state = "STARTING"
                     st.detail = "Starting (${cfg.startupGraceSec - elapsedSinceLaunchSec}s grace)"
                     return@forEachIndexed

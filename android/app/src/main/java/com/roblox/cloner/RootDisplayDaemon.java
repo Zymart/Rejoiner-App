@@ -415,11 +415,11 @@ public final class RootDisplayDaemon {
                 clearSystemClipboard();
                 break;
             case CMD_CLOSE:
-                closeDisplay(pkg, b.getBoolean("killApp", true));
+                closeDisplay(pkg, b.getBoolean("killApp", true), false);
                 break;
             case CMD_STOP_ALL:
                 for (String k : new HashMap<>(entries).keySet()) {
-                    closeDisplay(k, false);
+                    closeDisplay(k, false, false);
                 }
                 System.exit(0);
                 break;
@@ -462,7 +462,7 @@ public final class RootDisplayDaemon {
                 checkRotation(existing);
                 return;
             } catch (Throwable ignored) {
-                closeDisplay(pkg, false);
+                closeDisplay(pkg, false, false);
             }
         }
 
@@ -1141,14 +1141,16 @@ public final class RootDisplayDaemon {
         }
     }
 
-    private void closeDisplay(String pkg, boolean killApp) {
+    private void closeDisplay(String pkg, boolean killApp, boolean notifyHost) {
         Entry e = entries.remove(pkg);
         if (e != null) {
             cancelGesture(e);
             discardPendingSurface(e);
             try { e.vd.release(); } catch (Throwable ignored) {}
             try { if (e.surface != null) e.surface.release(); } catch (Throwable ignored) {}
-            sendEvent(e.replyTo, EV_CLOSED, pkg, e.displayId, "");
+            if (notifyHost) {
+                sendEvent(e.replyTo, EV_CLOSED, pkg, e.displayId, "");
+            }
         }
         if (killApp) {
             try {

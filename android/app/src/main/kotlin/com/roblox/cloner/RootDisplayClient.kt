@@ -50,12 +50,18 @@ object RootDisplayClient {
                 listener?.onReady(pkg, displayId)
             }
             RootDisplayDaemon.EV_ERROR -> {
-                displayIds.remove(pkg)
-                listener?.onError(pkg, detail.ifBlank { "Root display launch failed." })
+                val cur = displayIds[pkg]
+                if (displayId <= 0 || cur == null || cur == displayId) {
+                    displayIds.remove(pkg)
+                    listener?.onError(pkg, detail.ifBlank { "Root display launch failed." })
+                }
             }
             RootDisplayDaemon.EV_CLOSED -> {
-                displayIds.remove(pkg)
-                listener?.onClosed(pkg)
+                val cur = displayIds[pkg]
+                if (cur != null && (displayId <= 0 || cur == displayId)) {
+                    displayIds.remove(pkg)
+                    listener?.onClosed(pkg)
+                }
             }
             RootDisplayDaemon.EV_ROTATION -> {
                 val rotation = b.getInt("rotation", -1)
